@@ -21,6 +21,7 @@ import {
 } from "../../src/server/storage/review-evidence";
 import { plaidLinkMetadataSchema } from "../../src/lib/plaid-link-metadata";
 import { bankConnectionStatusSchema } from "../../src/server/services/bank-connection-status";
+import { assistantAccessSchema } from "../../src/server/services/connected-assistants";
 import { bankMappingsSchema } from "../../src/server/services/bank-account-setup";
 import { bankImportColumnSchemas } from "../../src/server/services/bank-import-rows";
 import { connectionColumnSchema } from "../../src/server/services/banks";
@@ -74,6 +75,7 @@ const columns: Record<string, ZodTypeAny> = {
   ...rowTables,
   ...requestShapes,
   "BankConnection.status": bankConnectionStatusSchema,
+  "ConnectedAssistant.access": assistantAccessSchema,
   BankAccount: bankAccountRowSchema,
   BankAccountLink: bankAccountLinkRowSchema,
 };

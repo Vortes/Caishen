@@ -16,6 +16,7 @@ import {
   type UpdatePreferences,
 } from "~/components/entry/profile-preferences";
 import { AccountSettings } from "~/components/entry/account-settings";
+import { ConnectedAssistants } from "~/components/settings/connected-assistants";
 import { PhotoCropDialog } from "~/components/app-shell/photo-crop-dialog";
 import { useShellData } from "~/components/app-shell/shell-data";
 import { UserAvatar } from "~/components/app-shell/user-avatar";
@@ -53,6 +54,7 @@ export function ProfileSettings({
       {preferences && onUpdate && (
         <ProfilePreferences value={preferences} onChange={onUpdate} />
       )}
+      <ConnectedAssistants />
       <AccountSettings />
     </SettingsPage>
   );

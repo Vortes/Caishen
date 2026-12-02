@@ -221,29 +221,46 @@ model DailyDelivery {
 }
 
 model User {
-  id               String              @id @default(cuid())
-  clerkUserId      String              @unique
+  id               String               @id @default(cuid())
+  clerkUserId      String               @unique
   firstName        String?
   lastName         String?
   imageUrl         String?
   primaryEmail     String?
-  active           Boolean             @default(true)
-  inviteChecks     Int                 @default(0)
+  active           Boolean              @default(true)
+  inviteChecks     Int                  @default(0)
   inviteWindow     DateTime?
-  inviteSends      Int                 @default(0)
+  inviteSends      Int                  @default(0)
   inviteSendWindow DateTime?
   clerkUpdatedAt   BigInt?
   deletedAt        DateTime?
-  createdAt        DateTime            @default(now())
-  updatedAt        DateTime            @updatedAt
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
   memberships      WorkspaceMember[]
   bankConnections  BankConnection[]
   evidence         ReviewEvidence[]
   deliveries       DailyDelivery[]
-  invitesCreated   PartnerInvite[]     @relation("InviteCreator")
-  invitesUsed      PartnerInvite[]     @relation("InviteRecipient")
+  invitesCreated   PartnerInvite[]      @relation("InviteCreator")
+  invitesUsed      PartnerInvite[]      @relation("InviteRecipient")
   webhookEvents    ClerkWebhookEvent[]
   operationLog     Operation[]
+  assistants       ConnectedAssistant[]
+}
+
+// An AI assistant the user signed in to Caishen (an OAuth client), and what
+// it may do. "none" is a disconnected assistant: its tokens stay valid at
+// the identity provider until they expire, so the app refuses them itself.
+model ConnectedAssistant {
+  id          String   @id @default(cuid())
+  clerkUserId String
+  user        User     @relation(fields: [clerkUserId], references: [clerkUserId], onDelete: Cascade)
+  clientId    String
+  name        String
+  access      String   @default("change")
+  connectedAt DateTime @default(now())
+  lastUsedAt  DateTime @default(now())
+
+  @@unique([clerkUserId, clientId])
 }
 
 model ClerkWebhookEvent {

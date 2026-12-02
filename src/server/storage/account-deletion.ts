@@ -26,6 +26,9 @@ export async function removePersonalData(
       await tx.bankProviderEvent.deleteMany({ where: { clerkUserId: userId } });
       await tx.bankConnection.deleteMany({ where: { clerkUserId: userId } });
       await tx.crudItem.deleteMany({ where: { clerkUserId: userId } });
+      await tx.connectedAssistant.deleteMany({
+        where: { clerkUserId: userId },
+      });
       await tx.workspace.deleteMany({
         where: { members: { none: {} }, budgetMembers: { some: { userId } } },
       });

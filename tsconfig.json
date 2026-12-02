@@ -43,6 +43,7 @@
     "**/*.js",
     "**/*.ts",
     "**/*.tsx",
+    "src/app/.well-known/**/*.ts",
     ".next/types/**/*.ts",
     "next-env.d.ts",
     ".next-build/types/**/*.ts"
