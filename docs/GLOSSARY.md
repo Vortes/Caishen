@@ -36,6 +36,10 @@ _Avoid_: Suggestion, suggested category, approval
 **Agent status**:
 The agent's current real state: resting, booked overnight, has a question, stuck because a bank needs attention, or learning. Any presence the agent has in the interface, including a character, shows only this status and never asks for anything bookkeeping does not need: no feeding, streaks, or rewards.
 
+**Connected assistant**:
+An AI assistant outside Caishen, such as Claude or ChatGPT, that the user has signed in to their Caishen login so it can read and change their personal budget on their behalf. It carries out what the user asks, including budgeting decisions, because the decision is still the user's; it is not the agent, and the agent's limits on bookkeeping do not bind it. It never connects, reconnects or disconnects a bank connection. The user can limit it to reading, or disconnect it, at any time.
+_Avoid_: Agent, bot, integration, MCP client
+
 **Precedent**:
 A categorization or share the user chose, together with the facts of that import: payee, location and store number, amount, account, day, and time. The agent books with precedent when a new import matches one on the facts that distinguish it from the others, and the booking names that fact. When precedents at one payee disagree, the agent must find the fact that separates them or it is a guess. Payee memory is not precedent: it prefills manual entries with the most recent choice, while the agent reads the user's history.
 _Avoid_: Rule, memorized payee
