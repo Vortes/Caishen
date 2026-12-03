@@ -13,12 +13,13 @@ import {
   draftAmount,
   lineField,
   type DraftFieldKey,
+  type DraftShare,
   type TransactionDraft,
   type TransactionDraftFields,
   type PreparedTransactionChange,
 } from "~/components/transactions/transaction-draft";
 import type { Command, CounterpartyShare } from "~/domain/engine";
-import { isFullShare } from "~/domain/counterparty";
+import { halfOf, isFullShare } from "~/domain/counterparty";
 import {
   prepareTransactionShares,
   type ShareChoice,
@@ -373,7 +374,10 @@ export function useTransactionEntryController({
         }
       }
       const draft = { ...current.draft, ...next };
-      const carryFullShare = <
+      // A share the change left alone follows a new amount the way it was
+      // sized: all of it stays all of it and half stays half, even while
+      // the amount is cleared and retyped. An entered amount stays as is.
+      const carryShare = <
         T extends Pick<
           TransactionDraft,
           "categoryId" | "counterpartyShare" | "outflow" | "inflow"
@@ -382,37 +386,44 @@ export function useTransactionEntryController({
         before: T,
         after: T,
       ): T => {
+        const total = (draft: T) => Math.abs(draftAmount(draft) ?? 0);
+        const cents = (share: DraftShare) =>
+          Math.abs(draftAmount({ outflow: share.amount, inflow: "" }) ?? 0);
         const share = before.counterpartyShare;
         if (
           share &&
           share === after.counterpartyShare &&
-          Math.abs(draftAmount(before) ?? 0) ===
-            Math.abs(draftAmount({ outflow: share.amount, inflow: "" }) ?? 0) &&
           (before.outflow !== after.outflow || before.inflow !== after.inflow)
-        )
-          after = {
-            ...after,
-            counterpartyShare: {
-              ...share,
-              amount: (Math.abs(draftAmount(after) ?? 0) / 100).toFixed(2),
-            },
-          };
+        ) {
+          const basis =
+            share.basis ??
+            (cents(share) === total(before)
+              ? "full"
+              : cents(share) === halfOf(total(before))
+                ? "half"
+                : undefined);
+          if (basis)
+            after = {
+              ...after,
+              counterpartyShare: {
+                ...share,
+                basis,
+                amount: (
+                  (basis === "full" ? total(after) : halfOf(total(after))) / 100
+                ).toFixed(2),
+              },
+            };
+        }
         if (
           after.counterpartyShare &&
-          Math.abs(draftAmount(after) ?? 0) ===
-            Math.abs(
-              draftAmount({
-                outflow: after.counterpartyShare.amount,
-                inflow: "",
-              }) ?? 0,
-            )
+          total(after) === cents(after.counterpartyShare)
         )
           after = { ...after, categoryId: "" };
         return after;
       };
-      Object.assign(draft, carryFullShare(current.draft, draft));
+      Object.assign(draft, carryShare(current.draft, draft));
       draft.lines = draft.lines.map((line) =>
-        carryFullShare(
+        carryShare(
           current.draft.lines.find((before) => before.lineId === line.lineId) ??
             line,
           line,
