@@ -106,9 +106,8 @@ export async function openRegister(page: Page, account: string) {
 }
 
 async function budgetNavigation(page: Page) {
-  await expect(
-    page.getByRole("button", { name: /, choose a month$/ }),
-  ).toBeVisible();
+  // Every loaded screen titles itself; the loading skeleton doesn't.
+  await expect(page.getByRole("heading", { level: 1 })).toBeAttached();
   const navigation = page.getByRole("navigation", {
     name: "Budget navigation",
   });

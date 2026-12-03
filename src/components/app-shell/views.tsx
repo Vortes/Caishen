@@ -1016,9 +1016,10 @@ export function RegisterView({
     [accounts],
   );
   const accountName = (id: string | null) => accountNames.get(id ?? "");
+  const connection = accounts.find((item) => item.id === accountId)?.connection;
   const search = query.trim();
-  // The register follows the month picker, like the plan. Search and the
-  // review inbox span every month, so nothing is hidden by the picker.
+  // All accounts follows the month picker, like the plan. One account's
+  // register, search, and the review inbox span every month.
   const rows = useMemo(
     () =>
       transactions.filter(
@@ -1027,7 +1028,9 @@ export function RegisterView({
           (!reviewOnly || item.needsReview) &&
           (search
             ? matches(item, search, accountNames.get(item.accountId ?? ""))
-            : reviewOnly || item.date.startsWith(month.key)),
+            : reviewOnly ||
+              Boolean(accountId) ||
+              item.date.startsWith(month.key)),
       ),
     [transactions, accountId, reviewOnly, search, month.key, accountNames],
   );
@@ -1105,6 +1108,12 @@ export function RegisterView({
   const empty = reviewOnly ? (
     <Empty title="Everything here is reviewed." icon={CheckIcon} done>
       New bank imports will show up as they arrive.
+    </Empty>
+  ) : accountId ? (
+    <Empty title="No transactions yet.">
+      {connection
+        ? `New transactions from ${connection.institution} show up here as they import.`
+        : "Add one to start tracking this account."}
     </Empty>
   ) : (
     <Empty title={`No transactions in ${month.label}.`}>

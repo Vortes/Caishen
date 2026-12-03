@@ -2,7 +2,7 @@
 
 import { useAuth, useClerk } from "@clerk/nextjs";
 import { LogInIcon, RotateCwIcon, WrenchIcon } from "lucide-react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   memo,
   useCallback,
@@ -51,7 +51,12 @@ import { sameJson } from "~/domain/rows";
 import { api, type RouterOutputs } from "~/trpc/react";
 import { serverRevisions } from "~/trpc/links";
 import { AppShell, type CategoryAdder } from "./app-shell";
-import { settingsReturnHref } from "~/components/workspace/routes";
+import {
+  screenAt,
+  settingsReturnHref,
+  SHELL_PATH,
+  showsEveryMonth,
+} from "~/components/workspace/routes";
 import { AssignMoneyProvider, type AssignMoney } from "./assigned";
 import type { ServerRunner } from "~/components/banks/bank-account-setup";
 import {
@@ -72,7 +77,6 @@ import {
   type TransactionReview,
 } from "./transaction-review";
 import { useHistoryShortcuts } from "./use-history-shortcuts";
-import { SHELL_PATH } from "~/components/workspace/routes";
 import { BudgetLoadError } from "~/components/entry/load-error";
 
 type Overview = RouterOutputs["budget"]["overview"];
@@ -84,14 +88,19 @@ type Overview = RouterOutputs["budget"]["overview"];
 // reviewing and editing transactions, reconciling accounts, and connecting
 // banks use the same command path.
 export function LiveAppShell() {
+  const pathname = usePathname() ?? SHELL_PATH;
   const searchParams = useSearchParams();
   const search = new URLSearchParams(searchParams?.toString());
   const returnSearch = new URLSearchParams(
     settingsReturnHref(search).split("?")[1],
   );
   const requestedMonth = search.get("month") ?? returnSearch.get("month");
+  // The address keeps the plan's month on an account's register, which
+  // shows today's, so leaving it returns to that month.
   const month =
-    requestedMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(requestedMonth)
+    !showsEveryMonth(screenAt(pathname)) &&
+    requestedMonth &&
+    /^\d{4}-(0[1-9]|1[0-2])$/.test(requestedMonth)
       ? requestedMonth
       : currentMonth();
   const setMonth = useCallback((next: string) => {
