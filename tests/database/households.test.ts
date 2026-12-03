@@ -364,6 +364,9 @@ void test("a pull pages through one revision in table and key order, and rows ch
     const { rows, pages } = await page(viewer, null, 3, 7);
     const visible = await loadRows(db, workspaceId, { viewerId: viewer });
     assert.equal(pages, Math.ceil(visible.length / 7));
+    // A page that ends on the last row is the last page: no empty one
+    // follows it.
+    assert.equal((await page(viewer, null, 3, visible.length)).pages, 1);
     assert.deepStrictEqual(sorted(rows), sorted(visible));
     assert.ok(rows.every((row) => rowVisibleTo(row, viewer)));
   }
@@ -397,4 +400,44 @@ void test("a pull pages through one revision in table and key order, and rows ch
     [["expectedIncome", 4]],
   );
   assert.deepStrictEqual((await page(jordan, 3, 4, 1000)).rows, []);
+});
+
+void test("a full cache keeps the household read last and lets the one read longest ago go", async (t) => {
+  await household();
+  // Sam budgets alone, in a household of their own.
+  const sam = `test-households-sam-${randomUUID()}`;
+  const samWorkspace = `test-households-${randomUUID()}`;
+  workspaceIds.push(samWorkspace);
+  await db.user.create({ data: { clerkUserId: sam } });
+  t.after(async () => {
+    await db.workspaceMember.deleteMany({ where: { clerkUserId: sam } });
+    await db.user.deleteMany({ where: { clerkUserId: sam } });
+  });
+  await db.workspace.create({ data: { id: samWorkspace, revision: 1 } });
+  await replaceRows(
+    db,
+    samWorkspace,
+    bookToRows(createBook(sam, "Sam", "2026-09")),
+    1,
+  );
+  await db.workspaceMember.create({
+    data: { clerkUserId: sam, workspaceId: samWorkspace },
+  });
+
+  const cache = new HouseholdCache({ households: 1, rows: 400_000 });
+  const first = (await cache.load(db, alex))!;
+  assert.strictEqual(
+    await cache.load(db, alex),
+    first,
+    "an unchanged household is the copy already held",
+  );
+  const other = (await cache.load(db, sam))!;
+  assert.strictEqual(
+    await cache.load(db, sam),
+    other,
+    "the household read last is the one held",
+  );
+  const again = (await cache.load(db, alex))!;
+  assert.notStrictEqual(again, first, "the other was let go and read anew");
+  assert.deepStrictEqual(again, first);
 });

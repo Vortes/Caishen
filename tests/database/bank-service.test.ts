@@ -4907,7 +4907,8 @@ void test("a deposit naming a person who owes you is recorded as their repayment
       next_cursor: "repaid",
     },
   ]);
-  await syncBanks(h.db, alice);
+  // The repayment is the one change this update made to the budget.
+  assert.equal((await syncBanks(h.db, alice)).updated, 1);
 
   const view = (await h.state()).view!;
   const repayment = view.budget.transactions.find(

@@ -2803,3 +2803,25 @@ void test("a Starting Balance stays editable and removable at the maximum accoun
   });
   assert.equal(projectBook(book, "owner", month).readyToAssign, 0);
 });
+
+void test("a household of two is full, and nobody joins the household they are already in", () => {
+  const alan = createBook("alan", "Alan", month);
+  const household = mergeBooks(alan, createBook("partner", "Partner", month));
+  assert.throws(
+    () => mergeBooks(household, createBook("third", "Third", month)),
+    /Household is already full/,
+  );
+  assert.throws(
+    () => mergeBooks(alan, createBook("alan", "Alan again", month)),
+    /Household is already full/,
+  );
+});
+
+void test("a budget can be read a hundred years past its start, and no further", () => {
+  const book = createBook("alan", "Alan", "2026-10");
+  assert.equal(projectBook(book, "alan", "2126-10").month, "2126-10");
+  assert.throws(
+    () => projectBook(book, "alan", "2126-11"),
+    /Budget date is too far in the future/,
+  );
+});
