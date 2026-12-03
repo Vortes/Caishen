@@ -85,7 +85,7 @@ test("server refusals arrive with their kind and the revision they were decided 
   expect(stale).toBeInstanceOf(SyncError);
   expect(stale).toMatchObject({
     kind: "staleClient",
-    message: "Reload to get the latest version",
+    message: "Reload Caishen to get the latest version.",
   });
   stop();
 });

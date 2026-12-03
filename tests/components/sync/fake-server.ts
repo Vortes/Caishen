@@ -222,7 +222,8 @@ export class FakeServer {
       if (previous.hash !== canonicalJson(command))
         throw new SyncError(
           "rejected",
-          "Operation ID was already used with different data",
+          "This operation ID has already been used with different details.",
+          this.revision,
         );
       return {
         revision: previous.revision,
@@ -247,7 +248,10 @@ export class FakeServer {
     this.pulls.push({ viewerId, input });
     this.onPull?.(input);
     if (this.requiredBuild && input.clientBuild !== this.requiredBuild)
-      throw new SyncError("staleClient", "Reload to get the latest version");
+      throw new SyncError(
+        "staleClient",
+        "Reload Caishen to get the latest version.",
+      );
     if (this.withoutBudget.has(viewerId))
       throw new SyncError("noBudget", "Create your personal budget first.");
     const cursor = input.cursor?.split("\n");
@@ -317,7 +321,7 @@ export class FakeServer {
     )
       throw new SyncError(
         "conflict",
-        "Your partner changed this budget at the same time",
+        "Your partner changed this budget at the same time. Review it and try again.",
         this.revision,
       );
     return this.commit(actorId, canonicalJson(input), changeSet);
