@@ -22,12 +22,7 @@ import { replaceRows } from "../../src/server/storage/rows";
 import { encryptBankToken } from "../../src/server/token-crypto";
 import { withPeople } from "../../src/domain/people";
 
-const url = new URL(process.env.DATABASE_URL!);
-if (!(
-  url.hostname === "127.0.0.1" &&
-  url.pathname === "/caishen_test_settlement_rejection"
-))
-  assertDevelopmentDatabase(process.env);
+assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
 
 void test("rejecting a settlement returns both imports to review and later syncs leave them unmatched", async () => {

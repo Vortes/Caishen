@@ -1,7 +1,7 @@
 # UI pipeline and E2E approval
 
 Every UI change runs the skill pipeline below, in order, then waits for the
-user's sign-off before any E2E test runs.
+user's sign-off before you run any E2E test.
 
 ## The pipeline
 
@@ -89,7 +89,10 @@ May I run an E2E test now?
 ```
 
 "E2E test" covers targeted Playwright specs, full suites, and runs launched
-by delegated agents or CI. Prepare test changes before sign-off by the
+by delegated agents. CI runs the whole suite on every pull request by itself;
+that run needs no sign-off and stands in for none, so a UI change pushed
+before sign-off may fail it until its specs are approved and updated.
+Prepare test changes before sign-off by the
 [testing guide](testing.md). Browser automation may inspect the UI and capture
 screenshots; it never executes an E2E scenario before sign-off.
 

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { afterEach, mock } from "node:test";
-import nextEnv from "@next/env";
 
 import { PrismaClient } from "../../src/generated/prisma";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
@@ -13,7 +12,6 @@ import { signedRequest, signingKey } from "../plaid-webhook-fixture";
 
 // The webhook route against a real household: each Item webhook Plaid
 // sends, signed, and the connection status the Banks panel then shows.
-nextEnv.loadEnvConfig(process.cwd(), true);
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
 const alice = `test-plaid-webhook-${randomUUID()}`;

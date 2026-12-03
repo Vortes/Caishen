@@ -9,7 +9,7 @@ import {
   type Vector2,
 } from "three";
 import type { Washi } from "~/domain/invitation";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import { CARD, LANDING, type Point } from "./geometry";
 import { clamp, easeInOut, easeOut, lerp, smoothstep, span } from "./motion";
 import { createPaperMaterial } from "./paper-material";
@@ -178,15 +178,15 @@ const KEPT_MIDDLE = (KEPT_BOX.left + KEPT_BOX.right) / 2;
 // The sender's half's box, fibers included, in card coordinates, where it lies
 // on the bonded card.
 export const THEIRS_BOX = {
-  left: -hw - 2 + config.seal.overlap / 2,
-  right: 10 + config.seal.overlap / 2,
+  left: -hw - 2 + inviteConfig.seal.overlap / 2,
+  right: 10 + inviteConfig.seal.overlap / 2,
   top: -hh - 2,
   bottom: hh + 2,
 };
 // Where your half sits on the card before it's taken, as a place for its
 // middle (card coordinates, z toward you).
 export const KEPT_FROM = {
-  x: -config.seal.overlap / 2 + KEPT_MIDDLE,
+  x: -inviteConfig.seal.overlap / 2 + KEPT_MIDDLE,
   y: sealPlacement.drop,
   z: RESTS,
 };
@@ -220,7 +220,7 @@ export const cardOpacity = (frame: CardFrame) =>
 // A neat tear still wanders: a slow drift where the hands pulled unevenly,
 // and short jags where bundles of fibers gave way.
 function tearLine(): Point[] {
-  const rng = random(config.seed, "tear");
+  const rng = random(inviteConfig.seed, "tear");
   const [a, b] = [rng() * 6, rng() * 6];
   const lean = (rng() - 0.5) * 4;
   let jag = 0;
@@ -230,7 +230,10 @@ function tearLine(): Point[] {
     jag = jag * 0.75 + (rng() - 0.5) * 1.5;
     const drift =
       2.4 * Math.sin(t * 2.3 + a) + 1.2 * Math.sin(t * 6.1 + b) + lean * t;
-    points.push({ x: (drift + jag) * config.tear.ragged, y: -hh + i * ROW });
+    points.push({
+      x: (drift + jag) * inviteConfig.tear.ragged,
+      y: -hh + i * ROW,
+    });
   }
   return points;
 }
@@ -311,8 +314,8 @@ export function updateTornCard(
   // The tip's depth below the top edge. It starts just above the card, and
   // ends far enough past the bottom that the whole tear has opened.
   const tip = lerp(-4, CARD.height + OPENING, tearing);
-  const { lift } = config.tear;
-  const { overlap, size } = config.seal;
+  const { lift } = inviteConfig.tear;
+  const { overlap, size } = inviteConfig.seal;
   const placement = sealPlacement;
   // Seconds into the bond phase, which starts with the tear.
   const seconds = frame.tear * tear.duration + frame.bond * bond.duration;

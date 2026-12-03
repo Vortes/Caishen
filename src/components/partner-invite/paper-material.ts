@@ -7,7 +7,7 @@ import {
   Vector4,
 } from "three";
 import type { Washi } from "~/domain/invitation";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import { deckleMask } from "./deckle-mask";
 import { CARD } from "./geometry";
 import { sheetCreases } from "./harrier";
@@ -346,7 +346,7 @@ export function dyePaper(material: ShaderMaterial, { dye, ink }: Washi) {
 }
 
 export function createPaperMaterial(dyed: Washi) {
-  const { washi, paper, plane } = config;
+  const { washi, paper, plane } = inviteConfig;
   const angle = (plane.light * Math.PI) / 180;
   const material = new ShaderMaterial({
     vertexShader: vertex,
@@ -361,7 +361,7 @@ export function createPaperMaterial(dyed: Washi) {
       uFibers: { value: washi.fibers },
       uMottle: { value: washi.mottle },
       uGoldAmount: { value: washi.gold },
-      uSeed: { value: (config.seed % 1000) / 1000 },
+      uSeed: { value: (inviteConfig.seed % 1000) / 1000 },
       uPrint: { value: new Texture() },
       uSheet: { value: new Vector2(CARD.height, CARD.width) },
       // Low and from the upper left, so each facet catches it differently.
@@ -384,7 +384,7 @@ export function createPaperMaterial(dyed: Washi) {
       },
       uTear: { value: 0 },
       uLifted: { value: 0 },
-      uRagged: { value: config.tear.ragged },
+      uRagged: { value: inviteConfig.tear.ragged },
       uCore: {
         value: oklchLinear(
           Math.min(1, paper.lightness + 0.045),
@@ -396,7 +396,7 @@ export function createPaperMaterial(dyed: Washi) {
       uStamped: { value: 0 },
       uSealAt: { value: new Vector2() },
       uSealTilt: { value: 0 },
-      uSealSize: { value: config.seal.size },
+      uSealSize: { value: inviteConfig.seal.size },
       uSealField: { value: new Vector3() },
       uSealPool: { value: new Vector3() },
       uSealWet: { value: 0 },

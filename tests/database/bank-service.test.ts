@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { afterEach, mock } from "node:test";
-import nextEnv from "@next/env";
 
 import {
   createDatabaseCaller as createCaller,
@@ -62,7 +61,6 @@ import { personId, withPerson } from "../domain/fixtures/people";
 
 // The bank service against a real household (ADR 0006): its import state
 // and budget live in rows, with Plaid answered by fetch mocks.
-nextEnv.loadEnvConfig(process.cwd(), true);
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
 const run = randomUUID();
@@ -4909,7 +4907,8 @@ void test("a deposit naming a person who owes you is recorded as their repayment
       next_cursor: "repaid",
     },
   ]);
-  await syncBanks(h.db, alice);
+  // The repayment is the one change this update made to the budget.
+  assert.equal((await syncBanks(h.db, alice)).updated, 1);
 
   const view = (await h.state()).view!;
   const repayment = view.budget.transactions.find(

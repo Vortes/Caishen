@@ -7,15 +7,14 @@ test("signed-out API requests cannot read a budget", async ({ request }) => {
   expect(response.status()).toBe(401);
 });
 
-test("a Clerk webhook is rejected when signing is not configured", async ({
-  request,
-}) => {
-  // playwright.config.ts starts this server with an empty signing secret.
+test("a Clerk webhook without a signature is rejected", async ({ request }) => {
+  // playwright.config.ts starts this server with the fixture's signing
+  // secret, so only deliveries signed with it are accepted.
   const response = await request.post("/api/webhooks/clerk", {
     data: { type: "user.created", data: { id: "user_unverified" } },
   });
-  expect(response.status()).toBe(503);
+  expect(response.status()).toBe(400);
   expect(await response.json()).toEqual({
-    error: "Clerk webhook signing is not configured.",
+    error: "Invalid Clerk webhook request.",
   });
 });

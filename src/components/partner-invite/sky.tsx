@@ -13,7 +13,7 @@ import {
   WebGLRenderer,
   WebGLRenderTarget,
 } from "three";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import { measure, perf } from "./perf";
 import { createSkywriting } from "./skywriting";
 import { copyFragment, skyFragment, skyVertex } from "./sky-shader";
@@ -132,7 +132,7 @@ export function Sky({
         uSize: { value: size },
         uCover: { value: 0 },
         uOpen: { value: 0 },
-        uClouds: { value: config.sky.clouds },
+        uClouds: { value: inviteConfig.sky.clouds },
       },
     });
     const geometry = new PlaneGeometry(2, 2);
@@ -178,7 +178,7 @@ export function Sky({
       const { uniforms } = material;
       const dt =
         still || last === null ? 0 : Math.min(0.1, (time - last) / 1000);
-      drifted += dt * config.sky.drift;
+      drifted += dt * inviteConfig.sky.drift;
       last = time;
       if (dt > 0) keepUp(dt * 1000);
       const { veil, words: line } = latest.current.read(time);

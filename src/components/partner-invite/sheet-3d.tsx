@@ -12,7 +12,7 @@ import {
   WebGLRenderer,
 } from "three";
 import { washiById } from "~/domain/invitation";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import { CAMERA_DISTANCE, LANDING, type View } from "./geometry";
 import { shapeSheet } from "./harrier";
 import type { Stroke } from "./ink";
@@ -30,7 +30,7 @@ type Three = {
   mesh: Mesh<BufferGeometry, ShaderMaterial>;
 };
 
-const { keel, dihedral } = config.plane;
+const { keel, dihedral } = inviteConfig.plane;
 const flat = shapeSheet({ folds: [0, 0, 0, 0, 0, 0], body: 0, keel, dihedral });
 
 // The unfolded sheet, lying where the printed card lies in the scene, as

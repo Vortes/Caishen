@@ -117,6 +117,11 @@ globalThis.fetch = async (input, init) => {
       };
       break;
     }
+    case "/item/webhook/update":
+      // Opening Link for an existing connection registers its webhook first.
+      decode(body.access_token);
+      answer = { item: {} };
+      break;
     case "/item/remove":
       answer = {};
       break;

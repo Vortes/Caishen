@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { cloudHit } from "./cloud";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import { airSeconds, flightPose, flightSeconds } from "./flight";
 import { CAMERA_DISTANCE, SCENE } from "./geometry";
 import { clamp, easeInOut } from "./motion";
@@ -44,10 +44,10 @@ export function arrivalTrack(): Track {
   const { duration, stagger } = timeline.unfold;
   const panAt = (t: number) => sighted(t).pan;
   const cues: Cue[] = [];
-  if (config.cloud.size > 0)
+  if (inviteConfig.cloud.size > 0)
     cues.push({
       at: contact,
-      play: (sound) => sound.poof(panAt(contact), config.cloud.poof),
+      play: (sound) => sound.poof(panAt(contact), inviteConfig.cloud.poof),
     });
   cues.push({ at: air, play: (sound) => sound.touch(panAt(air)) });
   // Each fold starts a little before the last finishes, by the stagger;
@@ -80,7 +80,9 @@ export function arrivalTrack(): Track {
           approach: ((next.scale - here.scale) * 60) / here.scale,
           pan: here.pan,
           jolt:
-            config.cloud.size > 0 && since > 0 ? Math.exp(-since / 0.25) : 0,
+            inviteConfig.cloud.size > 0 && since > 0
+              ? Math.exp(-since / 0.25)
+              : 0,
         });
         sound.skid(0, 0);
       } else {

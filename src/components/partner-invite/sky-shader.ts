@@ -1,5 +1,5 @@
 import { cloudNoise } from "./cloud";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 
 // The near clouds' scale, and how fast they drift: in stage heights a
 // second, leftward, at their natural speed.
@@ -142,7 +142,7 @@ const fragment = (variant: string) => /* glsl */ `
   uniform float uCover;
   uniform float uOpen;
   // Fixed, so the compiler folds the day sky's blends away.
-  #define uHaze ${config.sky.haze.toFixed(3)}
+  #define uHaze ${inviteConfig.sky.haze.toFixed(3)}
   // How much of the open sky the drifting clouds fill, 0 to 1.
   uniform float uClouds;
   varying vec2 vUv;

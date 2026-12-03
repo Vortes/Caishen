@@ -1,5 +1,5 @@
 import { CanvasTexture, NoColorSpace } from "three";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import { lerp } from "./motion";
 import { random } from "./random";
 import { oklchLinear } from "./paper-material";
@@ -10,7 +10,7 @@ import { oklchLinear } from "./paper-material";
 
 // Where the seal lands on the bonded card, and how the halves sit when it
 // does: a hand never stamps quite straight, or lays the halves quite level.
-const placementRng = random(config.seed, "seal");
+const placementRng = random(inviteConfig.seed, "seal");
 export const sealPlacement = {
   y: 34,
   tilt: ((placementRng() - 0.5) * 8 * Math.PI) / 180,
@@ -23,8 +23,8 @@ export const sealPlacement = {
 // The texture spans twice the seal's size, centered on it.
 const RESOLUTION = 4;
 export function sealTexture() {
-  const { size, wear } = config.seal;
-  const { pool } = config.ink;
+  const { size, wear } = inviteConfig.seal;
+  const { pool } = inviteConfig.ink;
   const span = size * 2;
   const pixels = Math.round(span * RESOLUTION);
   const half = size / 2;
@@ -62,7 +62,7 @@ export function sealTexture() {
     [1, 1],
     [-1, 1],
   ] as const;
-  const poolRng = random(config.seed, "seal-pool");
+  const poolRng = random(inviteConfig.seed, "seal-pool");
   const pooled = corners.filter(() => poolRng() < 0.5);
   const pools = layer((context) => {
     if (pool <= 0) return;
@@ -104,7 +104,7 @@ export function sealTexture() {
     context.stroke();
   });
 
-  const worn = wearNoise(config.seed, pixels, 0.55 / RESOLUTION);
+  const worn = wearNoise(inviteConfig.seed, pixels, 0.55 / RESOLUTION);
   const threshold = 0.5 + (0.74 - wear * 0.22 - 0.5) * 1.4;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = pixels;
@@ -160,7 +160,7 @@ function wearNoise(seed: number, pixels: number, frequency: number) {
 
 // Seal ink is darker and richer while wet, like the pen's.
 export function sealInk(wet: number) {
-  const { hue, chroma } = config.accent;
+  const { hue, chroma } = inviteConfig.accent;
   return {
     field: oklchLinear(lerp(0.56, 0.47, wet), chroma * lerp(1, 1.12, wet), hue),
     pool: oklchLinear(lerp(0.45, 0.38, wet), chroma * 1.05, hue),

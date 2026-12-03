@@ -36,12 +36,16 @@ The app then runs at `http://localhost:3000`. Everything else in `.env.example` 
 npm run check         # ESLint and TypeScript
 npm run format:check  # Prettier
 npm test              # unit and component tests, no database needed
-npm run test:db       # database tests, against the database in .env.local
+npm run test:db       # database tests, against a Postgres started for the run
 ```
 
-CI runs the first three on every pull request.
+CI runs all four on every pull request, and the browser tests (`npm run test:e2e`) beside them.
 
-The database tests and `npm run db:seed` write test data, so they refuse any database they cannot prove is a development one. A Postgres on localhost always passes. A Neon database passes once the `NEON_*` ids in `.env.local` name your project and its `dev-caishen` branch. `.env.example` explains each id.
+`npm run test:db` needs no database of your own and reads nothing from `.env.local`. It starts a throwaway Postgres, applies the migrations to one template database, and gives each test file its own copy of it, so the files run in parallel. `npm run test:db -- --help` shows how to run one file or one test.
+
+`npm run test:e2e` runs the browser tests the same way: the app server and the specs use a Postgres started for the run, and the specs run four at a time. It still needs the Clerk development keys in `.env.local`, because the specs sign in for real. CI reads the same two keys from the repository's `CLERK_SECRET_KEY` secret and `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` variable; a pull request from a fork gets neither, so it runs without the browser tests.
+
+`npm run db:seed` writes test data, so it refuses any database it cannot prove is a development one. A Postgres on localhost always passes. A Neon database passes once the `NEON_*` ids in `.env.local` name your project and its `dev-caishen` branch. `.env.example` explains each id.
 
 ## Where things are
 

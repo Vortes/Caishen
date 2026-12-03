@@ -67,6 +67,7 @@ export function cleanupServices(
           return;
         } catch (error) {
           if (attempt >= 5 || !isSerializationFailure(error)) throw error;
+          // eslint-disable-next-line no-restricted-syntax -- backing off before retrying a transaction another worker's cleanup collided with
           await new Promise((resolve) => setTimeout(resolve, attempt * 200));
         }
       }

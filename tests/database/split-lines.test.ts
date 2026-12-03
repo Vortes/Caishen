@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import nextEnv from "@next/env";
 import type { Command } from "../../src/domain/engine";
 import type { WireRow } from "../../src/domain/rows";
 import { PrismaClient } from "../../src/generated/prisma";
@@ -14,7 +13,6 @@ import { assertDevelopmentDatabase } from "../../src/server/dev/development-data
 
 // Split transactions saved through budget.execute and read back the way a
 // browser reads them, through sync.pull.
-nextEnv.loadEnvConfig(process.cwd(), true);
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
 const userId = `test-split-${randomUUID()}`;

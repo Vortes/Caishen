@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import nextEnv from "@next/env";
 import { PrismaClient } from "../../src/generated/prisma";
 import {
   createDatabaseCaller as createCaller,
@@ -10,7 +9,6 @@ import {
 import { ObservedRevision } from "../../src/server/api/trpc";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
 
-nextEnv.loadEnvConfig(process.cwd(), true);
 assertDevelopmentDatabase(process.env);
 void test("reverts persist, remain idempotent, and cannot undo another member’s change", async () => {
   const db = new PrismaClient();

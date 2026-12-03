@@ -1,6 +1,6 @@
 import { setupClerkTestingToken } from "@clerk/testing/playwright";
 import { randomUUID } from "node:crypto";
-import { readdir, readFile, rm } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Browser, Locator, Page } from "@playwright/test";
 import { outboxPath } from "./environment";
@@ -42,6 +42,24 @@ export async function stroke(
 // signs up in a browser of their own and accepts. The sender's page is left
 // on Settings, reloaded. The invitation spec walks the same path step by
 // step; this is for specs that only need a partner to exist.
+// Finishes Clerk's sign-up form for the address it already holds. Clerk shows
+// the code box while it is still sending the code, and refuses a code typed
+// before then. A person waits for the email; this waits for the send.
+export async function signUp(partner: Page) {
+  const codeSent = partner.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname.endsWith("/prepare_verification"),
+  );
+  await partner
+    .getByLabel("Password", { exact: true })
+    .fill(`Caishen!${randomUUID()}`);
+  await partner.getByRole("button", { name: "Continue", exact: true }).click();
+  expect((await codeSent).ok()).toBe(true);
+  // Clerk's test addresses take a fixed code.
+  await partner.getByLabel("Enter verification code").fill("424242");
+}
+
 export async function connectPartner({
   page,
   browser,
@@ -59,7 +77,6 @@ export async function connectPartner({
   };
   partnerName: string;
 }) {
-  await rm(outboxPath, { recursive: true, force: true });
   const email = await budgets.newcomer();
   await page.goto(`${shellPath}/settings/people`);
   await page.getByLabel("Their email", { exact: true }).fill(email);
@@ -79,12 +96,7 @@ export async function connectPartner({
   const partner = await context.newPage();
   await setupClerkTestingToken({ page: partner });
   await partner.goto(path);
-  await partner
-    .getByLabel("Password", { exact: true })
-    .fill(`Caishen!${randomUUID()}`);
-  await partner.getByRole("button", { name: "Continue", exact: true }).click();
-  // Clerk's test addresses take a fixed code.
-  await partner.getByLabel("Enter verification code").fill("424242");
+  await signUp(partner);
   await expect(partner).toHaveURL(new RegExp(`${path}$`));
   const userId = await budgets.claim(email);
   await partner

@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useMediaQuery } from "~/components/shared/use-media-query";
 import { Button } from "~/components/ui/button";
 import { IconButton } from "~/components/ui/icon-button";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import { signature } from "./ink";
 import { INVITE, type Invitation } from "./print";
 import { Scene } from "./scene";
@@ -16,7 +16,7 @@ import styles from "./lab.module.css";
 // Stand-in invitation for the playground.
 const invitation: Invitation = {
   from: "Jordan Lee",
-  signature: signature(config.seed, "partner", INVITE.signed),
+  signature: signature(inviteConfig.seed, "partner", INVITE.signed),
   washi: "indigo",
 };
 

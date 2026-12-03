@@ -1,6 +1,6 @@
 import { CanvasTexture, SRGBColorSpace } from "three";
 import { firstName, type WashiId } from "~/domain/invitation";
-import { config, palette } from "./config";
+import { inviteConfig, palette } from "./config";
 import { CARD } from "./geometry";
 import { strokeSegments, wetness, type Stroke } from "./ink";
 
@@ -144,7 +144,7 @@ export function printTexture(
     );
 
   context.lineCap = "round";
-  const pool = config.ink.thick * 0.42 * config.ink.pool;
+  const pool = inviteConfig.ink.thick * 0.42 * inviteConfig.ink.pool;
   for (const stroke of [...invitation.signature, ...strokes]) {
     const ink = palette.ink(wetness(stroke, now));
     context.strokeStyle = ink;

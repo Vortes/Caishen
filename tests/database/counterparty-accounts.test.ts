@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import nextEnv from "@next/env";
 import {
   addMember,
   createBook,
@@ -40,7 +39,6 @@ import {
 // one at a time, the partner's linked person from joining, and, for budgets
 // stored with a Reimbursements account, converted the first time a browser
 // loads the budget.
-nextEnv.loadEnvConfig(process.cwd(), true);
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
 const run = randomUUID();
