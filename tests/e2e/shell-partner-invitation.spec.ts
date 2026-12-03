@@ -1,7 +1,5 @@
 import { setupClerkTestingToken } from "@clerk/testing/playwright";
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
-import { outboxPath } from "./environment";
 import { invitationLink, stroke } from "./partner-household";
 import { expect, test, shellPath } from "./shell-fixture";
 
@@ -11,7 +9,6 @@ test("an invitation sent from Settings becomes a shared budget for someone new",
   browser,
   baseURL,
 }) => {
-  await rm(outboxPath, { recursive: true, force: true });
   const sender = await budgets.create({ name: "Sender budget" });
   const email = await budgets.newcomer();
 

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { afterEach, mock } from "node:test";
-import nextEnv from "@next/env";
 
 import {
   createDatabaseCaller as createCaller,
@@ -62,7 +61,6 @@ import { personId, withPerson } from "../domain/fixtures/people";
 
 // The bank service against a real household (ADR 0006): its import state
 // and budget live in rows, with Plaid answered by fetch mocks.
-nextEnv.loadEnvConfig(process.cwd(), true);
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
 const run = randomUUID();

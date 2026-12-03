@@ -2,6 +2,7 @@ import { expect, test } from "./shell-fixture";
 import {
   reloadBudget,
   available,
+  countSaves,
   editAssigned,
   notifications,
   readyToAssign,
@@ -21,6 +22,7 @@ test("a change can be undone and redone during the visit that made it", async ({
   await expect(available(page, "Gifts")).toHaveText("$150.00");
   await saved(page);
 
+  const saves = countSaves(page);
   await page.locator("#app-content").focus();
   await page.keyboard.press("ControlOrMeta+z");
   await expect(available(page, "Gifts")).toHaveText("$100.00");
@@ -31,6 +33,8 @@ test("a change can be undone and redone during the visit that made it", async ({
   await expect(available(page, "Gifts")).toHaveText("$150.00");
   await expect(notifications(page)).toBeEmpty();
 
+  // A reload keeps only what the server has: wait for the undo and the redo.
+  await expect.poll(saves).toBe(2);
   await reloadBudget(page, budget);
   await expect(available(page, "Gifts")).toHaveText("$150.00");
   await expect(readyToAssign(page)).toHaveText("$650.00");

@@ -34,15 +34,22 @@ export async function deliverClerkProfile(
   const signature = createHmac("sha256", key)
     .update(`${id}.${timestamp}.${body}`)
     .digest("base64");
-  const response = await request.post("/api/webhooks/clerk", {
-    data: body,
-    headers: {
-      "content-type": "application/json",
-      "svix-id": id,
-      "svix-timestamp": timestamp,
-      "svix-signature": `v1,${signature}`,
-    },
-  });
-  if (!response.ok())
-    throw new Error(`Profile webhook failed: ${response.status()}`);
+  // Clerk redelivers a webhook the server could not finish, under the same
+  // message id. Specs signing up in parallel can collide in the serializable
+  // profile sync, which answers 500 to ask for exactly that.
+  for (let attempt = 1; ; attempt++) {
+    const response = await request.post("/api/webhooks/clerk", {
+      data: body,
+      headers: {
+        "content-type": "application/json",
+        "svix-id": id,
+        "svix-timestamp": timestamp,
+        "svix-signature": `v1,${signature}`,
+      },
+    });
+    if (response.ok()) return;
+    if (response.status() < 500 || attempt === 5)
+      throw new Error(`Profile webhook failed: ${response.status()}`);
+    await new Promise((resolve) => setTimeout(resolve, attempt * 100));
+  }
 }

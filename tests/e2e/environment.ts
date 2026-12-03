@@ -7,10 +7,11 @@ export const shellPath = "/app";
 // Where the shell test server leaves the emails it would have sent.
 export const outboxPath = ".next/cache/playwright/outbox";
 
-// Match the database suite's isolated branch check: dev-caishen or a verified
-// worktree branch under it. The managed web server inherits these same URLs;
-// an unrelated running app must never be reused for a test that creates or
-// deletes financial data.
+// The specs create and delete financial data, so the database must be one
+// made for that: the Postgres `npm run test:e2e` starts for the run, or, when
+// Playwright is run on its own, dev-caishen or a verified worktree branch
+// under it. The managed web server inherits these same URLs; an unrelated
+// running app must never be reused.
 export function e2eEnvironment(
   env: Record<string, string | undefined>,
   lookup?: EndpointLookup,

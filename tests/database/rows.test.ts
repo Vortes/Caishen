@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import nextEnv from "@next/env";
 import {
   createBook,
   executeWithChanges,
@@ -39,7 +38,6 @@ import { buildCommandCorpus } from "../domain/fixtures/command-corpus";
 import { withPeople } from "../../src/domain/people";
 import { personId, withPerson } from "../domain/fixtures/people";
 
-nextEnv.loadEnvConfig(process.cwd(), true);
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
 const run = randomUUID();

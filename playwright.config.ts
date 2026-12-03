@@ -10,8 +10,12 @@ const environment = e2eEnvironment(process.env);
 
 export default defineConfig({
   testDir: "./tests/e2e",
+  globalSetup: "./tests/e2e/global-setup.ts",
   outputDir: "./.next/cache/playwright/test-results",
-  workers: 1,
+  // Every spec signs in its own new Clerk users and builds its own budget,
+  // so specs share the one server and database without meeting. Past four,
+  // more workers save little: specs wait mostly on Clerk and the one server.
+  workers: 4,
   retries: 0,
   timeout: 120_000,
   projects: [

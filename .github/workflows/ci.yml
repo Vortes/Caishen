@@ -8,14 +8,13 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:
+      group: ci-check-${{ github.ref }}
+      cancel-in-progress: true
     env:
       SKIP_ENV_VALIDATION: "1"
     steps:
@@ -34,3 +33,48 @@ jobs:
         run: npm run format:check
       - name: Unit and component tests
         run: npm test
+      - name: Database tests
+        run: npm run test:db
+
+  e2e:
+    # The specs sign in through Clerk's development instance. A pull request
+    # from a fork isn't given its secret key, so it runs without them.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # A run in progress finishes before the next starts: one cut short
+    # leaves its test users behind in Clerk.
+    concurrency:
+      group: ci-e2e-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      SKIP_ENV_VALIDATION: "1"
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
+      CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx prisma generate
+      - name: Install Chrome
+        run: npx playwright install --with-deps chrome
+      - name: E2E tests
+        run: npm run test:e2e
+      - name: Bank E2E tests
+        run: |
+          # Encrypts the fixture bank's tokens for this run only.
+          export BANK_TOKEN_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+          npm run test:e2e -- --config playwright.bank-link.config.ts
+      - name: Keep screenshots of failures
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-failures
+          path: .next/cache/playwright/test-results
+          if-no-files-found: ignore
+          retention-days: 7

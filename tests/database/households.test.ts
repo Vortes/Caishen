@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import nextEnv from "@next/env";
 import { rowsIn } from "../../src/domain/change-sets";
 import {
   addMember,
@@ -40,7 +39,6 @@ import {
 } from "../../src/server/storage/rows";
 import { withPeople } from "../../src/domain/people";
 
-nextEnv.loadEnvConfig(process.cwd(), true);
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
 const run = randomUUID();

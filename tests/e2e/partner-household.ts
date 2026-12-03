@@ -1,6 +1,6 @@
 import { setupClerkTestingToken } from "@clerk/testing/playwright";
 import { randomUUID } from "node:crypto";
-import { readdir, readFile, rm } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Browser, Locator, Page } from "@playwright/test";
 import { outboxPath } from "./environment";
@@ -59,7 +59,6 @@ export async function connectPartner({
   };
   partnerName: string;
 }) {
-  await rm(outboxPath, { recursive: true, force: true });
   const email = await budgets.newcomer();
   await page.goto(`${shellPath}/settings/people`);
   await page.getByLabel("Their email", { exact: true }).fill(email);

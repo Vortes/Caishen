@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import nextEnv from "@next/env";
 import { TRPCError } from "@trpc/server";
 import { getHTTPStatusCodeFromError } from "@trpc/server/http";
 import type { LedgerCommand } from "../../src/domain/engine";
@@ -32,7 +31,6 @@ import {
 
 // The sync contract (ADR 0006) as browsers use it: budget.execute and
 // sync.pull, with the revision every response reports.
-nextEnv.loadEnvConfig(process.cwd(), true);
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
 const run = randomUUID();

@@ -68,6 +68,23 @@ export async function saved(page: Page) {
   ).toBeEnabled();
 }
 
+/**
+ * Counts the changes the server has saved from here on. Undo and redo show
+ * no confirmation, so their saves are seen only in the server's answers.
+ */
+export function countSaves(page: Page) {
+  let saves = 0;
+  page.on("response", (response) => {
+    if (
+      response.request().method() === "POST" &&
+      /\/api\/trpc\/budget\.execute(?:\?|$)/.test(response.url()) &&
+      response.ok()
+    )
+      saves++;
+  });
+  return () => saves;
+}
+
 export async function editAssigned(page: Page, category: string) {
   await assigned(page, category).click();
   return page.getByRole("textbox", { name: `Assigned amount for ${category}` });

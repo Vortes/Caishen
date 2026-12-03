@@ -7,7 +7,6 @@ import { join } from "node:path";
 const outbox = process.env.CAISHEN_E2E_OUTBOX;
 if (!outbox)
   throw new Error("The Resend browser fixture requires its test outbox.");
-mkdirSync(outbox, { recursive: true });
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(
@@ -25,6 +24,8 @@ globalThis.fetch = async (input, init) => {
   if (url.pathname !== "/emails")
     throw new Error(`Unhandled Resend fixture endpoint: ${url.pathname}`);
   const id = randomUUID();
+  // Each run empties the outbox after this server has started.
+  mkdirSync(outbox, { recursive: true });
   writeFileSync(
     join(outbox, `${Date.now()}-${id}.json`),
     typeof init?.body === "string" ? init.body : "{}",
