@@ -76,6 +76,8 @@ export function importReviewCommand(view: View, item: BankImport): Command {
     amount: item.amount,
     categoryId: category === READY_TO_ASSIGN ? undefined : category,
     counterpartyShare: importShare(view, item),
+    // A save that carries a share needs the time it was made.
+    recordedAt: new Date().toISOString(),
     status: item.pending ? "pending" : "posted",
     cleared: !item.pending,
     reviewed: true,

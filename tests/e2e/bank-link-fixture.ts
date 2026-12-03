@@ -85,25 +85,28 @@ export async function seedConnectedBank(page: Page, baseURL: string) {
 }
 
 // Uses the real connection, setup, and update APIs. Only Plaid's responses
-// are fixtures; matching the two partners' payments is application work.
-export async function connectSettlementBank(
+// are fixtures; what the app makes of them is application work. The first
+// update after setup brings the transactions.
+export async function connectBank(
   page: Page,
   baseURL: string,
-  payment: { date: string; amount: number; name: string },
+  bank: {
+    account: string;
+    // Plaid's sign: money leaving the account is positive.
+    transactions: { date: string; amount: number; name: string }[];
+  },
 ) {
   const api = bankApi(page, baseURL);
   const connection = await api.budget.plaidExchange.mutate({
     publicToken: publicToken(
       [checking],
-      [
-        {
-          transaction_id: `payment-${randomUUID()}`,
-          account_id: checking.id,
-          pending: false,
-          iso_currency_code: "USD",
-          ...payment,
-        },
-      ],
+      bank.transactions.map((transaction) => ({
+        transaction_id: `transaction-${randomUUID()}`,
+        account_id: checking.id,
+        pending: false,
+        iso_currency_code: "USD",
+        ...transaction,
+      })),
     ),
     metadata: {
       institution: { institution_id: "ins-e2e-chase" },
@@ -112,7 +115,7 @@ export async function connectSettlementBank(
   });
   await api.budget.sync.mutate();
   const { revision } = await api.budget.state.query({
-    month: payment.date.slice(0, 7),
+    month: bank.transactions[0]!.date.slice(0, 7),
   });
   await api.budget.setupBankAccounts.mutate({
     connectionId: connection.id,
@@ -121,13 +124,24 @@ export async function connectSettlementBank(
     accounts: [
       {
         providerAccountId: checking.id,
-        name: "Settlement checking",
+        name: bank.account,
         expectedBalance: 1000,
       },
     ],
   });
   return { sync: () => api.budget.sync.mutate() };
 }
+
+// Matching the two partners' payments is application work.
+export const connectSettlementBank = (
+  page: Page,
+  baseURL: string,
+  payment: { date: string; amount: number; name: string },
+) =>
+  connectBank(page, baseURL, {
+    account: "Settlement checking",
+    transactions: [payment],
+  });
 
 export async function completePlaidLink(page: Page, verdict: Verdict) {
   const accounts =

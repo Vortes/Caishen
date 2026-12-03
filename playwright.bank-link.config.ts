@@ -17,7 +17,11 @@ export default defineConfig({
   projects: [
     {
       name: "bank-link",
-      testMatch: ["bank-link.spec.ts", "bank-settlement.spec.ts"],
+      testMatch: [
+        "bank-link.spec.ts",
+        "bank-settlement.spec.ts",
+        "bank-remembered-share.spec.ts",
+      ],
     },
   ],
   webServer: {
