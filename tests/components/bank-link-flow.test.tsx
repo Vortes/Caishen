@@ -1,9 +1,10 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { TRPCError } from "@trpc/server";
 import type { PlaidSdk } from "~/components/banks/plaid-link-sdk";
 import type { State } from "~/components/budget/types";
 import type { RouterInputs, RouterOutputs } from "~/trpc/react";
+import { controlClock, pass } from "./clock";
 import {
   deferred,
   findToast,
@@ -288,16 +289,6 @@ test("a reconnect the server refuses still reports the connection as saved", asy
   expect(shell.sync).not.toHaveBeenCalled();
 });
 
-// The automatic retry after a sync failure waits 30 seconds of the page's
-// clock; the clock still runs, so everything else proceeds as usual.
-function fakeClock() {
-  vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout", "Date"],
-    shouldAdvanceTime: true,
-  });
-  vi.setSystemTime(new Date("2026-10-20T19:00:00Z"));
-}
-
 // Fails a sync with each message in turn, then succeeds.
 function failingSync(...messages: string[]) {
   let calls = 0;
@@ -309,7 +300,8 @@ function failingSync(...messages: string[]) {
 }
 
 test("a saved bank whose activity isn't ready says so, retries on its own, and then says it connected", async () => {
-  fakeClock();
+  // The automatic retry after a sync failure waits 30 seconds.
+  controlClock();
   const shell = await openBanks({
     sync: failingSync("Chase is still preparing your accounts."),
   });
@@ -321,14 +313,14 @@ test("a saved bank whose activity isn't ready says so, retries on its own, and t
     "Your bank connection is saved, but its activity isn’t available yet. Chase is still preparing your accounts.",
   );
   expect(shell.sync).toHaveBeenCalledOnce();
-  await act(() => vi.advanceTimersByTimeAsync(30_000));
+  await pass(30_000);
   await findToast("Connected Chase");
   expect(shell.sync).toHaveBeenCalledTimes(2);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
 test("a retry that fails again shows the new reason and keeps the bank connected", async () => {
-  fakeClock();
+  controlClock();
   const shell = await openBanks({
     sync: failingSync(
       "Chase is still preparing your accounts.",
@@ -337,7 +329,7 @@ test("a retry that fails again shows the new reason and keeps the bank connected
   });
   await connectBank(shell);
   await screen.findByRole("dialog", { name: "Your bank is connected" });
-  await act(() => vi.advanceTimersByTimeAsync(30_000));
+  await pass(30_000);
   await waitFor(() =>
     expect(
       within(
@@ -349,7 +341,7 @@ test("a retry that fails again shows the new reason and keeps the bank connected
 });
 
 test("choosing Later on a saved bank whose activity isn't ready closes it and stops the retry", async () => {
-  fakeClock();
+  controlClock();
   const shell = await openBanks({
     sync: failingSync("Chase is still preparing your accounts."),
   });
@@ -359,7 +351,7 @@ test("choosing Later on a saved bank whose activity isn't ready closes it and st
   });
   await shell.user.click(within(dialog).getByRole("button", { name: "Later" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await act(() => vi.advanceTimersByTimeAsync(30_000));
+  await pass(30_000);
   expect(shell.sync).toHaveBeenCalledOnce();
   expect(screen.queryByRole("dialog")).toBeNull();
 });

@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { useState, type ComponentProps } from "react";
 import { expect, test } from "vitest";
 import { Field } from "~/components/ui/field";
+import { controlClock, pass } from "./clock";
 import { Popover } from "~/components/ui/popover";
 import {
   DetailOption,
@@ -567,6 +568,7 @@ test("the pointer highlights the row it rests on, and a click crosses into the d
 });
 
 test("moving right toward the detail waits before following the pointer, and reaching it cancels", async () => {
+  controlClock();
   const { search } = await openPicker();
   const mom = screen.getByRole("option", { name: /^Mom-/ });
   const sam = screen.getByRole("option", { name: /^Sam/ });
@@ -581,7 +583,7 @@ test("moving right toward the detail waits before following the pointer, and rea
   fireEvent.mouseMove(
     screen.getByRole("group", { name: "How much is for Mom" }),
   );
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await pass(1_000);
   expect(highlighted(search)).toMatch(/^Mom-/);
 });
 
@@ -609,6 +611,7 @@ test("maxLength stops a typed name where it would be refused", async () => {
 });
 
 test("a pointer's pending highlight gives way to the arrow keys", async () => {
+  controlClock();
   const { user, search } = await openPicker();
 
   fireEvent.mouseMove(screen.getByRole("option", { name: /^Mom-/ }), {
@@ -620,13 +623,14 @@ test("a pointer's pending highlight gives way to the arrow keys", async () => {
     clientY: 90,
   });
   await user.keyboard("{ArrowUp}");
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await pass(1_000);
   expect(highlighted(search)).toMatch(/^Mei Chen/);
 });
 
 test.each(["{Enter}", "{ArrowRight}"])(
   "a pointer's pending highlight never changes the detail %s crosses into",
   async (key) => {
+    controlClock();
     const { user, search } = await openPicker();
 
     fireEvent.mouseMove(screen.getByRole("option", { name: /^Mom-/ }), {
@@ -638,7 +642,7 @@ test.each(["{Enter}", "{ArrowRight}"])(
       clientY: 90,
     });
     await user.keyboard(key);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await pass(1_000);
     expect(highlighted(search)).toMatch(/^Mom-/);
     expect(document.activeElement).toBe(
       within(

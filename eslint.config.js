@@ -134,6 +134,34 @@ export default tseslint.config(
     rules: { "caishen/row-access": "error" },
   },
   {
+    // What keeps the tests honest (docs/agents/testing.md): every test
+    // runs, and none passes or fails by how fast the machine is.
+    files: ["tests/**/*.ts", "tests/**/*.tsx"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "CallExpression[callee.property.name=/^(only|skip|todo|fixme)$/]",
+          message:
+            "Every test runs: a focused test silently stops the rest of its file, and a skipped one stops checking. Fix the test or delete it.",
+        },
+        {
+          selector:
+            "CallExpression[callee.name=/^(test|it|describe)$/] > ObjectExpression > Property[key.name=/^(only|skip|todo)$/]",
+          message:
+            "Every test runs: a focused test silently stops the rest of its file, and a skipped one stops checking. Fix the test or delete it.",
+        },
+        {
+          selector:
+            ":matches(NewExpression[callee.name='Promise'] CallExpression[callee.name='setTimeout'], CallExpression[callee.property.name='waitForTimeout'], AwaitExpression > CallExpression[callee.name=/^(setTimeout|sleep)$/])",
+          message:
+            "Tests don't wait on the real clock. Wait for the thing itself, or move the page's timers with controlClock() and pass() from tests/components/clock.ts.",
+        },
+      ],
+    },
+  },
+  {
     linterOptions: {
       reportUnusedDisableDirectives: true,
     },

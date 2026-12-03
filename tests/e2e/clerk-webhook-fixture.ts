@@ -50,6 +50,7 @@ export async function deliverClerkProfile(
     if (response.ok()) return;
     if (response.status() < 500 || attempt === 5)
       throw new Error(`Profile webhook failed: ${response.status()}`);
+    // eslint-disable-next-line no-restricted-syntax -- backing off before redelivering, as Clerk does
     await new Promise((resolve) => setTimeout(resolve, attempt * 100));
   }
 }

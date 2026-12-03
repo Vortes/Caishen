@@ -3,6 +3,7 @@ import { TRPCError } from "@trpc/server";
 import { expect, test } from "vitest";
 import { ZodError } from "zod";
 import { SyncError } from "~/components/sync/transport";
+import { controlClock, pass } from "./clock";
 import {
   deferred,
   findToast,
@@ -103,7 +104,7 @@ test("a change the server refuses comes off the screen with the server's reason"
       if (input.command.type === "assign.set")
         throw new SyncError(
           "conflict",
-          "Your partner changed this budget at the same time",
+          "Your partner changed this budget at the same time. Review it and try again.",
           server.revision,
         );
       return server.execute("owner", input);
@@ -111,7 +112,7 @@ test("a change the server refuses comes off the screen with the server's reason"
   });
   await assign(shell.user, "150");
   const toast = await findToast(
-    "Your partner changed this budget at the same time",
+    "Your partner changed this budget at the same time. Review it and try again.",
   );
   expect(toast.getAttribute("role")).toBe("alert");
   expect(assignedLabel()).toMatch(/^\$100\.00 assigned/);
@@ -121,6 +122,7 @@ test("a change the server refuses comes off the screen with the server's reason"
 });
 
 test("a change the server can't read comes off the screen and isn't sent again", async () => {
+  controlClock();
   const shell = await renderShell({
     execute: () => {
       throw new TRPCError({
@@ -143,12 +145,14 @@ test("a change the server can't read comes off the screen and isn't sent again",
   );
   expect(toast.getAttribute("role")).toBe("alert");
   expect(assignedLabel()).toMatch(/^\$100\.00 assigned/);
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  // A save that fails for a passing reason is tried again within seconds.
+  await pass(60_000);
   expect(shell.execute).toHaveBeenCalledTimes(1);
   expect(screen.queryByText(/^Saving paused/)).toBeNull();
 });
 
 test("signing out elsewhere stops saving and asks to sign in, keeping the change on screen", async () => {
+  controlClock();
   const shell = await renderShell({
     execute: () => {
       throw new TRPCError({ code: "UNAUTHORIZED" });
@@ -163,7 +167,7 @@ test("signing out elsewhere stops saving and asks to sign in, keeping the change
     within(toast).getByRole("link", { name: "Sign in" }).getAttribute("href"),
   ).toBe("/sign-in?redirect_url=/app");
   expect(assignedLabel()).toMatch(/^\$150\.00 assigned/);
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  await pass(60_000);
   expect(shell.execute).toHaveBeenCalledTimes(1);
 });
 

@@ -183,6 +183,7 @@ void test(
         Date.now() < deadline,
         "Sandbox account history was not ready within two minutes",
       );
+      // eslint-disable-next-line no-restricted-syntax -- polling the real Plaid Sandbox, which gives no signal to wait on
       await setTimeout(2_000);
     }
     const bank = current.connections.find((item) => item.id === connection.id)!;

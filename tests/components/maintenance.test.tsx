@@ -3,6 +3,7 @@ import { TRPCError } from "@trpc/server";
 import { expect, test, vi } from "vitest";
 import type * as NextNavigation from "next/navigation";
 import { SyncError } from "~/components/sync/transport";
+import { controlClock, pass } from "./clock";
 import { readyOverview, refocus, renderShell } from "./shell-harness";
 
 const router = vi.hoisted(() => ({ replace: vi.fn() }));
@@ -44,6 +45,7 @@ test("a budget the server can't read shows maintenance in place of the plan, the
 });
 
 test("someone without a budget starts guided onboarding, without the budget being polled", async () => {
+  controlClock();
   let pulls = 0;
   await renderShell({
     overview: () => ({
@@ -63,6 +65,6 @@ test("someone without a budget starts guided onboarding, without the budget bein
   );
   expect(screen.queryByRole("heading", { name: "Plan" })).toBeNull();
   // A failed pull would be retried after a second.
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  await pass(60_000);
   expect(pulls).toBe(1);
 });
