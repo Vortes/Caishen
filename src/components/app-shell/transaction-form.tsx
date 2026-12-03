@@ -594,6 +594,8 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
               ...(outflow && { outflow }),
             }),
         )}
+        {/* A memo is the whole transaction's, on its entry row. */}
+        <span className={styles.spacer} data-column="memo" />
         {cell(
           lineId("outflow"),
           "outflow",
@@ -662,6 +664,7 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
       title={title}
       onSubmit={() => void entry.submit(false)}
       onCancel={entry.cancel}
+      onLeave={entry.holdForDraft}
     >
       {notice}
       <div
@@ -674,7 +677,14 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
         {cell("payee", "payee", "Payee", payeeControl)}
         {cell("categoryId", "category", "Category", categoryControl)}
         {split || !shareable ? (
-          <span className={styles.spacer} data-column="share" />
+          // Grayed out rather than gone, so the row keeps its shape: a
+          // split shares on its lines, and some entries can't be shared.
+          <EditorCell column="share" label="Share" id={id("counterpartyShare")}>
+            <FieldButton
+              disabled
+              placeholder={split ? "On each line" : "Just mine"}
+            />
+          </EditorCell>
         ) : (
           shareCell(
             "counterpartyShare",
@@ -689,6 +699,18 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
             (counterpartyShare, outflow) =>
               entry.change({ counterpartyShare, ...(outflow && { outflow }) }),
           )
+        )}
+        {cell(
+          "memo",
+          "memo",
+          "Memo",
+          <TextInput
+            value={draft.memo}
+            onChange={(memo) => entry.change({ memo })}
+            maxLength={500}
+            placeholder="Memo"
+            inputRef={register("memo")}
+          />,
         )}
         {cell("outflow", "outflow", "Outflow", amount("outflow"))}
         {cell("inflow", "inflow", "Inflow", amount("inflow"))}

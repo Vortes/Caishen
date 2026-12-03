@@ -24,7 +24,7 @@ test("editing a purchase corrects the same saved transaction without duplication
     "data-transaction-row",
     budget.purchaseId,
   );
-  await original.click();
+  await original.getByText("Original market").click();
   await page.keyboard.press("e");
   const form = page.getByRole("form", {
     name: "Edit transaction",

@@ -781,6 +781,7 @@ export function AppShell({
             {narrow && (drawer.sidebar || (!register && drawer.inspector)) && (
               <div
                 className={styles.scrim}
+                data-scrim
                 data-testid="drawer-backdrop"
                 aria-hidden
                 onClick={() => setDrawer({ sidebar: false, inspector: false })}

@@ -122,7 +122,8 @@ async function expectRowStill(
   const spans = await columnSpans(row, columns);
   const resting = await inkIn(page, clip, spans, columns);
 
-  await row.click();
+  // On the payee: the row's middle is its Share button.
+  await row.locator('[data-column="payee"]').click();
   expectStill(await inkIn(page, clip, spans, columns), resting, columns);
 
   const form = await open();

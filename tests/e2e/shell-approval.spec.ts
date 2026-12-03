@@ -22,7 +22,9 @@ test("approving a recorded purchase persists its review status after reload", as
   await expect(transactionRow(page, "Review market")).toContainText(
     "Needs review",
   );
-  await transactionRow(page, "Review market").click();
+  await transactionRow(page, "Review market")
+    .getByText("Review market")
+    .click();
   await page
     .getByRole("toolbar", { name: "Selected transactions" })
     .getByRole("button", { name: "Approve (1)", exact: true })

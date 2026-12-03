@@ -61,6 +61,7 @@ export type TransactionDraft = {
   // YNAB's C column. A new transaction starts uncleared, like YNAB's.
   cleared: boolean;
   expenseMonth: string;
+  memo: string;
   counterpartyShare?: DraftShare | null;
   // Two or more when the amount is split across categories; none otherwise.
   lines: DraftLine[];
@@ -170,6 +171,7 @@ export function createTransactionDraft(
     status: transaction?.status ?? "posted",
     cleared: transaction ? isCleared(transaction) : false,
     expenseMonth: transaction?.expenseMonth ?? month,
+    memo: transaction?.memo ?? "",
     counterpartyShare: (() => {
       const share =
         transaction?.counterpartyShare ??
@@ -533,6 +535,8 @@ export function buildTransactionDraftCommand({
     recordedAt: new Date().toISOString(),
     status: draft.status,
     cleared: draft.cleared,
+    // Empty clears a saved memo.
+    memo: draft.memo.trim(),
     expenseMonth: expenseMonth || undefined,
     revision: transaction ? transaction.revision + 1 : undefined,
   };

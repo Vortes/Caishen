@@ -1,0 +1,40 @@
+{
+  "userId": "alex",
+  "accountId": "counterparty:former:parted",
+  "id": "shared-dinner",
+  "payerId": "alex",
+  "date": "2026-01-20",
+  "payee": "Market",
+  "memo": "Sam’s farewell dinner",
+  "status": "posted",
+  "amount": -4000,
+  "share": 1500,
+  "history": [
+    {
+      "actorId": "alex",
+      "operationId": "entry-0",
+      "at": "2026-10-21T12:00:00Z",
+      "reason": "created"
+    },
+    {
+      "actorId": "jordan",
+      "operationId": "entry-1",
+      "at": "2026-10-21T13:00:00Z",
+      "reason": "updated",
+      "changes": [
+        {
+          "field": "memo",
+          "previous": "",
+          "next": "Sam’s farewell dinner"
+        }
+      ]
+    }
+  ],
+  "source": {
+    "transactionId": "market-import",
+    "lineId": "market-import",
+    "hasPurposeCategory": true,
+    "onSplitPurchase": false
+  },
+  "sort": 0
+}

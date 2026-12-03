@@ -967,6 +967,7 @@ function matches(item: Transaction, query: string, accountName?: string) {
   const text = query.toLowerCase();
   return [
     item.payee,
+    item.memo,
     item.categoryLabel,
     item.shareLabel,
     accountName,
@@ -979,6 +980,7 @@ const registerEditFields: Record<string, DraftField> = {
   payee: "payee",
   category: "categoryId",
   share: "counterpartyShare",
+  memo: "memo",
   outflow: "outflow",
   inflow: "inflow",
 };
@@ -1122,7 +1124,7 @@ export function RegisterView({
   );
   const noMatch = search ? (
     <Empty title={`No transactions match “${search}”.`} icon={SearchIcon}>
-      Search looks at payees, categories, and amounts in every month.
+      Search looks at payees, memos, categories, and amounts in every month.
     </Empty>
   ) : undefined;
   // Every row, the headers, and the editor share one grid, so each field
@@ -1183,6 +1185,13 @@ export function RegisterView({
           </span>
           {/* The Share cell's control sits over the row, in ShareCell. */}
           <span data-column="share" aria-hidden />
+          <span
+            className={`${styles.truncate} ${styles.faint}`}
+            data-column="memo"
+            data-roomy
+          >
+            {item.memo}
+          </span>
           <span
             className={grid.numeric}
             data-column="outflow"
@@ -1276,6 +1285,7 @@ export function RegisterView({
     { key: "payee", label: "Payee" },
     { key: "category", label: "Category" },
     { key: "share", label: "Share" },
+    { key: "memo", label: "Memo", roomy: true },
     {
       key: "outflow",
       numeric: true,
@@ -1335,6 +1345,10 @@ export function RegisterView({
       columns={columns}
       layout={{
         wide: accountColumn
+          ? "minmax(0, 0.8fr) 8.25rem minmax(0, 1.2fr) minmax(0, 1fr) 10.5rem minmax(0, 1fr) 6.5rem 6.5rem 16px"
+          : "8.25rem minmax(0, 1.3fr) minmax(0, 1fr) 10.5rem minmax(0, 1fr) 6.5rem 6.5rem 16px",
+        // Without Memo, which the editor stacks under the row's fields.
+        medium: accountColumn
           ? "minmax(0, 0.8fr) 8.25rem minmax(0, 1.2fr) minmax(0, 1fr) 10.5rem 6.5rem 6.5rem 16px"
           : "8.25rem minmax(0, 1.3fr) minmax(0, 1fr) 10.5rem 6.5rem 6.5rem 16px",
         narrow: "minmax(0, 1.2fr) minmax(0, 1fr) auto 16px",

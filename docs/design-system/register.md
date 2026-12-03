@@ -18,7 +18,9 @@ new register gets the same behavior.
 - `rows` contains records with a unique string `id`, already filtered and
   sorted by the caller. The Register does neither.
 - `columns` gives each header a `key` and `label`. `optional` hides its
-  header at narrow widths; `numeric` right-aligns it with tabular numbers.
+  header at narrow widths; `roomy` hides it sooner, at medium widths, for a
+  column that only fits with room to spare, like Memo; `numeric`
+  right-aligns it with tabular numbers.
   A React element in `label` supplies its own header cell, as Transactions
   does for its wide Outflow/Inflow and narrow Amount headers.
 - `cells(row)` returns `label` and `content`. `label` names the row's
@@ -26,7 +28,8 @@ new register gets the same behavior.
   Register draws the [review dot](labels.md#review-dot) in the gutter and
   reads the text before the row's cells. Never draw the dot in `content`.
   Put `data-column` on content cells to identify the field a
-  pointer opens; mark optional content with `data-optional` too. Optional
+  pointer opens; mark optional content with `data-optional` and roomy
+  content with `data-roomy` too. Optional
   `controls` render beside the row button, for Share and cleared toggles,
   rather than nesting interactive controls inside it. `openColumns` limits
   the fields passed to `onOpen`; `attributes` adds `data-*`, `title` or
@@ -69,15 +72,20 @@ new register gets the same behavior.
 ### Layout and interaction
 
 Set column widths through `layout`, as both callers do. Its required
-`wide` and optional `narrow` and `compact` feed `--columns-wide`,
-`--columns-narrow` and `--columns-compact`. The left gutter, `--row-gutter`,
+`wide` and optional `medium`, `narrow` and `compact` feed `--columns-wide`,
+`--columns-medium`, `--columns-narrow` and `--columns-compact`; `medium`
+leaves out the roomy columns' tracks. The left gutter, `--row-gutter`,
 is fixed at 42px in every register, with or without checkboxes: the
 checkbox, then the review dot 6px past it, then the row's text 6px past
 that. Editors inside a register align with `var(--row-gutter)`. Without `layout`,
 tracks come from `columns`: numeric columns get `6.5rem`, others get
-`minmax(0, 1fr)`, and narrow tracks omit optional columns.
+`minmax(0, 1fr)`, medium tracks omit roomy columns, and narrow tracks omit
+optional and roomy ones.
 
-The shared stylesheet switches at container widths of 760px and 480px.
+The shared stylesheet switches at container widths of 1000px, 760px and
+480px. At medium widths an editor row puts its field for a roomy column on
+a line of its own under the row's fields, captioned, since no header names
+it there.
 Its `.columns` aligns the header, rows, overlaid controls and editors with
 a whole-pixel 20px line so opening an input does not move its text.
 Editors import that grid; their field wells and stacked form layout stay
@@ -92,6 +100,12 @@ checkable row, and `e` opens the selected row. Shift-click checks or unchecks
 the range from the last clicked row. Select all covers visible checkable
 rows and clears them when any are checked. Closing an editor returns focus
 to its row if it is still rendered and focus was left on the document body.
+One click outside an open editor leaves it, through `useClickOutside` in
+[`editor-row.tsx`](../../src/components/app-shell/editor-row.tsx). An
+editor with unsaved changes stays open and says to save or cancel first,
+and that click does nothing else. A list or calendar the editor has open
+closes with it. While another dialog or drawer is up, a click is about
+that; scrims carry `data-scrim` so the editor can tell.
 These rules live in `register.tsx`, with coverage in
 [`ui-register.test.tsx`](../../tests/components/ui-register.test.tsx).
 

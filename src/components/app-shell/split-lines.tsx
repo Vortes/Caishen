@@ -62,11 +62,13 @@ export function SplitLine({
 
 /**
  * Add line under the categories, and what the lines leave of the total
- * under the amounts. `leading` holds the columns before Category; `column`
- * names the amount column the remainder sits under, when it's one column.
+ * under the amounts. `leading` holds the columns before Category and
+ * `between` the ones after it, up to the remainder's; `column` names the
+ * amount column the remainder sits under, when it's one column.
  */
 export function SplitFooter({
   leading,
+  between,
   accountColumn = false,
   addRef,
   onAdd,
@@ -78,6 +80,7 @@ export function SplitFooter({
   column,
 }: {
   leading: ReactNode;
+  between?: ReactNode;
   accountColumn?: boolean;
   addRef?: Ref<HTMLButtonElement>;
   onAdd: () => void;
@@ -100,6 +103,7 @@ export function SplitFooter({
           Add line
         </Button>
       </div>
+      {between}
       <div
         ref={remainingRef}
         tabIndex={-1}

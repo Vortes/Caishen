@@ -334,9 +334,14 @@ test("picking a remembered payee selects its whole category label for acceptance
   );
   await shell.user.tab();
   expect(document.activeElement).toBe(
+    form.getByLabelText("Memo", { exact: true }),
+  );
+  await shell.user.tab();
+  expect(document.activeElement).toBe(
     form.getByLabelText("Outflow", { exact: true }),
   );
   expect(category).toHaveProperty("value", "Gifts");
+  await shell.user.tab({ shift: true });
   await shell.user.tab({ shift: true });
   expect(document.activeElement).toBe(
     form.getByLabelText("Share", { exact: true }),

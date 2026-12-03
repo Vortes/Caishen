@@ -210,6 +210,7 @@ export function useTransactionEntryController({
     field,
     counterpartyShare,
     shareLineId,
+    memo,
   }: {
     transactionId?: string;
     accountId?: string | null;
@@ -218,6 +219,8 @@ export function useTransactionEntryController({
     // Share cell on a row that still needs its category.
     counterpartyShare?: CounterpartyShare | null;
     shareLineId?: string;
+    // A memo typed with that share, such as in a person's ledger.
+    memo?: string;
   }) => {
     if (session || !view.accounts.length) return false;
     const transaction = transactionId
@@ -234,7 +237,7 @@ export function useTransactionEntryController({
       (!existing || transactionActions(view, existing).edit !== "transaction")
     )
       return false;
-    const draft = imported
+    const opened = imported
       ? createImportDraft(view, imported)
       : createTransactionDraft(
           view,
@@ -242,6 +245,7 @@ export function useTransactionEntryController({
           transaction,
           accountId ?? undefined,
         );
+    const draft = memo === undefined ? opened : { ...opened, memo };
     const unremembered = transaction
       ? undefined
       : imported
@@ -301,7 +305,7 @@ export function useTransactionEntryController({
                     },
                   }),
             },
-      pristine: draft,
+      pristine: opened,
       fields: {},
       error: "",
       calendarOpen: field === "date" || (!transactionId && Boolean(accountId)),
@@ -627,12 +631,14 @@ export function useTransactionEntryController({
 
   // Saves one line's share straight from the register, as the editor would
   // with nothing else changed. lineId is the transaction's own id when it
-  // has no split. Returns why it can't save, or null once it's on its way.
+  // has no split. memo, when given, saves with it. Returns why it can't
+  // save, or null once it's on its way.
   const saveShare = (
     transactionId: string,
     lineId: string,
     share: CounterpartyShare | null,
     summary: string,
+    memo?: string,
   ) => {
     const transaction = view.budget.transactions.find(
       (item) => item.id === transactionId && !item.removed,
@@ -654,6 +660,7 @@ export function useTransactionEntryController({
           : "categoryId",
         counterpartyShare: share,
         shareLineId: lineId,
+        memo,
       })
         ? null
         : "Save or cancel the open transaction first.";
@@ -663,6 +670,7 @@ export function useTransactionEntryController({
         line.lineId === lineId ? { ...line, counterpartyShare: next } : line,
       );
     else draft.counterpartyShare = next;
+    if (memo !== undefined) draft.memo = memo;
     try {
       return saver.save(
         buildTransactionDraftCommand({

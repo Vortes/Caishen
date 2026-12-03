@@ -1,0 +1,17 @@
+{
+  "id": "party-snacks-2026-10-04",
+  "accountId": "checking",
+  "date": "2026-10-04",
+  "amount": -4210,
+  "payee": "Corner Grocer",
+  "status": "posted",
+  "cleared": false,
+  "categoryId": "groceries",
+  "expenseMonth": "2026-10",
+  "revision": 1,
+  "reviewed": true,
+  "kind": "purchase",
+  "userId": "alex",
+  "sort": 12,
+  "memo": "Snacks for Maya’s birthday"
+}
