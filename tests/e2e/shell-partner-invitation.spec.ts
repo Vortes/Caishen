@@ -1,6 +1,5 @@
 import { setupClerkTestingToken } from "@clerk/testing/playwright";
-import { randomUUID } from "node:crypto";
-import { invitationLink, stroke } from "./partner-household";
+import { invitationLink, signUp, stroke } from "./partner-household";
 import { expect, test, shellPath } from "./shell-fixture";
 
 test("an invitation sent from Settings becomes a shared budget for someone new", async ({
@@ -44,12 +43,7 @@ test("an invitation sent from Settings becomes a shared budget for someone new",
     "href",
     new RegExp(`${path}\\?sign-in$`),
   );
-  await partner
-    .getByLabel("Password", { exact: true })
-    .fill(`Caishen!${randomUUID()}`);
-  await partner.getByRole("button", { name: "Continue", exact: true }).click();
-  // Clerk's test addresses take a fixed code.
-  await partner.getByLabel("Enter verification code").fill("424242");
+  await signUp(partner);
 
   // Back on the link, signed in: the card waits for a tap, then for ink.
   await expect(partner).toHaveURL(new RegExp(`${path}$`));
