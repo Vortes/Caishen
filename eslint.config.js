@@ -141,8 +141,10 @@ export default tseslint.config(
       "no-restricted-syntax": [
         "error",
         {
+          // The member itself, wherever it sits in the chain:
+          // test.skip.concurrent(...) is as skipped as test.skip(...).
           selector:
-            "CallExpression[callee.property.name=/^(only|skip|todo|fixme)$/]",
+            "MemberExpression[property.name=/^(only|skip|todo|fixme)$/]",
           message:
             "Every test runs: a focused test silently stops the rest of its file, and a skipped one stops checking. Fix the test or delete it.",
         },
