@@ -13,6 +13,7 @@ import {
   counterpartyLines,
   counterpartyRegisterEntries,
   isFullShare,
+  shareAt,
   shareContribution,
 } from "./counterparty";
 export { counterpartyRegisterEntries } from "./counterparty";
@@ -609,6 +610,10 @@ export type CounterpartyShare = {
   // withPeople gives that person an account of their own.
   counterpartyName?: string;
 };
+// A share as a payee's memory keeps it: with the purchase amount it was
+// sized on, which tells all of it, half, and an entered amount apart.
+// Memory written before shares kept it has none.
+export type RememberedShare = CounterpartyShare & { of?: number };
 export type ShareChange = {
   lineId: string;
   previous: CounterpartyShare | null;
@@ -700,7 +705,7 @@ export type Loan = {
 // entries (src/domain/payee-memory.ts). It names a budget category or Ready
 // to Assign.
 export type PayeeMemory = {
-  counterpartyShare?: CounterpartyShare;
+  counterpartyShare?: RememberedShare;
   // The payee as it was written when last categorized.
   payee: string;
   kind: "category" | "readyToAssign" | "share";
@@ -856,8 +861,11 @@ const loanSchema = z.object({
     }),
   ),
 });
+export const rememberedShareSchema = counterpartyShareSchema.extend({
+  of: positiveCents.optional(),
+});
 export const payeeMemorySchema = z.object({
-  counterpartyShare: counterpartyShareSchema.optional(),
+  counterpartyShare: rememberedShareSchema.optional(),
   payee: z.string(),
   kind: z.enum(["category", "readyToAssign", "share"]),
   categoryId: storedIdentifier.optional(),
@@ -1581,16 +1589,6 @@ function rescaleLines(
   const scaled = lines.map((line) => ({
     ...line,
     amount: Math.round((line.amount * amount) / total),
-    ...(line.counterpartyShare
-      ? {
-          counterpartyShare: {
-            ...line.counterpartyShare,
-            amount: Math.round(
-              line.counterpartyShare.amount * Math.abs(amount / total),
-            ),
-          },
-        }
-      : {}),
   }));
   const largest = scaled.reduce((a, b) =>
     Math.abs(b.amount) > Math.abs(a.amount) ? b : a,
@@ -1598,12 +1596,19 @@ function rescaleLines(
   largest.amount = safe(
     largest.amount + amount - sum(scaled.map((line) => line.amount)),
   );
-  for (const [index, line] of scaled.entries())
-    if (line.counterpartyShare)
-      line.counterpartyShare.amount = isFullShare(lines[index]!)
-        ? Math.abs(line.amount)
-        : Math.min(line.counterpartyShare.amount, Math.abs(line.amount));
-  return scaled.every((line) => line.amount) ? scaled : undefined;
+  if (!scaled.every((line) => line.amount)) return undefined;
+  return scaled.map((line, index) => {
+    const { counterpartyShare } = lines[index]!;
+    return counterpartyShare
+      ? {
+          ...line,
+          counterpartyShare: shareAt(
+            { amount: lines[index]!.amount, counterpartyShare },
+            line.amount,
+          ),
+        }
+      : line;
+  });
 }
 
 export function categoryLines(
@@ -4710,15 +4715,13 @@ function applyCommand(
             (command.lines
               ? undefined
               : existing?.counterpartyShare
-                ? {
-                    ...existing.counterpartyShare,
-                    amount: isFullShare(existing)
-                      ? Math.abs(command.amount)
-                      : Math.min(
-                          existing.counterpartyShare.amount,
-                          Math.abs(command.amount),
-                        ),
-                  }
+                ? shareAt(
+                    {
+                      amount: existing.amount,
+                      counterpartyShare: existing.counterpartyShare,
+                    },
+                    command.amount,
+                  )
                 : undefined));
       if (counterpartyShare) {
         const share = classifyRegisterEntry(budget, {

@@ -33,6 +33,9 @@ export const SPLIT = "\u0000split";
 export type DraftShare = {
   accountId: string;
   amount: string;
+  // Half or all of the draft's amount, which the share then follows as the
+  // amount is typed. Kept by the editor only; a saved share is its amount.
+  basis?: "half" | "full";
 };
 
 // One line of a split: part of the amount, in one category.
@@ -394,7 +397,7 @@ export function buildTransactionDraftCommand({
     // A person added with this share may not be on screen yet; the
     // engine refuses an account that isn't a person's.
     if (!share.accountId) fields[field] = "Choose who this is for.";
-    return { ...share, amount: amount ?? 0 };
+    return { accountId: share.accountId, amount: amount ?? 0 };
   };
   const split = draft.lines.length > 0;
   const lines: {

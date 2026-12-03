@@ -20,11 +20,8 @@ import {
   SearchListDetail,
   type SearchListHighlight,
 } from "~/components/ui/search-list";
-import {
-  halfOf,
-  keepShare,
-  type ShareBasis,
-} from "~/components/transactions/transaction-share";
+import { keepShare } from "~/components/transactions/transaction-share";
+import { halfOf, shareBasis, type ShareBasis } from "~/domain/counterparty";
 import type { CounterpartyShare } from "~/domain/engine";
 import { money } from "./model";
 import { isLinked, usePeople } from "./people";
@@ -35,9 +32,6 @@ import styles from "./share.module.css";
 // also on Caishen is listed first.
 
 type Preset = "mine" | "half" | "all" | "amount";
-
-// Half is a fixed 50/50; the person's half rounds down to the cent.
-export { halfOf } from "~/components/transactions/transaction-share";
 
 // Who a share can be with, and the name each share goes by.
 export function useShareParties() {
@@ -51,9 +45,9 @@ function presetOf(
   amount: number,
 ): Preset {
   if (!share?.amount) return "mine";
-  if (share.amount === halfOf(amount)) return "half";
-  if (share.amount === amount) return "all";
-  return "amount";
+  return ({ half: "half", full: "all", fixed: "amount" } as const)[
+    shareBasis({ amount, counterpartyShare: share })
+  ];
 }
 
 export { keepShare } from "~/components/transactions/transaction-share";

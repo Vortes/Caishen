@@ -469,10 +469,12 @@
       "fields": [
         "accountId",
         "amount",
-        "counterpartyName"
+        "counterpartyName",
+        "of"
       ],
       "optional": [
-        "counterpartyName"
+        "counterpartyName",
+        "of"
       ],
       "nullable": [
         ""
@@ -979,12 +981,14 @@
         "userId",
         "counterpartyShare.accountId",
         "counterpartyShare.amount",
-        "counterpartyShare.counterpartyName"
+        "counterpartyShare.counterpartyName",
+        "counterpartyShare.of"
       ],
       "optional": [
         "categoryId",
         "counterpartyShare",
-        "counterpartyShare.counterpartyName"
+        "counterpartyShare.counterpartyName",
+        "counterpartyShare.of"
       ],
       "nullable": [],
       "values": {

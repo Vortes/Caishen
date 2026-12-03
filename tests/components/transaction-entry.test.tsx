@@ -162,6 +162,46 @@ test("a person picked before the amount keeps the full share as the amount chang
   expect(screen.getAllByText("$20.00").length).toBeGreaterThan(0);
 });
 
+test("a half share stays half as the amount is retyped", async () => {
+  const shell = await renderShell({ book: withMom() });
+  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
+  await shell.user.click(
+    screen.getByRole("button", { name: "Add transaction" }),
+  );
+  await shell.user.keyboard("{Escape}");
+  const form = screen.getByRole("form", { name: "New transaction" });
+  const outflow = within(form).getByLabelText("Outflow", { exact: true });
+  const share = () =>
+    within(form).getByRole("button", { name: /^Share / }).textContent;
+  await shell.user.type(
+    within(form).getByLabelText("Payee", { exact: true }),
+    "Noodles Plus",
+  );
+  await shell.user.type(outflow, "20.00");
+  await shell.user.click(within(form).getByRole("button", { name: /^Share / }));
+  await shell.user.type(
+    screen.getByRole("combobox", { name: "Who is this for" }),
+    "Mom",
+  );
+  await shell.user.click(screen.getByRole("button", { name: /^Half/ }));
+  expect(share()).toContain("$10.00");
+
+  await shell.user.clear(outflow);
+  await shell.user.type(outflow, "30.01");
+  expect(share()).toContain("$15.00");
+  await shell.user.click(
+    within(form).getByRole("combobox", { name: "Category" }),
+  );
+  await shell.user.click(screen.getByRole("option", { name: /Gifts/ }));
+  await shell.user.click(within(form).getByRole("button", { name: "Save" }));
+  const { command } = shell.execute.mock.calls.at(-1)![0];
+  expect(command).toMatchObject({ amount: -3001, categoryId: "gifts" });
+  expect(command).toHaveProperty("counterpartyShare", {
+    accountId: personAccountId("mom"),
+    amount: 1500,
+  });
+});
+
 test("a share typed before the amount fills the outflow with it", async () => {
   const shell = await renderShell({
     book: withPeople(budgetFixture()),

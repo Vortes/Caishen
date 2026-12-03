@@ -1,0 +1,12 @@
+{
+  "payee": "Amazon",
+  "kind": "category",
+  "categoryId": "household",
+  "userId": "jordan",
+  "payeeKey": "amazon",
+  "counterpartyShare": {
+    "accountId": "counterparty:person:mom",
+    "amount": 5000,
+    "of": 10000
+  }
+}
