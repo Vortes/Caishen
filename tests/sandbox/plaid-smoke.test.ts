@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import test from "node:test";
-import nextEnv from "@next/env";
 import { z } from "zod";
 
 import { isCounterparty } from "../../src/domain/engine";
@@ -17,8 +16,6 @@ import {
 import { plaidRequestRecorder } from "../../src/server/services/bank-provider-events";
 import { encryptBankToken } from "../../src/server/token-crypto";
 import { createDatabaseCaller } from "../database/fixtures";
-
-nextEnv.loadEnvConfig(process.cwd(), true);
 
 // This smoke test uses real Sandbox responses. It does not complete Link
 // consent or force changed account IDs; deterministic service tests cover
@@ -138,13 +135,14 @@ void test(
     const accessToken = exchanged.accessToken;
     item.accessToken = accessToken;
     const reported = await plaid.getAccounts(accessToken);
-    const selected = reported.accounts.filter(
+    const depository = reported.accounts.filter(
       (account) => account.type === "depository" && account.currency === "USD",
     );
-    assert.ok(
-      selected.length > 0,
-      "Chase Sandbox returned no USD depository accounts",
+    // Sandbox always gives its checking account transactions.
+    const checking = depository.find(
+      (account) => account.subtype === "checking",
     );
+    assert.ok(checking, "Chase Sandbox returned no USD checking account");
 
     // Sandbox's token endpoint bypasses Link and returns no Link metadata.
     // Seed the connection with the actual exchanged Item, then use the same
@@ -173,20 +171,27 @@ void test(
         null,
         "Sandbox account update failed; see request IDs below",
       );
+      // Plaid can report the history complete one update before the
+      // accounts it covers are ready to add.
       if (
-        selected.every((account) =>
-          bank.synchronizedAccountIds.includes(account.accountId),
-        )
+        bank.transactionStatus === "HISTORICAL_UPDATE_COMPLETE" &&
+        bank.synchronizedAccountIds.includes(checking.accountId)
       )
         break;
       assert.ok(
         Date.now() < deadline,
-        "Sandbox account history was not ready within two minutes",
+        "Sandbox's checking account was not ready to add, with its history complete, within two minutes",
       );
       // eslint-disable-next-line no-restricted-syntax -- polling the real Plaid Sandbox, which gives no signal to wait on
       await setTimeout(2_000);
     }
     const bank = current.connections.find((item) => item.id === connection.id)!;
+    // Sandbox also reports depository accounts that hold a balance and have
+    // no transactions (an HSA, a cash management account). Their balance has
+    // no history to match, so the app never makes them ready to add.
+    const selected = depository.filter((account) =>
+      bank.synchronizedAccountIds.includes(account.accountId),
+    );
     await api.budget.setupBankAccounts({
       connectionId: connection.id,
       operationId: randomUUID(),
