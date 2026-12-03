@@ -170,6 +170,7 @@ export type Transaction = {
   id: string;
   date: string;
   payee: string;
+  memo?: string;
   accountId: string | null;
   amount: number;
   status: "pending" | "posted";
@@ -563,6 +564,7 @@ export function toShellData(
         id: item.id,
         date: item.date,
         payee: registerPayee(view.budget, item),
+        memo: item.memo,
         accountId: item.accountId,
         amount: item.amount,
         status: item.status,

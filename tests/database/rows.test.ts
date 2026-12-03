@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  addMember,
   createBook,
   executeWithChanges,
   projectBook,
@@ -36,7 +37,11 @@ import {
 } from "../../src/server/storage/rows";
 import { buildCommandCorpus } from "../domain/fixtures/command-corpus";
 import { withPeople } from "../../src/domain/people";
-import { personId, withPerson } from "../domain/fixtures/people";
+import {
+  linkedPersonId,
+  personId,
+  withPerson,
+} from "../domain/fixtures/people";
 
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
@@ -153,6 +158,63 @@ void test("a category-free reimbursement split survives database storage", async
   assert.equal(
     view.accounts.find((item) => item.id === personId("Mom"))!.balance,
     1_154,
+  );
+});
+
+void test("a shared purchase's memo survives database storage for both partners", async () => {
+  let book = withPeople(
+    addMember(
+      createBook(alexId, "Alex", "2026-10"),
+      jordanId,
+      "Jordan",
+      "2026-10",
+    ),
+  );
+  const commands: Command[] = [
+    {
+      type: "account.add",
+      id: "cash",
+      accountId: "cash",
+      name: "Checking",
+      kind: "cash",
+      openingBalance: 100_000,
+    },
+    {
+      type: "category.add",
+      id: "category",
+      categoryId: "dining",
+      name: "Dining",
+    },
+    {
+      type: "transaction.upsert",
+      id: "purchase",
+      transactionId: "dinner",
+      accountId: "cash",
+      date: "2026-10-05",
+      amount: -6_000,
+      payee: "Noodles Plus",
+      categoryId: "dining",
+      counterpartyShare: {
+        accountId: linkedPersonId(book, alexId),
+        amount: 3_000,
+      },
+      recordedAt: "2026-10-05T12:00:00Z",
+      memo: "Sam’s farewell dinner",
+    },
+  ];
+  for (const command of commands)
+    book = executeWithChanges(book, alexId, command).book;
+  const workspaceId = await household(book, 1);
+  const loaded = rowsToBook(await loadRows(db, workspaceId));
+  assert.equal(
+    projectBook(loaded, alexId, "2026-10").budget.transactions.find(
+      ({ id }) => id === "dinner",
+    )!.memo,
+    "Sam’s farewell dinner",
+  );
+  assert.equal(
+    projectBook(loaded, jordanId, "2026-10").partnerLedger[0]!.memo,
+    "Sam’s farewell dinner",
   );
 });
 

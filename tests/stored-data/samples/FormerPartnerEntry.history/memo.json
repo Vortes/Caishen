@@ -1,0 +1,21 @@
+[
+  {
+    "actorId": "alex",
+    "operationId": "entry-0",
+    "at": "2026-10-21T12:00:00Z",
+    "reason": "created"
+  },
+  {
+    "actorId": "jordan",
+    "operationId": "entry-1",
+    "at": "2026-10-21T13:00:00Z",
+    "reason": "updated",
+    "changes": [
+      {
+        "field": "memo",
+        "previous": "",
+        "next": "Sam’s farewell dinner"
+      }
+    ]
+  }
+]

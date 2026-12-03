@@ -441,6 +441,8 @@ model Transaction {
   date                        String
   amount                      BigInt
   payee                       String
+  // The user's note on the transaction.
+  memo                        String?
   status                      String
   categoryId                  String?
   expenseMonth                String
@@ -656,6 +658,7 @@ model PartnerEntry {
   sourceOnSplitPurchase    Boolean?
   date                     String
   payee                    String
+  memo                     String?
   status                   String
   amount                   BigInt
   share                    BigInt
@@ -716,6 +719,7 @@ model FormerPartnerEntry {
   sourceOnSplitPurchase    Boolean?
   date                     String
   payee                    String
+  memo                     String?
   status                   String
   amount                   BigInt
   share                    BigInt

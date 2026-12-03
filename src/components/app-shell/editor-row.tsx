@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Field } from "~/components/ui/field";
 import styles from "./transaction-entry.module.css";
 
@@ -13,20 +13,26 @@ export function EditorForm({
   title,
   onSubmit,
   onCancel,
+  onLeave = onCancel,
   children,
 }: {
   id: string;
   title: string;
   onSubmit: () => void;
   onCancel: () => void;
+  // A click outside the editor. An editor with changes to lose says to save
+  // or cancel first, and returns true to stay.
+  onLeave?: () => boolean | void;
   children: ReactNode;
 }) {
+  const outside = useClickOutside(onLeave);
   return (
     <form
       id={id}
       className={styles.form}
       aria-labelledby={`${id}-title`}
       noValidate
+      onPointerDownCapture={outside.onPointerDownCapture}
       onSubmit={(event) => {
         event.preventDefault();
         onSubmit();
@@ -49,6 +55,54 @@ export function EditorForm({
       {children}
     </form>
   );
+}
+
+// The dimming behind a modal dialog or drawer that's up.
+const SCRIM = "[data-scrim]:not([data-state='closed'])";
+
+// One click outside an editor leaves it; spread the result on the editor's
+// form. A press inside it, or inside a list, calendar, or dialog it opened,
+// counts as inside: React carries those through their portals to the form.
+// A list or calendar the editor has open closes with it, so the click that
+// leaves is still one click. While some other dialog or drawer holds the
+// page behind a scrim, a press is about that and leaves nothing. The click
+// decides, not the press, so a touch that scrolls the page leaves the
+// editor open. When onLeave returns true the editor stays, and the click
+// does nothing else.
+export function useClickOutside(onLeave: () => boolean | void) {
+  const press = useRef<{ inside: boolean; held: boolean } | null>(null);
+  const leave = useRef(onLeave);
+  useEffect(() => {
+    leave.current = onLeave;
+  });
+  useEffect(() => {
+    const down = () => {
+      press.current = {
+        inside: false,
+        held: Boolean(document.querySelector(SCRIM)),
+      };
+    };
+    const click = (event: MouseEvent) => {
+      const pressed = press.current;
+      press.current = null;
+      if (!pressed || pressed.inside || pressed.held) return;
+      if (leave.current() !== true) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    // On the window, capturing, so these run before React's own handlers.
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("click", click, true);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("click", click, true);
+    };
+  }, []);
+  return {
+    onPointerDownCapture: () => {
+      if (press.current) press.current.inside = true;
+    },
+  };
 }
 
 // A field in the editor row, under its column. The column header names it

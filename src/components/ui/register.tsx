@@ -26,6 +26,9 @@ export type RegisterColumn = {
   // An element supplies its own header cell, including responsive alternatives.
   label: ReactNode;
   optional?: boolean;
+  // Shown only with room to spare: hidden under the medium width, before
+  // optional columns go at the narrow one.
+  roomy?: boolean;
   numeric?: boolean;
 };
 
@@ -69,7 +72,12 @@ export type RegisterProps<Row extends { id: string }> = Attributes & {
   actionBar?: ReactNode;
   "aria-label"?: string;
   ref?: Ref<HTMLDivElement>;
-  layout?: { wide: string; narrow?: string; compact?: string };
+  layout?: {
+    wide: string;
+    medium?: string;
+    narrow?: string;
+    compact?: string;
+  };
 };
 
 // Grid tracks include the empty part of right-aligned cells and the gaps
@@ -261,12 +269,22 @@ export function Register<Row extends { id: string }>({
             columns
               .map((column) => (column.numeric ? "6.5rem" : "minmax(0, 1fr)"))
               .join(" "),
+          "--columns-medium":
+            layout?.medium ??
+            (layout
+              ? undefined
+              : columns
+                  .filter((column) => !column.roomy)
+                  .map((column) =>
+                    column.numeric ? "6.5rem" : "minmax(0, 1fr)",
+                  )
+                  .join(" ")),
           "--columns-narrow":
             layout?.narrow ??
             (layout
               ? undefined
               : columns
-                  .filter((column) => !column.optional)
+                  .filter((column) => !column.optional && !column.roomy)
                   .map((column) =>
                     column.numeric ? "6.5rem" : "minmax(0, 1fr)",
                   )
@@ -320,6 +338,7 @@ export function Register<Row extends { id: string }>({
               cloneElement(column.label, {
                 "data-column": column.key,
                 "data-optional": column.optional ? true : undefined,
+                "data-roomy": column.roomy ? true : undefined,
                 "aria-hidden": true,
                 className:
                   [
@@ -333,6 +352,7 @@ export function Register<Row extends { id: string }>({
               <span
                 data-column={column.key}
                 data-optional={column.optional ? true : undefined}
+                data-roomy={column.roomy ? true : undefined}
                 className={column.numeric ? styles.numeric : undefined}
                 aria-hidden
               >

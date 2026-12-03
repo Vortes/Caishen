@@ -179,8 +179,11 @@ const shareInputSchema = z.object({
   accountId: identifier,
   amount: nonnegativeCents,
 });
+// A note on a transaction. Absent keeps the saved one; empty clears it.
+const memoInput = z.string().trim().max(500).optional();
 const transactionInput = {
   cleared: z.boolean().optional(),
+  memo: memoInput,
   counterpartyShare: shareInputSchema.nullable().optional(),
   recordedAt: z.string().datetime().optional(),
   transactionId: identifier,
@@ -238,6 +241,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     amount: positiveCents.optional(),
     date: daySchema.optional(),
     payee: z.string().trim().min(1).max(240).optional(),
+    memo: memoInput,
   }),
   // Settling up (src/domain/partner-settlements.ts): a payment between the
   // partners, recorded with both partners' legs at once, and its
@@ -677,6 +681,8 @@ export type Transaction = {
   removed?: boolean;
   // Whether the bank has cleared it, independently of pending status.
   cleared?: boolean;
+  // The user's note on it, which a shared purchase shares with the partner.
+  memo?: string;
   // Cleared and confirmed against the bank by a reconciliation. Cleared
   // status is locked; only balance adjustments can still change amount.
   reconciled?: boolean;
@@ -834,6 +840,7 @@ export const transactionSchema = z.object({
   linkedId: storedIdentifier.optional(),
   removed: z.boolean().optional(),
   cleared: z.boolean().optional(),
+  memo: z.string().optional(),
   reconciled: z.boolean().optional(),
   history: z.array(transactionHistorySchema),
 });
@@ -3323,6 +3330,14 @@ function nextCleared(
     return status === "posted";
   return isCleared(existing);
 }
+
+// A memo the command leaves out stays as saved; an empty one clears it.
+function nextMemo(
+  requested: string | undefined,
+  existing?: { memo?: string },
+): string | undefined {
+  return requested === undefined ? existing?.memo : requested || undefined;
+}
 // What the bank has finished processing: every cleared transaction,
 // whatever its date.
 function clearedBalance(budget: Budget, account: Account): number {
@@ -3652,6 +3667,7 @@ function editPartnerEntry(
         share,
         date: command.date ?? entry.date,
         payee: command.payee ?? entry.payee,
+        memo: nextMemo(command.memo, entry),
       },
       {
         actorId: budget.userId,
@@ -3687,6 +3703,7 @@ function editPartnerEntry(
       date,
       amount: transaction.lines ? transaction.amount : amount,
       payee: command.payee ?? transaction.payee,
+      memo: command.memo,
       status: transaction.status,
       expenseMonth:
         transaction.expenseMonth === monthOf(transaction.date)
@@ -4501,6 +4518,7 @@ function applyCommand(
           payee: command.payee,
           status: command.status,
           cleared: nextCleared(command.cleared, command.status, previous),
+          memo: nextMemo(command.memo, previous),
           expenseMonth: command.expenseMonth ?? monthOf(command.date),
           providerId: previous?.providerId ?? command.providerId,
         };
@@ -4600,6 +4618,8 @@ function applyCommand(
                 command.status,
                 reusable,
               ),
+              // Both sides carry the memo written on either.
+              memo: nextMemo(command.memo, reusable),
               providerId:
                 reusable?.providerId ?? command.transferCounterpart?.providerId,
               kind,
@@ -4864,6 +4884,7 @@ function applyCommand(
         payee: command.payee,
         status: command.status,
         cleared: nextCleared(command.cleared, command.status, existing),
+        memo: nextMemo(command.memo, existing),
         categoryId,
         lines,
         counterpartyShare: lines ? undefined : counterpartyShare,
@@ -5102,6 +5123,9 @@ function applyCommand(
       if (source !== "user")
         fail("Uncertain matches require explicit user review");
       changes.transaction(budget, duplicate).removed = true;
+      // The record kept takes the duplicate's memo when it has none.
+      if (!target.memo && duplicate.memo)
+        changes.transaction(budget, target).memo = duplicate.memo;
       changes.transaction(budget, target).history.push(...duplicate.history, {
         revision: ++target.revision,
         amount: target.amount,

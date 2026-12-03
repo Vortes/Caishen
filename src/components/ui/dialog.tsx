@@ -70,6 +70,7 @@ export function Dialog({
           // dialog.
           data-instant={(open && continued) || motion["data-instant"]}
           className={surface.scrim}
+          data-scrim
         />
         <Primitive.Content
           {...motion}
@@ -117,7 +118,13 @@ export function DialogScrim() {
   const motion = useSurfaceMotion(true, "occasional");
   if (!container) return null;
   return createPortal(
-    <div {...motion} data-state="open" className={surface.scrim} aria-hidden />,
+    <div
+      {...motion}
+      data-state="open"
+      className={surface.scrim}
+      data-scrim
+      aria-hidden
+    />,
     container,
   );
 }
@@ -168,7 +175,7 @@ export function ConfirmDialog({
     >
       {trigger && <AlertDialog.Trigger asChild>{trigger}</AlertDialog.Trigger>}
       <AlertDialog.Portal container={container}>
-        <AlertDialog.Overlay {...motion} className={surface.scrim} />
+        <AlertDialog.Overlay {...motion} className={surface.scrim} data-scrim />
         <AlertDialog.Content
           {...motion}
           className={surface.dialog}

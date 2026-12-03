@@ -16,10 +16,11 @@ import { isPersonalLedger, type AccountingState } from "./shared-ledger";
 // Mirrored-entry contract
 //
 // - A `partnerEntry` row is household data, so both partners' browsers hold
-//   it. It carries only ledger facts: who paid, the date, payee, status, the
-//   shared line's amount, the other partner's share, and the history of
-//   those facts. Nothing else of either budget is ever copied into it: no
-//   category, no other line, no other account, no Reimbursements data.
+//   it. It carries only ledger facts: who paid, the date, payee, memo,
+//   status, the shared line's amount, the other partner's share, and the
+//   history of those facts. Nothing else of either budget is ever copied
+//   into it: no category, no other line, no other account, no
+//   Reimbursements data.
 // - A `partnerEntrySide` row is one partner's private side of an entry, in
 //   their own budget: the category their part of it belongs to. Only its
 //   owner's browser holds it.
@@ -49,6 +50,7 @@ export const PARTNER_HISTORY_FIELDS = [
   "date",
   "payee",
   "status",
+  "memo",
 ] as const;
 
 export type PartnerEntryChange = {
@@ -77,6 +79,8 @@ export type PartnerEntry = {
   };
   date: string;
   payee: string;
+  // The payer's transaction memo, which either partner may change.
+  memo?: string;
   status: "pending" | "posted";
   // The shared line's signed amount as the payer's account recorded it:
   // negative for a purchase, positive for a refund.
@@ -136,6 +140,7 @@ export const partnerEntryObject = z.object({
     .optional(),
   date: day,
   payee: z.string(),
+  memo: z.string().optional(),
   status: z.enum(["pending", "posted"]),
   amount: cents.refine((value) => value !== 0),
   share: cents.nonnegative(),
@@ -369,6 +374,7 @@ export type PartnerLedgerRow = {
   kind: "purchase" | "refund" | "repayment" | "settlement";
   date: string;
   payee: string;
+  memo?: string;
   status: "pending" | "posted";
   payerId: string;
   // The whole shared amount, and each partner's part of it.
@@ -429,6 +435,7 @@ export function partnerLedgerRows(
         kind: settlement ? "settlement" : "repayment",
         date: transaction.date,
         payee: transaction.payee,
+        memo: transaction.memo,
         status: transaction.status,
         payerId: settlement?.payerId ?? "",
         shared: settlement?.amount ?? 0,
@@ -461,6 +468,7 @@ export function partnerLedgerRows(
         kind: line.amount > 0 ? "refund" : "purchase",
         date: transaction.date,
         payee: transaction.payee,
+        memo: transaction.memo,
         status: transaction.status,
         payerId: viewerId,
         shared,
@@ -492,6 +500,7 @@ export function partnerLedgerRows(
       kind: entry.amount > 0 ? "refund" : "purchase",
       date: entry.date,
       payee: entry.payee,
+      memo: entry.memo,
       status: entry.status,
       payerId: entry.payerId,
       shared,
@@ -551,7 +560,14 @@ export function rememberedSpendingCategory(
 
 type EntryFacts = Pick<
   PartnerEntry,
-  "payerId" | "source" | "date" | "payee" | "status" | "amount" | "share"
+  | "payerId"
+  | "source"
+  | "date"
+  | "payee"
+  | "memo"
+  | "status"
+  | "amount"
+  | "share"
 >;
 export type LedgerWrite = {
   actorId: string;
@@ -575,6 +591,7 @@ export function lineFacts(
     },
     date: transaction.date,
     payee: transaction.payee,
+    memo: transaction.memo,
     status: transaction.status,
     amount: line.amount,
     share: line.counterpartyShare!.amount,
@@ -608,11 +625,12 @@ export function writeEntry(
     });
     return;
   }
-  const changed = PARTNER_HISTORY_FIELDS.flatMap((field) =>
-    entry[field] === facts[field]
-      ? []
-      : [{ field, previous: entry[field], next: facts[field] }],
-  );
+  // No memo reads as an empty one.
+  const changed = PARTNER_HISTORY_FIELDS.flatMap((field) => {
+    const previous = entry[field] ?? "";
+    const next = facts[field] ?? "";
+    return previous === next ? [] : [{ field, previous, next }];
+  });
   const sourceChanged =
     entry.source?.transactionId !== facts.source?.transactionId ||
     entry.source?.lineId !== facts.source?.lineId ||

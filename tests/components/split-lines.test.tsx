@@ -248,3 +248,16 @@ test("a split that leaves part of the amount unsplit doesn't save, and Add line 
     "30.00",
   );
 });
+
+test("a split's own Share stays in its row, grayed out, since each line carries its share", async () => {
+  const shell = await renderShell({ seedCommands: categories });
+  const form = await newTransaction(shell);
+  await shell.user.click(form.getByRole("combobox", { name: "Category" }));
+  await shell.user.click(screen.getByRole("option", { name: "Split" }));
+  const share = form.getByRole("button", { name: "Share On each line" });
+  expect(share).toHaveProperty("disabled", true);
+  expect(form.getByRole("button", { name: /^Line 1 share/ })).toHaveProperty(
+    "disabled",
+    false,
+  );
+});

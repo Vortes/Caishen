@@ -102,6 +102,28 @@
   margin-left: auto;
 }
 
+/* Under the medium width the register drops its Memo column, so the memo
+   field takes a line of its own under the row's fields, from Payee to the
+   last amount, captioned since no header names it. Its empty spacers on a
+   split's lines go with the column. */
+@container (max-width: 1000px) {
+  .entryRow > .cell[data-column="memo"] {
+    grid-row: 2;
+    grid-column: 2 / -2;
+    padding-top: 0;
+    padding-bottom: 8px;
+  }
+  .entryRow[data-accounts] > .cell[data-column="memo"] {
+    grid-column: 3 / -2;
+  }
+  .entryRow > .cell[data-column="memo"] .stackedLabel {
+    display: block;
+  }
+  .spacer[data-column="memo"] {
+    display: none;
+  }
+}
+
 /* Stack before payment names and category guidance become unreadable. */
 @container (max-width: 760px) {
   .entryRow {
@@ -139,8 +161,14 @@
   .entryRow > [data-column="payee"],
   .entryRow > [data-column="category"],
   .entryRow > [data-column="share"],
+  .entryRow > .cell[data-column="memo"],
+  .entryRow[data-accounts] > .cell[data-column="memo"],
   .entryRow > [data-column="account"] {
     grid-column: 1 / -1;
+  }
+  .entryRow > .cell[data-column="memo"] {
+    grid-row: auto;
+    padding-bottom: 0;
   }
   .entryRow > [data-column="status"] {
     display: none;

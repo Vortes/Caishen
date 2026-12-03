@@ -65,6 +65,16 @@
   justify-content: center;
   pointer-events: auto;
 }
+/* Under the medium width, roomy columns go, and their editor fields stack
+   under the row's; see transaction-entry.module.css. */
+@container (max-width: 1000px) {
+  .register [data-roomy] {
+    display: none;
+  }
+  .register {
+    --columns: var(--columns-medium, var(--columns-wide));
+  }
+}
 @container (max-width: 760px) {
   .register [data-optional] {
     display: none;

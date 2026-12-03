@@ -12,6 +12,7 @@ import { Button } from "~/components/ui/button";
 import { ActionBar, type Way } from "~/components/ui/action-bar";
 import { Field, FormError } from "~/components/ui/field";
 import { Tag } from "~/components/ui/tag";
+import { TextInput } from "~/components/ui/text-input";
 import { Register } from "~/components/ui/register";
 import { Popover } from "~/components/ui/popover";
 import { counterpartyRegisterEntries } from "~/domain/counterparty";
@@ -393,6 +394,7 @@ function personLedger(view: View, account: Account): Row[] {
             : "purchase",
         date: entry.date,
         payee: entry.payee,
+        memo: transaction?.memo,
         status: transaction?.status ?? "posted",
         // They paid you back; you paid for everything else.
         payerId: repayment ? account.id : view.budget.userId,
@@ -467,7 +469,13 @@ export function PersonRegister({
   const rows = sided.filter(
     (row) =>
       !search ||
-      [payee(row), name(row.categoryId), money(row.shared), money(row.change)]
+      [
+        payee(row),
+        row.memo,
+        name(row.categoryId),
+        money(row.shared),
+        money(row.change),
+      ]
         .join(" ")
         .toLowerCase()
         .includes(search),
@@ -573,6 +581,7 @@ export function PersonRegister({
         { key: "date", label: "Date", optional: true },
         { key: "payee", label: "Payee" },
         { key: "your-category", label: "Your category" },
+        { key: "memo", label: "Memo", roomy: true },
         { key: "amount", label: "Amount", numeric: true },
         ...(side ? [] : [{ key: "balance", label: "Balance", numeric: true }]),
         { key: "status", label: "" },
@@ -580,11 +589,13 @@ export function PersonRegister({
       layout={
         side
           ? {
-              wide: "5.5rem minmax(0, 1.4fr) minmax(0, 1fr) 7rem 16px",
+              wide: "5.5rem minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 7rem 16px",
+              medium: "5.5rem minmax(0, 1.4fr) minmax(0, 1fr) 7rem 16px",
               narrow: "minmax(0, 1.2fr) minmax(0, 1fr) 6rem 16px",
             }
           : {
-              wide: "5.5rem minmax(0, 1.4fr) minmax(0, 1fr) 7rem 7rem 16px",
+              wide: "5.5rem minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 7rem 7rem 16px",
+              medium: "5.5rem minmax(0, 1.4fr) minmax(0, 1fr) 7rem 7rem 16px",
               narrow: "minmax(0, 1.2fr) minmax(0, 1fr) 6rem 6rem 16px",
             }
       }
@@ -612,6 +623,13 @@ export function PersonRegister({
               </span>
               <span className={styles.truncate} data-column="category">
                 {cells.category}
+              </span>
+              <span
+                className={`${styles.truncate} ${styles.faint}`}
+                data-column="memo"
+                data-roomy
+              >
+                {row.memo}
               </span>
               <span
                 className={styles.numeric}
@@ -685,7 +703,7 @@ export function PersonRegister({
             title={`No entries match “${query.trim()}”.`}
             icon={SearchIcon}
           >
-            Search looks at payees, categories, and amounts.
+            Search looks at payees, memos, categories, and amounts.
           </Empty>
         ) : ledger.length ? (
           <Empty
@@ -818,6 +836,7 @@ function SettlementEditor({
         <EditorText column="date">{cells.date}</EditorText>
         <EditorText column="payee">{cells.payee}</EditorText>
         <EditorText column="category">{cells.category}</EditorText>
+        <span className={editorStyles.spacer} data-column="memo" />
         <EditorText column="amount" numeric>
           {money(row.change, true)}
         </EditorText>
@@ -906,6 +925,11 @@ function EntryEditor({
   const shareLabel = paid ? `${partnerName}’s share` : "Your share";
   const shareEditable = row.shareMode.mode !== "read";
   const [text, setText] = useState((theirShare / 100).toFixed(2));
+  // The memo is the purchase's, which either partner can change along with
+  // its share. A repayment's changes in its own account's register.
+  const memoEditable = shareEditable && row.kind !== "repayment";
+  const [memo, setMemo] = useState(row.memo ?? "");
+  const memoChanged = memoEditable && memo.trim() !== (row.memo ?? "");
   // Until you pick one, your payee memory fills in the category you gave
   // this payee last time.
   const [categoryId, setCategoryId] = useState(
@@ -920,6 +944,14 @@ function EntryEditor({
     })),
   );
   const split = lines.length > 0;
+  // A click outside closes the entry, unless that would lose a change.
+  const typedNow = JSON.stringify([text, categoryId, lines, memo]);
+  const [typedFirst] = useState(typedNow);
+  const leave = () => {
+    if (typedNow === typedFirst) return onClose();
+    setErrors({ form: "Save or cancel this entry first." });
+    return true;
+  };
   const [errors, setErrors] = useState<{
     amount?: string;
     form?: string;
@@ -1053,12 +1085,16 @@ function EntryEditor({
     if (remaining) return `The lines must add up to your ${money(part)}.`;
     return null;
   };
+  // The share and memo save together, as one change to the purchase.
   const saveShare = (cents: number) => {
-    if (cents === theirShare) return null;
-    const notice =
-      cents === 0
+    const shareChanged = cents !== theirShare;
+    if (!shareChanged && !memoChanged) return null;
+    const notice = !shareChanged
+      ? `Saved the memo on ${row.payee}.${linked ? ` ${partnerName} sees it too.` : ""}`
+      : cents === 0
         ? `Wrote off the share of ${row.payee}.${linked ? " Both ledgers show $0.00 now." : ""}`
         : `${shareLabel} of ${row.payee} is ${money(cents)}.${linked ? " Both budgets updated." : ""}`;
+    const nextMemo = memoChanged ? memo.trim() : undefined;
     // Your own imported purchase saves like its Share cell; anything else
     // goes through the shared entry, which changes the payer's transaction.
     return row.transactionId
@@ -1067,6 +1103,7 @@ function EntryEditor({
           row.lineId!,
           shareOf(view, row, cents),
           notice,
+          nextMemo,
         )
       : entry.saveCommand(
           {
@@ -1074,6 +1111,7 @@ function EntryEditor({
             id: newId(),
             entryId: row.entryId!,
             share: cents,
+            memo: nextMemo,
             recordedAt: new Date().toISOString(),
           },
           notice,
@@ -1112,6 +1150,10 @@ function EntryEditor({
         ? `Filled in from ${row.payee} last time. Only you see your category.`
         : undefined;
   const editable = shareEditable || categoryEditable;
+  // Empty on a split's rows, where the memo stays with the whole entry.
+  const memoSpacer = (
+    <span className={editorStyles.spacer} data-column="memo" />
+  );
   // The columns before Category, empty on a split's rows.
   const leadingColumns = (
     <>
@@ -1125,6 +1167,7 @@ function EntryEditor({
       title="Edit shared entry"
       onSubmit={editable ? save : onClose}
       onCancel={onClose}
+      onLeave={leave}
     >
       <div className={`${grid.columns} ${editorStyles.entryRow}`}>
         {readOnly("date", cells.date)}
@@ -1152,6 +1195,25 @@ function EntryEditor({
           </EditorCell>
         ) : (
           readOnly("category", cells.category)
+        )}
+        {memoEditable ? (
+          <EditorCell column="memo" label="Memo">
+            <TextInput
+              value={memo}
+              onChange={setMemo}
+              maxLength={500}
+              placeholder="Memo"
+            />
+          </EditorCell>
+        ) : row.memo ? (
+          readOnly(
+            "memo",
+            <span className={`${styles.truncate} ${styles.faint}`}>
+              {row.memo}
+            </span>,
+          )
+        ) : (
+          memoSpacer
         )}
         {shareEditable ? (
           <EditorCell column="amount" label={shareLabel} error={errors.amount}>
@@ -1208,6 +1270,7 @@ function EntryEditor({
                     }}
                   />
                 </EditorCell>
+                {memoSpacer}
                 <EditorCell column="amount" label={`Line ${number} amount`}>
                   <AmountInput
                     inputRef={(element) => {
@@ -1226,6 +1289,7 @@ function EntryEditor({
           })}
           <SplitFooter
             leading={leadingColumns}
+            between={memoSpacer}
             addRef={addLineButton}
             onAdd={addLine}
             remaining={remaining}

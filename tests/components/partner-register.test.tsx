@@ -103,7 +103,9 @@ async function openLedger() {
 test("an opened shared entry edits its amount and your category, in the row", async () => {
   const shell = await openLedger();
   const form = within(screen.getByRole("form", { name: "Edit shared entry" }));
-  expect(form.getAllByRole("textbox")).toHaveLength(1);
+  // Your share and the memo.
+  expect(form.getAllByRole("textbox")).toHaveLength(2);
+  expect(form.getByRole("textbox", { name: "Memo" })).toBeTruthy();
   expect(form.getAllByRole("combobox")).toHaveLength(1);
   expect(form.getByRole("combobox", { name: "Your category" })).toBeTruthy();
   expect(form.getByText("Groceries", { exact: true })).toBeTruthy();
@@ -274,4 +276,36 @@ test("a filter chosen for one person doesn't narrow the next person's ledger", a
   await user.click(people.getByRole("link", { name: /^Anna/ }));
   expect(screen.getByRole("button", { name: "All" }).ariaPressed).toBe("true");
   expect(entryRow("Groceries")).toBeTruthy();
+});
+
+test("a memo on Anna's purchase saves for you both and shows in the ledger", async () => {
+  const shell = await openLedger();
+  const form = within(screen.getByRole("form", { name: "Edit shared entry" }));
+  await shell.user.type(
+    form.getByRole("textbox", { name: "Memo" }),
+    "Sam’s farewell dinner",
+  );
+  await shell.user.click(form.getByRole("button", { name: "Save" }));
+  await findToast("Saved the memo on Groceries. Anna sees it too.");
+  expect(
+    within(entryRow("Groceries")).getByText("Sam’s farewell dinner"),
+  ).toBeTruthy();
+  expect(within(entryRow("Groceries")).getByText("-$30.00")).toBeTruthy();
+});
+
+test("one click outside an opened entry closes it, unless it has changes", async () => {
+  const shell = await openLedger();
+  await shell.user.click(within(entryRow("Pharmacy")).getByText("Pharmacy"));
+  expect(screen.queryByRole("form", { name: "Edit shared entry" })).toBeNull();
+
+  await shell.user.click(entryRow("Groceries"));
+  await shell.user.click(within(entryRow("Groceries")).getByText("-$30.00"));
+  const form = within(screen.getByRole("form", { name: "Edit shared entry" }));
+  await shell.user.type(form.getByRole("textbox", { name: "Memo" }), "Sam");
+  await shell.user.click(within(entryRow("Pharmacy")).getByText("Pharmacy"));
+  expect(form.getByText("Save or cancel this entry first.")).toBeTruthy();
+  expect(form.getByRole("textbox", { name: "Memo" })).toHaveProperty(
+    "value",
+    "Sam",
+  );
 });

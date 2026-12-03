@@ -98,6 +98,9 @@ function everyRow(): WireRow[] {
   extend("target", { cadence: "monthly", monthDay: 15 });
   extend("transaction", { providerId: "plaid:item:transaction" });
   extend("partnerEntry", { removed: true });
+  extend("transaction", { memo: "Snacks for Maya’s birthday" });
+  extend("partnerEntry", { memo: "Sam’s farewell dinner" });
+  extend("formerPartnerEntry", { memo: "Sam’s farewell dinner" });
   extend("partnerSettlement", { removed: true });
   return rows;
 }
