@@ -97,6 +97,77 @@ const rowAccess = {
   },
 };
 
+// Every test runs (docs/agents/testing.md): a focused test silently stops
+// the rest of its file, and a skipped one stops checking.
+const stopsATest = /^(only|skip|todo|fixme)$/;
+/** @param {import("estree").Node} node a property name or an object key */
+const nameOf = (node, computed = false) =>
+  node.type === "Identifier" && !computed
+    ? node.name
+    : node.type === "Literal" && typeof node.value === "string"
+      ? node.value
+      : "";
+/** @type {import("eslint").Rule.RuleModule} */
+const everyTestRuns = {
+  meta: {
+    type: "problem",
+    messages: {
+      stopped:
+        "Every test runs: a focused test silently stops the rest of its file, and a skipped one stops checking. Fix the test or delete it.",
+    },
+    schema: [],
+  },
+  create(context) {
+    return {
+      // test.skip(...), test.only.each(rows)(...), t.todo(): the modifier
+      // anywhere in a chain that is called. Reading options.skip is not one.
+      MemberExpression(node) {
+        if (!stopsATest.test(nameOf(node.property, node.computed))) return;
+        let chain = node;
+        while (
+          chain.parent.type === "MemberExpression" &&
+          chain.parent.object === chain
+        )
+          chain = chain.parent;
+        const use = chain.parent;
+        if (
+          (use.type === "CallExpression" && use.callee === chain) ||
+          (use.type === "TaggedTemplateExpression" && use.tag === chain)
+        )
+          context.report({ node, messageId: "stopped" });
+      },
+      // test("name", { skip: true }, ...)
+      Property(node) {
+        const options = node.parent;
+        const call = options.parent;
+        if (
+          !stopsATest.test(nameOf(node.key, node.computed)) ||
+          options.type !== "ObjectExpression" ||
+          call?.type !== "CallExpression" ||
+          !call.arguments.includes(options)
+        )
+          return;
+        let root = call.callee;
+        while (
+          root.type === "MemberExpression" ||
+          root.type === "CallExpression"
+        )
+          root = root.type === "MemberExpression" ? root.object : root.callee;
+        if (
+          root.type === "Identifier" &&
+          /^(test|it|describe)$/.test(root.name)
+        )
+          context.report({ node, messageId: "stopped" });
+      },
+    };
+  },
+};
+
+// One plugin object: ESLint refuses two under the same name.
+const caishen = {
+  rules: { "row-access": rowAccess, "every-test-runs": everyTestRuns },
+};
+
 export default tseslint.config(
   {
     ignores: [".next", "src/generated", "next-env.d.ts"],
@@ -130,30 +201,18 @@ export default tseslint.config(
   {
     files: ["**/*.ts", "**/*.tsx"],
     ignores: ["src/server/storage/**"],
-    plugins: { caishen: { rules: { "row-access": rowAccess } } },
+    plugins: { caishen },
     rules: { "caishen/row-access": "error" },
   },
   {
     // What keeps the tests honest (docs/agents/testing.md): every test
     // runs, and none passes or fails by how fast the machine is.
     files: ["tests/**/*.ts", "tests/**/*.tsx"],
+    plugins: { caishen },
     rules: {
+      "caishen/every-test-runs": "error",
       "no-restricted-syntax": [
         "error",
-        {
-          // The member itself, wherever it sits in the chain:
-          // test.skip.concurrent(...) is as skipped as test.skip(...).
-          selector:
-            "MemberExpression[property.name=/^(only|skip|todo|fixme)$/]",
-          message:
-            "Every test runs: a focused test silently stops the rest of its file, and a skipped one stops checking. Fix the test or delete it.",
-        },
-        {
-          selector:
-            "CallExpression[callee.name=/^(test|it|describe)$/] > ObjectExpression > Property[key.name=/^(only|skip|todo)$/]",
-          message:
-            "Every test runs: a focused test silently stops the rest of its file, and a skipped one stops checking. Fix the test or delete it.",
-        },
         {
           selector:
             ":matches(NewExpression[callee.name='Promise'] CallExpression[callee.name='setTimeout'], CallExpression[callee.property.name='waitForTimeout'], AwaitExpression > CallExpression[callee.name=/^(setTimeout|sleep)$/])",
