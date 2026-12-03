@@ -34,7 +34,7 @@
     "test:db": "node --import tsx scripts/test-database.ts",
     "benchmark:invite": "node --import tsx scripts/benchmark-partner-invite.ts",
     "benchmark:rows": "node --import tsx scripts/benchmark-rows.ts",
-    "test:sandbox": "node --env-file=.env.local --import tsx --test tests/sandbox/*.test.ts"
+    "test:sandbox": "node --import tsx scripts/test-sandbox.ts"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.7.5",

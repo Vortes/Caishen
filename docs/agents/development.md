@@ -31,4 +31,4 @@ Do not preserve the introductory product brief as a project document.
 
 ## Sandbox smoke test
 
-`npm run test:sandbox` runs the real Chase Sandbox API smoke scenario on this worktree's Neon branch. It requires `PLAID_SANDBOX_CLIENT_ID` and `PLAID_SANDBOX_SECRET`; the nightly workflow also requires the `NEON_API_KEY` secret and the four `NEON_*` ids as repository variables. It creates and removes its own Sandbox Item and fixture budget. It does not complete Link re-consent; changed-ID behavior is covered by deterministic service tests, and real re-consent remains a separate manual check.
+`npm run test:sandbox` runs the real Chase Sandbox API smoke scenario against a Postgres started for the run and removed afterwards. It requires `PLAID_SANDBOX_CLIENT_ID` and `PLAID_SANDBOX_SECRET`, from `.env.local` or the environment; the nightly workflow reads them from repository secrets of the same names. It creates and removes its own Sandbox Item and fixture budget. It does not complete Link re-consent; changed-ID behavior is covered by deterministic service tests, and real re-consent remains a separate manual check.
