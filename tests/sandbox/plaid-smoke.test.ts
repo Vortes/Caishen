@@ -138,12 +138,8 @@ void test(
     const accessToken = exchanged.accessToken;
     item.accessToken = accessToken;
     const reported = await plaid.getAccounts(accessToken);
-    const selected = reported.accounts.filter(
+    const depository = reported.accounts.filter(
       (account) => account.type === "depository" && account.currency === "USD",
-    );
-    assert.ok(
-      selected.length > 0,
-      "Chase Sandbox returned no USD depository accounts",
     );
 
     // Sandbox's token endpoint bypasses Link and returns no Link metadata.
@@ -173,20 +169,25 @@ void test(
         null,
         "Sandbox account update failed; see request IDs below",
       );
-      if (
-        selected.every((account) =>
-          bank.synchronizedAccountIds.includes(account.accountId),
-        )
-      )
-        break;
+      if (bank.transactionStatus === "HISTORICAL_UPDATE_COMPLETE") break;
       assert.ok(
         Date.now() < deadline,
-        "Sandbox account history was not ready within two minutes",
+        "Sandbox account history was not complete within two minutes",
       );
       // eslint-disable-next-line no-restricted-syntax -- polling the real Plaid Sandbox, which gives no signal to wait on
       await setTimeout(2_000);
     }
     const bank = current.connections.find((item) => item.id === connection.id)!;
+    // Sandbox also reports depository accounts that hold a balance and have
+    // no transactions (an HSA, a cash management account). Their balance has
+    // no history to match, so the app never makes them ready to add.
+    const selected = depository.filter((account) =>
+      bank.synchronizedAccountIds.includes(account.accountId),
+    );
+    assert.ok(
+      selected.some((account) => account.subtype === "checking"),
+      "Sandbox's checking account has transactions, and did not become ready to add",
+    );
     await api.budget.setupBankAccounts({
       connectionId: connection.id,
       operationId: randomUUID(),
