@@ -509,6 +509,195 @@ void test("a fully reimbursable payee remembers the person without a purpose cat
   );
 });
 
+// Alan's budget with a Home category and one Amazon order shared with Mom.
+function sharedOrder(amount: number, share: number) {
+  const budget = solo();
+  budget.run({ type: "category.add", categoryId: "home", name: "Home" });
+  budget.run({
+    type: "transaction.upsert",
+    transactionId: "order",
+    accountId: "checking",
+    date: "2026-10-05",
+    amount,
+    payee: "Amazon",
+    categoryId: "home",
+    recordedAt: "2026-10-05T12:00:00Z",
+    counterpartyShare: { accountId: personId("Mom"), amount: share },
+  });
+  return budget;
+}
+const nextOrder = (book: Book, amount?: number) =>
+  rememberedCounterpartyShare(rowsToBook(bookToRows(book)).budgets.alan!, {
+    payee: "AMAZON",
+    accountId: "checking",
+    amount,
+  });
+
+void test("a payee shared half is remembered as half of whatever it costs next", () => {
+  const { book } = sharedOrder(-10_000, 5_000);
+  assert.deepEqual(nextOrder(book, -15_001), {
+    accountId: personId("Mom"),
+    amount: 7_500,
+  });
+  assert.deepEqual(nextOrder(book, -3_001), {
+    accountId: personId("Mom"),
+    amount: 1_500,
+  });
+});
+
+void test("an amount entered as a payee's share is reused only when the payee costs the same again", () => {
+  const { book } = sharedOrder(-10_000, 3_000);
+  assert.deepEqual(nextOrder(book, -10_000), {
+    accountId: personId("Mom"),
+    amount: 3_000,
+  });
+  assert.equal(nextOrder(book, -15_001), undefined);
+  assert.equal(nextOrder(book, -2_000), undefined);
+});
+
+void test("a remembered share waits for an amount to be sized on", () => {
+  assert.equal(nextOrder(sharedOrder(-10_000, 5_000).book), undefined);
+  assert.equal(nextOrder(sharedOrder(-10_000, 3_000).book), undefined);
+  assert.equal(nextOrder(sharedOrder(-10_000, 10_000).book), undefined);
+});
+
+// The book as it was stored before a remembered share kept the amount it
+// was sized on.
+const storedBefore = (book: Book) =>
+  rowsToBook(
+    bookToRows(book).map((row) =>
+      row.table === "payeeMemory" && row.data?.counterpartyShare
+        ? {
+            ...row,
+            data: {
+              ...row.data,
+              counterpartyShare: {
+                accountId: row.data.counterpartyShare.accountId,
+                amount: row.data.counterpartyShare.amount,
+              },
+            },
+          }
+        : row,
+    ),
+  );
+// A later Amazon order booked with the same share in cents.
+const copiedOrder = (budget: ReturnType<typeof solo>, share: number) =>
+  budget.run({
+    type: "transaction.upsert",
+    transactionId: "copied",
+    accountId: "checking",
+    date: "2026-10-20",
+    amount: -15_001,
+    payee: "Amazon",
+    categoryId: "home",
+    recordedAt: "2026-10-20T12:00:00Z",
+    counterpartyShare: { accountId: personId("Mom"), amount: share },
+  });
+
+void test("a share remembered before memory kept its purchase amount is half when a purchase still carries it as half", () => {
+  const budget = sharedOrder(-10_000, 5_000);
+  copiedOrder(budget, 5_000);
+  assert.deepEqual(nextOrder(storedBefore(budget.book), -18_000), {
+    accountId: personId("Mom"),
+    amount: 9_000,
+  });
+});
+
+void test("an entered amount remembered before memory kept its purchase amount is reused only when one purchase amount carries it", () => {
+  const budget = sharedOrder(-10_000, 3_000);
+  const one = storedBefore(budget.book);
+  assert.deepEqual(nextOrder(one, -10_000), {
+    accountId: personId("Mom"),
+    amount: 3_000,
+  });
+  assert.equal(nextOrder(one, -15_001), undefined);
+  copiedOrder(budget, 3_000);
+  const two = storedBefore(budget.book);
+  assert.equal(nextOrder(two, -10_000), undefined);
+  assert.equal(nextOrder(two, -15_001), undefined);
+});
+
+void test("a share written off to nothing is not remembered for the payee's next purchase", () => {
+  const budget = sharedOrder(-10_000, 5_000);
+  budget.run({
+    type: "transaction.upsert",
+    transactionId: "order",
+    revision: 2,
+    accountId: "checking",
+    date: "2026-10-05",
+    amount: -10_000,
+    payee: "Amazon",
+    categoryId: "home",
+    recordedAt: "2026-10-06T12:00:00Z",
+    counterpartyShare: { accountId: personId("Mom"), amount: 0 },
+  });
+  assert.equal(nextOrder(budget.book, -10_000), undefined);
+  assert.equal(nextOrder(budget.book, -15_001), undefined);
+});
+
+void test("changing only the amount of an earlier shared purchase keeps the payee's newer memory", () => {
+  const budget = sharedOrder(-10_000, 3_000);
+  budget.run({
+    type: "transaction.upsert",
+    transactionId: "mine",
+    accountId: "checking",
+    date: "2026-10-08",
+    amount: -2_500,
+    payee: "Amazon",
+    categoryId: "home",
+    recordedAt: "2026-10-08T12:00:00Z",
+  });
+  budget.run({
+    type: "transaction.upsert",
+    transactionId: "order",
+    revision: 2,
+    accountId: "checking",
+    date: "2026-10-05",
+    amount: -11_000,
+    payee: "Amazon",
+    categoryId: "home",
+    recordedAt: "2026-10-09T12:00:00Z",
+  });
+  assert.equal(nextOrder(budget.book, -11_000), undefined);
+});
+
+// A pending $40.00 dinner shared with Mom, then posted by the bank for a
+// different amount: Mom's share afterwards.
+function shareAfterPosting(share: number, posted: number) {
+  const budget = solo();
+  budget.run({ type: "category.add", categoryId: "dining", name: "Dining" });
+  const dinner = {
+    type: "transaction.upsert",
+    transactionId: "dinner",
+    accountId: "checking",
+    date: "2026-10-05",
+    payee: "Noodles Plus",
+    categoryId: "dining",
+    recordedAt: "2026-10-05T12:00:00Z",
+  } as const;
+  budget.run({
+    ...dinner,
+    amount: -4_000,
+    status: "pending",
+    counterpartyShare: { accountId: personId("Mom"), amount: share },
+  });
+  const updated = execute(
+    budget.book,
+    "alan",
+    { ...dinner, id: "posted", amount: posted, status: "posted" },
+    "provider",
+  );
+  return projectBook(updated, "alan", month).budget.transactions.find(
+    ({ id }) => id === "dinner",
+  )!.counterpartyShare?.amount;
+}
+
+void test("a bank amount update keeps a half share at half and an entered share as entered", () => {
+  assert.equal(shareAfterPosting(2_000, -4_801), 2_400);
+  assert.equal(shareAfterPosting(1_000, -4_801), 1_000);
+  assert.equal(shareAfterPosting(3_000, -2_500), 2_500);
+});
+
 void test("a bank amount update keeps a category-free purchase fully reimbursable", () => {
   const budget = solo();
   const purchase = {
@@ -543,6 +732,47 @@ void test("a bank amount update keeps a category-free purchase fully reimbursabl
   assert.equal(
     view.budget.transactions.find(({ id }) => id === "noodles")!.categoryId,
     undefined,
+  );
+});
+
+void test("a bank amount update keeps each split line's half share at half and its entered share as entered", () => {
+  const budget = solo();
+  budget.run({ type: "category.add", categoryId: "dining", name: "Dining" });
+  const purchase = {
+    type: "transaction.upsert",
+    transactionId: "noodles",
+    accountId: "checking",
+    date: "2026-10-05",
+    payee: "Noodles Plus",
+    recordedAt: "2026-10-05T12:00:00Z",
+  } as const;
+  budget.run({
+    ...purchase,
+    amount: -2_004,
+    lines: [
+      ["Mom", 501],
+      ["Dad", 300],
+    ].map(([name, amount]) => ({
+      lineId: `with-${name}`,
+      categoryId: "dining",
+      amount: -1_002,
+      counterpartyShare: { accountId: personId(name as string), amount },
+    })) as { lineId: string; amount: number }[],
+  });
+  const updated = execute(
+    budget.book,
+    "alan",
+    { ...purchase, id: "posted", amount: -3_006 },
+    "provider",
+  );
+  assert.deepEqual(
+    projectBook(updated, "alan", month)
+      .budget.transactions.find(({ id }) => id === "noodles")!
+      .lines!.map((line) => [line.amount, line.counterpartyShare?.amount]),
+    [
+      [-1_503, 751],
+      [-1_503, 300],
+    ],
   );
 });
 

@@ -36,6 +36,48 @@ export function isFullShare(line: {
   );
 }
 
+/** Half is exactly 50/50; the counterparty's half rounds down to the cent. */
+export const halfOf = (amount: number) => Math.floor(Math.abs(amount) / 2);
+
+/**
+ * How a share was sized against its line: all of it, half of it, or an
+ * amount entered for that line.
+ */
+export type ShareBasis = "half" | "full" | "fixed";
+
+export function shareBasis(line: {
+  amount: number;
+  counterpartyShare: CounterpartyShare;
+}): ShareBasis {
+  if (isFullShare(line)) return "full";
+  return line.counterpartyShare.amount &&
+    line.counterpartyShare.amount === halfOf(line.amount)
+    ? "half"
+    : "fixed";
+}
+
+/**
+ * The share a line keeps when its amount becomes `amount`: all of it stays
+ * all of it, half stays half, and an entered amount stays as entered, never
+ * more than the line.
+ */
+export function shareAt(
+  line: { amount: number; counterpartyShare: CounterpartyShare },
+  amount: number,
+): CounterpartyShare {
+  const basis = shareBasis(line);
+  const total = Math.abs(amount);
+  return {
+    ...line.counterpartyShare,
+    amount:
+      basis === "full"
+        ? total
+        : basis === "half"
+          ? halfOf(total)
+          : Math.min(line.counterpartyShare.amount, total),
+  };
+}
+
 export function shareContribution(
   amount: number,
   share?: CounterpartyShare,

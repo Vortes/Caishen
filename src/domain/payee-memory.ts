@@ -3,10 +3,11 @@ import type {
   Budget,
   CounterpartyShare,
   PayeeMemory,
+  RememberedShare,
   Transaction,
 } from "./engine";
 import { READY_TO_ASSIGN } from "./transfers";
-import { isFullShare } from "./counterparty";
+import { halfOf, isFullShare, shareBasis } from "./counterparty";
 import { personNamed } from "./people";
 import { personRole } from "./person-role";
 
@@ -109,7 +110,52 @@ export function reimbursementShareForPayee(
     : undefined;
 }
 
-/** The person's default or remembered share for an owned spending account. */
+// The purchase amount a share remembered before memory kept it was sized
+// on, read from the payee's purchases that still carry the share: the one
+// it is half of, else the only amount among them.
+function sizedOnBefore(
+  budget: Budget,
+  key: string,
+  share: CounterpartyShare,
+): number | undefined {
+  const amounts = [
+    ...new Set(
+      budget.transactions
+        .filter(
+          (item) =>
+            !item.removed &&
+            item.counterpartyShare?.accountId === share.accountId &&
+            item.counterpartyShare.amount === share.amount &&
+            payeeKey(item.payee) === key,
+        )
+        .map((item) => Math.abs(item.amount)),
+    ),
+  ];
+  return (
+    amounts.find((amount) => halfOf(amount) === share.amount) ??
+    (amounts.length === 1 ? amounts[0] : undefined)
+  );
+}
+
+// What a share sized on a purchase of `of` comes to on one of `total`: half
+// stays half, and an entered amount fits only the same amount again.
+function sizedLike(
+  share: CounterpartyShare,
+  of: number | undefined,
+  total: number,
+): number {
+  if (of === undefined) return 0;
+  if (shareBasis({ amount: of, counterpartyShare: share }) === "half")
+    return halfOf(total);
+  return of === total ? share.amount : 0;
+}
+
+/**
+ * The person's default or remembered share for an owned spending account,
+ * sized for this amount the way it was sized last time: all of it stays all
+ * of it, half stays half, and an amount entered for one purchase fits only
+ * another of the same amount. Nothing until there is an amount to size.
+ */
 export function rememberedCounterpartyShare(
   budget: Budget,
   {
@@ -125,33 +171,38 @@ export function rememberedCounterpartyShare(
   });
   if (person) return person;
   const account = budget.accounts.find((item) => item.id === accountId);
-  const memory = budget.payeeMemory?.[payeeKey(payee)];
+  const key = payeeKey(payee);
+  const memory = budget.payeeMemory?.[key];
   if (
     !account ||
     (account.kind !== "cash" && account.kind !== "credit") ||
     (memory?.kind !== "category" && memory?.kind !== "share") ||
     (memory.kind === "category" &&
       !rememberedCategory(budget, { payee, accountId, amount })) ||
-    (amount !== undefined && amount >= 0)
+    amount === undefined ||
+    amount >= 0
   )
     return undefined;
-  const share = memory.counterpartyShare;
-  if (!share) return undefined;
+  if (!memory.counterpartyShare) return undefined;
+  const { of, ...share } = memory.counterpartyShare;
   const counterparty = budget.accounts.find(
     (item) => item.id === share.accountId,
   );
   const role = counterparty && personRole(counterparty);
   if (role !== "person" && role !== "partner") return undefined;
-  return {
-    ...share,
-    amount:
-      amount === undefined
-        ? share.amount
-        : memory.kind === "share"
-          ? Math.abs(amount)
-          : Math.min(share.amount, Math.abs(amount)),
-  };
+  const total = Math.abs(amount);
+  const sized =
+    memory.kind === "share"
+      ? total
+      : sizedLike(share, of ?? sizedOnBefore(budget, key, share), total);
+  return sized ? { ...share, amount: sized } : undefined;
 }
+
+// A transaction's share as memory keeps it: with the amount it was sized on.
+const remembered = (transaction: Transaction): RememberedShare => ({
+  ...transaction.counterpartyShare!,
+  of: Math.abs(transaction.amount),
+});
 
 // What memory would hold for a transaction's categorization, or undefined
 // when it isn't one memory keeps. Split transactions never replace memory.
@@ -181,7 +232,7 @@ function categorization(
       key,
       payee: transaction.payee,
       kind: "share",
-      counterpartyShare: { ...transaction.counterpartyShare! },
+      counterpartyShare: remembered(transaction),
     };
   if (transaction.categoryId) {
     const category = budget.categories.find(
@@ -200,7 +251,7 @@ function categorization(
       kind: "category",
       categoryId: transaction.categoryId,
       ...(transaction.counterpartyShare
-        ? { counterpartyShare: { ...transaction.counterpartyShare } }
+        ? { counterpartyShare: remembered(transaction) }
         : {}),
     };
   }
@@ -210,9 +261,26 @@ function categorization(
 }
 
 const sameShare = (
-  a: CounterpartyShare | undefined,
-  b: CounterpartyShare | undefined,
-) => a?.accountId === b?.accountId && a?.amount === b?.amount;
+  a: RememberedShare | undefined,
+  b: RememberedShare | undefined,
+) =>
+  a?.accountId === b?.accountId && a?.amount === b?.amount && a?.of === b?.of;
+
+// Whether two shares were chosen alike: with the same person and sized the
+// same way, so that only the purchase's amount tells them apart.
+function sameChoice(
+  a: RememberedShare | undefined,
+  b: RememberedShare | undefined,
+): boolean {
+  if (!a || !b) return a === b;
+  const basis = (share: RememberedShare) =>
+    shareBasis({ amount: share.of ?? 0, counterpartyShare: share });
+  return (
+    a.accountId === b.accountId &&
+    basis(a) === basis(b) &&
+    (basis(a) !== "fixed" || a.amount === b.amount)
+  );
+}
 
 const same = (a: PayeeMemory, b: PayeeMemory) =>
   a.payee === b.payee &&
@@ -239,7 +307,7 @@ export function rememberCategorizations(
       previous?.key === next.key &&
       previous.kind === next.kind &&
       previous.categoryId === next.categoryId &&
-      sameShare(previous.counterpartyShare, next.counterpartyShare)
+      sameChoice(previous.counterpartyShare, next.counterpartyShare)
     )
       continue;
     const { key, ...memory } = next;

@@ -4780,6 +4780,39 @@ void test("a saved full reimbursement is remembered on the next bank import with
   assert.equal(transaction.reviewed, false);
 });
 
+void test("a purchase shared half is remembered as half of the next bank import, whatever its amount", async () => {
+  const h = await linkedHarness();
+  await h.setBook(
+    execute(withPerson(withPeople(await h.book()), alice, "Mom"), alice, {
+      type: "transaction.upsert",
+      id: "half-with-mom",
+      transactionId: "first",
+      accountId: "cash",
+      date: "2026-10-02",
+      amount: -1_154,
+      payee: "Trader Joe's",
+      recordedAt: "2026-10-02T12:00:00Z",
+      categoryId: "dining",
+      counterpartyShare: { accountId: personId("Mom"), amount: 577 },
+    }),
+  );
+  syncPages([
+    { added: [groceryRun("bigger-run", "2026-10-19")], next_cursor: "1" },
+  ]);
+  await syncBanks(h.db, alice);
+  const transaction = (await h.state()).view!.budget.transactions.find(
+    (item) => item.providerId === "bigger-run",
+  );
+  assert.ok(transaction, "the remembered payee's import became a transaction");
+  assert.equal(transaction.amount, -4_210);
+  assert.equal(transaction.categoryId, "dining");
+  assert.deepEqual(transaction.counterpartyShare, {
+    accountId: personId("Mom"),
+    amount: 2_105,
+  });
+  assert.equal(transaction.reviewed, false);
+});
+
 void test("a bank import already named Mom gets Mom's full reimbursement category", async () => {
   const h = await linkedHarness();
   await h.setBook(

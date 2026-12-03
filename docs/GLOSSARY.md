@@ -106,7 +106,7 @@ The budget category that belongs to a person's account and holds its cash, inclu
 Your own cash assigned to a paired envelope, set aside to front costs for a counterparty until they repay. Assigning float lowers Ready to Assign like any other assignment.
 
 **Share**:
-The part of a transaction line that a counterparty is responsible for, including the whole line when none of the cost is yours. Half means exactly 50/50; any other amount is entered on the line, and there is no default split between partners.
+The part of a transaction line that a counterparty is responsible for, including the whole line when none of the cost is yours. Half means exactly 50/50; any other amount is entered on the line, and there is no default split between partners. A share follows the way it was sized: when its line's amount changes, or payee memory sizes the payee's next purchase, all of it stays all of it and half stays half. An entered amount stays as entered on its own line, and is reused only for a purchase of the same amount.
 _Avoid_: Split rule, shared category, obligation
 
 **Purpose category**:

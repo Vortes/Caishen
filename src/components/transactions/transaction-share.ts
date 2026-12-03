@@ -1,6 +1,6 @@
 import type { View } from "~/components/budget/types";
 import type { CounterpartyShare } from "~/domain/engine";
-import { isFullShare } from "~/domain/counterparty";
+import { halfOf, isFullShare, type ShareBasis } from "~/domain/counterparty";
 import { partnerAccountOf } from "~/domain/partner-ledger";
 import {
   buildTransactionDraftCommand,
@@ -15,12 +15,10 @@ import {
 
 import { transactionActions } from "./transaction-actions";
 
-export type ShareBasis = "half" | "full" | "fixed";
 export type ShareChoice = {
   share: CounterpartyShare | null;
   basis: ShareBasis;
 };
-export const halfOf = (amount: number) => Math.floor(Math.abs(amount) / 2);
 
 // A share with the partner set to nothing stays on their account at $0.00,
 // so the write-off and its history stay visible in both budgets. Any other

@@ -10,6 +10,7 @@ import { type ZodTypeAny } from "zod";
 import { rowDataSchemas } from "../../src/domain/row-schemas";
 import {
   counterpartyShareSchema,
+  rememberedShareSchema,
   transactionHistorySchema,
 } from "../../src/domain/engine";
 import { partnerEntryObject } from "../../src/domain/partner-ledger";
@@ -51,7 +52,7 @@ const jsonColumns: Record<string, ZodTypeAny> = {
   "Operation.changeSet": changeSetSchema,
   "Transaction.counterpartyShare": counterpartyShareSchema.nullable(),
   "TransactionLine.counterpartyShare": counterpartyShareSchema.nullable(),
-  "PayeeMemory.counterpartyShare": counterpartyShareSchema.nullable(),
+  "PayeeMemory.counterpartyShare": rememberedShareSchema.nullable(),
   "TransactionHistory.shareChanges": transactionHistorySchema.shape.shareChanges
     .unwrap()
     .nullable(),
