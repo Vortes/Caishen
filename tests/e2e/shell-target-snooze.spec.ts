@@ -5,11 +5,12 @@ test("the month picker crosses years and a target can be snoozed and resumed aft
   page,
   budget,
 }) => {
-  const gifts = page
-    .getByRole("group", { name: "Categories", exact: true })
-    .getByRole("button", { name: /^Gifts / })
-    .getByText("Gifts", { exact: true });
-  await gifts.click();
+  // The name itself opens rename, so the checkbox selects the category.
+  const gifts = page.getByRole("checkbox", {
+    name: "Select Gifts",
+    exact: true,
+  });
+  await gifts.check();
   await page
     .getByRole("button", { name: "Create target", exact: true })
     .click();
@@ -37,13 +38,13 @@ test("the month picker crosses years and a target can be snoozed and resumed aft
   await expect(snooze).toBeChecked();
 
   await reloadBudget(page, budget);
-  await gifts.click();
+  await gifts.check();
   await expect(snooze).toBeChecked();
   await snooze.click();
   await expect(notifications(page)).toContainText("Resumed the Gifts target");
   await expect(snooze).not.toBeChecked();
 
   await reloadBudget(page, budget);
-  await gifts.click();
+  await gifts.check();
   await expect(snooze).not.toBeChecked();
 });

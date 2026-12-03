@@ -23,6 +23,9 @@ export const transactions = (page: Page) =>
   page
     .getByRole("group", { name: "Transactions", exact: true })
     .locator("[data-transaction-row]");
+// An account's rows besides the Starting Balance every account opens with.
+export const entries = (page: Page) =>
+  transactions(page).filter({ hasNotText: "Starting Balance" });
 export const accountBalance = (page: Page) =>
   page
     .locator("dl > div")

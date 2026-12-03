@@ -7,7 +7,7 @@ import {
   openRegister,
   saved,
   transactionRow,
-  transactions,
+  entries,
 } from "./shell-controls";
 
 test("retrying a purchase whose committed response was lost has exactly one financial effect", async ({
@@ -52,7 +52,7 @@ test("retrying a purchase whose committed response was lost has exactly one fina
   await reloadBudget(page, budget);
   await expect(available(page, budget.category)).toHaveText("$187.50");
   await openRegister(page, budget.account);
-  await expect(transactions(page)).toHaveCount(1);
+  await expect(entries(page)).toHaveCount(1);
   await expect(transactionRow(page, "Uncertain market")).toContainText(
     "$12.50",
   );

@@ -16,7 +16,8 @@ test("moving money persists both category balances and preserves the total", asy
   const move = page.getByRole("dialog", { name: /Gifts/ });
   await move.getByLabel("Amount", { exact: true }).fill("25");
   await move.getByRole("combobox").click();
-  await move.getByRole("option", { name: /^Groceries/ }).click();
+  // The category list opens outside the dialog, over the page.
+  await page.getByRole("option", { name: /^Groceries/ }).click();
   await move.getByRole("button", { name: "Move", exact: true }).click();
   await saved(page);
 
