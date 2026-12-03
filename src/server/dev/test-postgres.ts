@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,10 +35,11 @@ export async function withTestPostgres<Result>(
   };
   const database = "caishen_test";
   const port = await freePort();
+  const databaseDir = await mkdtemp(join(tmpdir(), "caishen-test-db-"));
   const server = new EmbeddedPostgres({
     ...credentials,
     port,
-    databaseDir: await mkdtemp(join(tmpdir(), "caishen-test-db-")),
+    databaseDir,
     // Deletes the data directory when the server stops, including when this
     // process is interrupted.
     persistent: false,
@@ -50,13 +51,18 @@ export async function withTestPostgres<Result>(
   });
   const databaseUrl = `postgresql://${credentials.user}:${credentials.password}@127.0.0.1:${port}/${database}`;
 
+  let started = false;
   try {
     try {
       await server.initialise();
       await server.start();
+      started = true;
       await server.createDatabase(database);
     } catch (error) {
       console.error(serverLog.join("\n"));
+      // The server rejects with nothing when Postgres exits during startup.
+      if (error === undefined)
+        throw new Error("Postgres exited before it accepted connections.");
       throw error;
     }
     await promisify(execFile)("npx", ["prisma", "migrate", "deploy"], {
@@ -71,7 +77,10 @@ export async function withTestPostgres<Result>(
     });
     return await body(databaseUrl);
   } finally {
-    await server.stop();
+    // Stopping waits for Postgres to exit. One that never started has no exit
+    // to wait for, and leaves only its data behind.
+    if (started) await server.stop();
+    else await rm(databaseDir, { recursive: true, force: true });
   }
 }
 
