@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
 import test from "node:test";
-import nextEnv from "@next/env";
 import { z } from "zod";
 
 import { isCounterparty } from "../../src/domain/engine";
@@ -17,8 +16,6 @@ import {
 import { plaidRequestRecorder } from "../../src/server/services/bank-provider-events";
 import { encryptBankToken } from "../../src/server/token-crypto";
 import { createDatabaseCaller } from "../database/fixtures";
-
-nextEnv.loadEnvConfig(process.cwd(), true);
 
 // This smoke test uses real Sandbox responses. It does not complete Link
 // consent or force changed account IDs; deterministic service tests cover
