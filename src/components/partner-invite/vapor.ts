@@ -5,7 +5,7 @@ import {
   ShaderMaterial,
   Vector3,
 } from "three";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import type { Trail } from "./plane-motion";
 import { writeAttribute } from "./write-attribute";
 
@@ -61,7 +61,7 @@ export function updateVapor(
   trails: Trail[],
   camera: Vector3,
 ) {
-  const { life, width, spread, opacity } = config.trail;
+  const { life, width, spread, opacity } = inviteConfig.trail;
   const positions: number[] = [];
   const alphas: number[] = [];
   const acrosses: number[] = [];

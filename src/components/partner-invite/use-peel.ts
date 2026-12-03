@@ -4,7 +4,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import { CARD, type Point } from "./geometry";
 import { clamp, spring } from "./motion";
 import type { Sound } from "./sound";
@@ -110,8 +110,8 @@ export function usePeel({
   const [hint, setHint] = useState<Curl | null>(null);
   const hovering = useRef(false);
 
-  const { pull: needed, curl } = config.part;
-  const angle = (config.part.angle * Math.PI) / 180;
+  const { pull: needed, curl } = inviteConfig.part;
+  const angle = (inviteConfig.part.angle * Math.PI) / 180;
   // Kept as one object, so a peel can tell it started from the curl.
   const hintAlong = useMemo(
     () => ({ x: -Math.sin(angle), y: Math.cos(angle) }),

@@ -1,6 +1,6 @@
 import { Matrix4, Quaternion, Vector3 } from "three";
 import { cloudHit, gatherProgress, poofProgress } from "./cloud";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import { clamp, easeInOut, span } from "./motion";
 import { NEAR_DRIFT } from "./sky-shader";
 import { timeline } from "./timeline";
@@ -113,7 +113,7 @@ function flyingMatrix(seconds: number) {
 // Hitting the cloud knocks the plane about: a quick, fading wobble in roll
 // and pitch.
 function jolt(seconds: number): [number, number] {
-  if (config.cloud.size <= 0) return [0, 0];
+  if (inviteConfig.cloud.size <= 0) return [0, 0];
   const since = seconds - cloudHit().contact;
   if (since <= 0) return [0, 0];
   const fade = Math.exp(-since / 0.18);
@@ -132,7 +132,7 @@ function cloudFrame(elapsed: number) {
   const speed =
     NEAR_DRIFT *
     SCENE.height *
-    config.sky.drift *
+    inviteConfig.sky.drift *
     ((CAMERA_DISTANCE - center.z) / CAMERA_DISTANCE);
   const drifted = -speed * (elapsed - contact);
   return {
@@ -152,7 +152,7 @@ function cloudFrame(elapsed: number) {
 let tips: Vector3[] | null = null;
 function wingtips() {
   if (tips) return tips;
-  const { keel, dihedral } = config.plane;
+  const { keel, dihedral } = inviteConfig.plane;
   const { positions } = shapeSheet(folded(keel, dihedral));
   const points: Vector3[] = [];
   for (let i = 0; i < positions.length; i += 3)
@@ -172,7 +172,7 @@ function wingtips() {
 // last moments, recomputed every frame and seen from where the camera is
 // now; it stops growing at touchdown and fades out on its own.
 function vaporTrails(elapsed: number): Trail[] {
-  const { life, opacity } = config.trail;
+  const { life, opacity } = inviteConfig.trail;
   if (life <= 0 || opacity <= 0) return [];
   const newest = Math.min(elapsed, airSeconds());
   const oldest = Math.max(0, elapsed - life);
@@ -194,7 +194,7 @@ function vaporTrails(elapsed: number): Trail[] {
 }
 
 export function arrivalFrame(elapsed: number): PlaneFrame {
-  const { keel, dihedral } = config.plane;
+  const { keel, dihedral } = inviteConfig.plane;
   const { flying, open } = arrivalProgress(elapsed);
   const trails = vaporTrails(elapsed);
 

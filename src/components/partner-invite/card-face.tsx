@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import { config, palette } from "./config";
+import { inviteConfig, palette } from "./config";
 import { DECKLE_PATH } from "./geometry";
 import { harrierCreases } from "./harrier";
 import { strokeSegments, wetness, type Stroke } from "./ink";
@@ -43,7 +43,7 @@ export function CardFace({
       <path d={DECKLE_PATH} fill={palette.paper()} />
       <g clipPath={`url(#${id}-paper)`}>
         {harrierCreases.map(([from, to], index) => (
-          <g key={index} opacity={config.paper.crease}>
+          <g key={index} opacity={inviteConfig.paper.crease}>
             <line
               x1={from.x}
               y1={from.y}
@@ -189,7 +189,7 @@ function Ink({ stroke }: { stroke: Stroke }) {
   const segments = strokeSegments(stroke);
   const first = stroke.points[0];
   const last = stroke.points[stroke.points.length - 1];
-  const pool = config.ink.thick * 0.42 * config.ink.pool;
+  const pool = inviteConfig.ink.thick * 0.42 * inviteConfig.ink.pool;
   return (
     <g ref={group}>
       {segments.map((segment, index) => (

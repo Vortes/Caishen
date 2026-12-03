@@ -4,7 +4,7 @@ import { lerp } from "./motion";
 // How the partner invite looks: the paper, the ink, the throw, the sky.
 // When things happen is in timeline.ts. Every random stream is keyed off
 // `seed`, so the same values always draw the same invite.
-export const config = {
+export const inviteConfig = {
   seed: 6943,
   flight: {
     far: 0.065,
@@ -58,7 +58,7 @@ export const config = {
 };
 
 // Paper and ink. There are no paper tokens in the design system.
-const { lightness, warmth } = config.paper;
+const { lightness, warmth } = inviteConfig.paper;
 export const palette = {
   paper: (shade = 0) => `oklch(${lightness + shade} ${warmth} 80)`,
   crease: `oklch(${lightness - 0.16} ${warmth} 80)`,

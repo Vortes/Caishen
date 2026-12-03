@@ -1,5 +1,5 @@
 import { CatmullRomCurve3, Matrix4, Quaternion, Vector3 } from "three";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import { clamp, easeOut } from "./motion";
 import { CAMERA_DISTANCE, LANDING, SCENE } from "./geometry";
 
@@ -134,7 +134,7 @@ const withFacing = (
 // Leans the whole scene back like a tabletop seen at an angle, so depth
 // reads; it eases to straight overhead as the card settles.
 export function viewTilt(settled = 0) {
-  const angle = (-config.plane.tilt * (1 - settled) * Math.PI) / 180;
+  const angle = (-inviteConfig.plane.tilt * (1 - settled) * Math.PI) / 180;
   return new Matrix4()
     .makeTranslation(LANDING.x, -LANDING.y, 0)
     .multiply(new Matrix4().makeRotationX(angle))
@@ -170,7 +170,7 @@ const GLIDE = [
 const FAR_SAMPLES = 1600;
 
 function farRoute(): Route {
-  const { far, near, loop, slide } = config.flight;
+  const { far, near, loop, slide } = inviteConfig.flight;
 
   // Points on screen at a given apparent size sit along the camera's line
   // of sight to that spot, closer the bigger they look. Work in the
@@ -241,7 +241,7 @@ function farRoute(): Route {
   const landing = rate * away[away.length - 1]!;
   const skid = Math.max(SETTLE, slide > 0 ? (2 * slide) / landing : 0);
   return {
-    samples: withFacing(points, config.flight.bank),
+    samples: withFacing(points, inviteConfig.flight.bank),
     apex,
     follow,
     air: t,
@@ -282,7 +282,7 @@ function locate(samples: Sample[], t: number) {
 // it touched down at, so it doesn't brake the instant it lands.
 function skidded(path: Route, since: number) {
   const into = path.skid ? clamp(since / path.skid) : 1;
-  const { slide } = config.flight;
+  const { slide } = inviteConfig.flight;
   const bite = slide > 0 ? Math.max(2, (path.landing * path.skid) / slide) : 2;
   return { into, slid: slide * (1 - (1 - into) ** bite) };
 }
@@ -331,7 +331,7 @@ type FlightPose = {
 export function flightPose(at: number): FlightPose {
   const path = route();
   const { samples } = path;
-  const { stall } = config.flight;
+  const { stall } = inviteConfig.flight;
   // The scene's first frame can read a hair before the start.
   const t = Math.max(0, at);
 

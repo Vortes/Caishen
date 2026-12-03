@@ -1,4 +1,4 @@
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import { clamp, lerp } from "./motion";
 import { random } from "./random";
 
@@ -14,12 +14,12 @@ export type Stroke = {
 export function wetness(stroke: Stroke, now: number) {
   if (stroke.dried === 0) return 0;
   if (stroke.dried < 0) return 1;
-  return 1 - clamp((now - stroke.dried) / (config.ink.dry * 1000));
+  return 1 - clamp((now - stroke.dried) / (inviteConfig.ink.dry * 1000));
 }
 
 // Slow pen, wide line; fast pen, thin line. Smoothed so width never jumps.
 export function strokeSegments(stroke: Stroke) {
-  const { thin, thick } = config.ink;
+  const { thin, thick } = inviteConfig.ink;
   const segments: {
     x1: number;
     y1: number;

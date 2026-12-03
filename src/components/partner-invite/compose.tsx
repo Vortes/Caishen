@@ -15,7 +15,7 @@ import { Button } from "~/components/ui/button";
 import { ConfirmDialog } from "~/components/ui/dialog";
 import { CardFace } from "./card-face";
 import { WASHI, washiById, type WashiId } from "~/domain/invitation";
-import { config, palette } from "./config";
+import { inviteConfig, palette } from "./config";
 import { CARD, LANDING, type Point, type View } from "./geometry";
 import { signature } from "./ink";
 import { clamp, easeInOut, lerp } from "./motion";
@@ -117,7 +117,7 @@ export function ComposeInvitation({
   }, [step, turning]);
 
   const signWithName = () => {
-    const strokes = signature(config.seed, from, INVITE.signed);
+    const strokes = signature(inviteConfig.seed, from, INVITE.signed);
     const now = performance.now();
     pen.replace(strokes.map((stroke) => ({ ...stroke, dried: now })));
   };

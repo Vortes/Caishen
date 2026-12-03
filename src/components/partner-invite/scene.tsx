@@ -12,7 +12,7 @@ import {
 import { BannerPlane } from "./banner-plane";
 import { CardFace } from "./card-face";
 import { FlatCard, useWebGL } from "./flat-card";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import {
   CARD,
   LANDING,
@@ -129,7 +129,7 @@ function Flight({
   };
   const toHalf = (event: ReactPointerEvent): Point => {
     const at = toCard(event);
-    return { x: at.x + config.seal.overlap / 2, y: at.y };
+    return { x: at.x + inviteConfig.seal.overlap / 2, y: at.y };
   };
   const pen = usePen({ toCard, sound });
   const sender = firstName(invitation.from);
@@ -288,7 +288,9 @@ function Flight({
         bondAt === null
           ? 0
           : 1 -
-            clamp((now - bondAt - stampedAt * 1000) / (config.ink.dry * 1000)),
+            clamp(
+              (now - bondAt - stampedAt * 1000) / (inviteConfig.ink.dry * 1000),
+            ),
       peels: phase.name === "take" ? peel.peels(now) : free ? [free.peel] : [],
       keep: kept,
       shown: kept && sinceTaken >= ending.gone ? 0 : 1,
@@ -391,7 +393,7 @@ function Flight({
         // The card itself is drawn in 3D; this is what the hand grabs.
         <rect
           // Only your half can be taken: from the seam to its outer edge.
-          x={LANDING.x - config.seal.overlap / 2}
+          x={LANDING.x - inviteConfig.seal.overlap / 2}
           y={LANDING.y - hh}
           width={CARD.width / 2}
           height={CARD.height}

@@ -5,7 +5,7 @@ import {
   ShaderMaterial,
   Vector3,
 } from "three";
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import { clamp } from "./motion";
 import { random } from "./random";
 import { airSeconds, flightPose } from "./flight";
@@ -114,13 +114,13 @@ const PUFFS = 26;
 let hit: { center: Vector3; contact: number; push: Vector3 } | null = null;
 export function cloudHit() {
   if (hit) return hit;
-  const at = config.cloud.at * airSeconds();
+  const at = inviteConfig.cloud.at * airSeconds();
   const position = (t: number) => {
     const pose = flightPose(t);
     return new Vector3(pose.x, -pose.y, pose.z);
   };
   const center = position(at);
-  const reach = config.cloud.size * CARD.width * 0.55;
+  const reach = inviteConfig.cloud.size * CARD.width * 0.55;
   let contact = at;
   while (contact > 0 && position(contact).distanceTo(center) < reach)
     contact -= 1 / 240;
@@ -146,11 +146,11 @@ export function gatherProgress(elapsed: number) {
 
 // How far the burst has got, a given time into the arrival.
 export const poofProgress = (elapsed: number) =>
-  clamp((elapsed - cloudHit().contact) / config.cloud.poof);
+  clamp((elapsed - cloudHit().contact) / inviteConfig.cloud.poof);
 
 function puffGeometry() {
-  const rng = random(config.seed, "cloud");
-  const radius = config.cloud.size * CARD.width;
+  const rng = random(inviteConfig.seed, "cloud");
+  const radius = inviteConfig.cloud.size * CARD.width;
   const offsets: number[] = [];
   const corners: number[] = [];
   const puffs: number[] = [];
@@ -209,7 +209,7 @@ export function createCloud() {
         uPoof: { value: 0 },
         uGather: { value: 1 },
         uPush: { value: cloudHit().push },
-        uRadius: { value: config.cloud.size * CARD.width },
+        uRadius: { value: inviteConfig.cloud.size * CARD.width },
         uNight: { value: 0 },
       },
     }),
@@ -230,5 +230,5 @@ export function updateCloud(
   uniforms.uPoof!.value = poof;
   uniforms.uGather!.value = gather;
   uniforms.uNight!.value = night ? 1 : 0;
-  mesh.visible = config.cloud.size > 0 && gather > 0 && poof < 1;
+  mesh.visible = inviteConfig.cloud.size > 0 && gather > 0 && poof < 1;
 }

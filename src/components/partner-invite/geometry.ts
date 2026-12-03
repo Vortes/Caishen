@@ -1,4 +1,4 @@
-import { config } from "./config";
+import { inviteConfig } from "./config";
 import { clamp, lerp } from "./motion";
 import { random } from "./random";
 
@@ -40,8 +40,8 @@ const p = (x: number, y: number): Point => ({ x, y });
 // Deckle: a handmade sheet's edge is never straight. Points only move
 // inward, so the card keeps its size.
 function deckleOutline(): Point[] {
-  const rng = random(config.seed, "deckle");
-  const amount = config.paper.deckle;
+  const rng = random(inviteConfig.seed, "deckle");
+  const amount = inviteConfig.paper.deckle;
   const points: Point[] = [];
   const edge = (from: Point, to: Point, inward: Point) => {
     const length = Math.hypot(to.x - from.x, to.y - from.y);
