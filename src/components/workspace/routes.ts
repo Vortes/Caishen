@@ -9,6 +9,12 @@ export type Screen =
 
 export type SettingsPage = "profile" | "appearance" | "people";
 
+// One account's register is its whole history, like a bank statement, so it
+// has no month to pick and its balances are today's.
+export function showsEveryMonth(screen: Screen | null) {
+  return screen?.type === "register" && screen.accountId !== null;
+}
+
 const settingsPages: Record<SettingsPage, string> = {
   profile: SETTINGS_PATH,
   appearance: `${SETTINGS_PATH}/appearance`,

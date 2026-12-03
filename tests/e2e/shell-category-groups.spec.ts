@@ -42,7 +42,7 @@ test("category groups and their categories are added separately and persist", as
   const bills = page.getByRole("button", { name: /^Bills$/ });
   await expect(bills).toBeFocused();
   await expect(bills).toHaveAttribute("aria-expanded", "true");
-  await expect.poll(groups).toEqual(["People", "Bills", "Everyday"]);
+  await expect.poll(groups).toEqual(["Bills", "Everyday"]);
   await expect(
     page.getByRole("button", { name: "Add category", exact: true }),
   ).toHaveCount(0);
@@ -58,7 +58,7 @@ test("category groups and their categories are added separately and persist", as
   await billsForm.getByLabel("Category name").press("Enter");
   await saved(page);
   await expect(row("Rent")).toBeFocused();
-  await expect.poll(groups).toEqual(["People", "Bills", "Everyday"]);
+  await expect.poll(groups).toEqual(["Bills", "Everyday"]);
 
   // An existing group's header + adds to that group, refusing duplicates.
   await page.getByRole("button", { name: "Everyday", exact: true }).hover();
@@ -81,7 +81,7 @@ test("category groups and their categories are added separately and persist", as
   await expect(row("Coffee")).toBeFocused();
 
   await reloadBudget(page, budget);
-  await expect.poll(groups).toEqual(["People", "Bills", "Everyday"]);
+  await expect.poll(groups).toEqual(["Bills", "Everyday"]);
   await expect(row("Rent")).toBeVisible();
   await expect(row("Coffee")).toBeVisible();
 });

@@ -85,6 +85,7 @@ import {
   screenAt,
   screenHref,
   SHELL_PATH,
+  showsEveryMonth,
   type Screen,
   type SettingsPage,
 } from "~/components/workspace/routes";
@@ -182,6 +183,12 @@ export function AppShell({
     screen.type === "register"
       ? accounts.find((item) => item.id === screen.accountId)
       : undefined;
+  const everyMonth = showsEveryMonth(screen);
+  // An account's register shows today, so links out of it return to the
+  // month the address kept.
+  const addressMonth =
+    (everyMonth ? budgetAddress.searchParams.get("month") : null) ??
+    data.month.key;
   // A person's account fills from shares, repayments, and settlements, not
   // from entries or bank statements.
   const recordable =
@@ -531,7 +538,7 @@ export function AppShell({
 
   const hrefFor = (next: Screen) => {
     const query = new URLSearchParams(budgetAddress.searchParams);
-    query.set("month", data.month.key);
+    query.set("month", addressMonth);
     return screenHref(next, query);
   };
   const navigate = (next: Screen, id?: string, month?: string) => {
@@ -687,7 +694,7 @@ export function AppShell({
         onToggle={onToggle}
         settingsHref={(page) => {
           const address = new URL(budgetHref, window.location.origin);
-          address.searchParams.set("month", data.month.key);
+          address.searchParams.set("month", addressMonth);
           return settingsHref(page, `${address.pathname}${address.search}`);
         }}
       />
@@ -833,7 +840,7 @@ export function AppShell({
                   )}
                   {settingsOpen ? null : screen.type === "reflect" ? (
                     <ReportTabs value={reportKind} onChange={setReportKind} />
-                  ) : (
+                  ) : everyMonth ? null : (
                     <MonthNav
                       month={data.month}
                       onChange={(next) => {

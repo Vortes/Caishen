@@ -172,6 +172,35 @@ test("Starting Balances follow account and search filters, including zero balanc
   ).toBeNull();
 });
 
+test("an account's register shows every month and today's balances, and leaving it returns to the plan's month", async () => {
+  const shell = await renderShell({
+    seedCommands: [
+      purchase(),
+      {
+        ...purchase("coffee"),
+        id: "seed-coffee",
+        date: "2026-11-05",
+        payee: "Coffee",
+      },
+    ],
+  });
+  await shell.user.click(screen.getByRole("button", { name: "Next month" }));
+  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
+  expect(await findRow("Market")).toBeTruthy();
+  expect(await findRow("Coffee")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /choose a month/ })).toBeNull();
+  expect(
+    screen.getByText("Working balance").nextElementSibling?.textContent,
+  ).toBe("$975.00");
+
+  await shell.user.click(screen.getByRole("link", { name: "All accounts" }));
+  expect(
+    screen.getByRole("button", { name: /November 2026, choose a month/ }),
+  ).toBeTruthy();
+  expect(await findRow("Coffee")).toBeTruthy();
+  expect(screen.queryByText("Market", { exact: true })).toBeNull();
+});
+
 test.each(["pending", "posted"] as const)(
   "a first click selects a %s purchase, a second edits its field, and the keyboard action corrects the same transaction",
   async (status) => {

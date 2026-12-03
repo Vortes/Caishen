@@ -7,7 +7,7 @@ import {
   openRegister,
   saved,
   transactionRow,
-  transactions,
+  entries,
 } from "./shell-controls";
 
 test.use({
@@ -35,7 +35,7 @@ test("a purchase created on a phone persists exactly once with account and categ
   await reloadBudget(page, budget);
   await expect(available(page, budget.category)).toHaveText("$187.50");
   await openRegister(page, budget.account);
-  await expect(transactions(page)).toHaveCount(1);
+  await expect(entries(page)).toHaveCount(1);
   await expect(transactionRow(page, "Phone market")).toContainText("$12.50");
   await expect(accountBalance(page)).toHaveText("$987.50");
 });

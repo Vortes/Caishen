@@ -6,7 +6,7 @@ import {
   openRegister,
   saved,
   transactionRow,
-  transactions,
+  entries,
 } from "./shell-controls";
 
 test("editing a purchase corrects the same saved transaction without duplication", async ({
@@ -39,7 +39,7 @@ test("editing a purchase corrects the same saved transaction without duplication
   await reloadBudget(page, budget);
   await expect(available(page, budget.category)).toHaveText("$181.25");
   await openRegister(page, budget.account);
-  await expect(transactions(page)).toHaveCount(1);
+  await expect(entries(page)).toHaveCount(1);
   await expect(transactionRow(page, "Original market")).toHaveCount(0);
   const corrected = transactionRow(page, "Corrected market");
   await expect(corrected).toHaveAttribute(

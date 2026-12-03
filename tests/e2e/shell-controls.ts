@@ -23,6 +23,9 @@ export const transactions = (page: Page) =>
   page
     .getByRole("group", { name: "Transactions", exact: true })
     .locator("[data-transaction-row]");
+// An account's rows besides the Starting Balance every account opens with.
+export const entries = (page: Page) =>
+  transactions(page).filter({ hasNotText: "Starting Balance" });
 export const accountBalance = (page: Page) =>
   page
     .locator("dl > div")
@@ -106,9 +109,8 @@ export async function openRegister(page: Page, account: string) {
 }
 
 async function budgetNavigation(page: Page) {
-  await expect(
-    page.getByRole("button", { name: /, choose a month$/ }),
-  ).toBeVisible();
+  // Every loaded screen titles itself; the loading skeleton doesn't.
+  await expect(page.getByRole("heading", { level: 1 })).toBeAttached();
   const navigation = page.getByRole("navigation", {
     name: "Budget navigation",
   });

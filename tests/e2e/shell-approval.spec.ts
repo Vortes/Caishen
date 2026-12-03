@@ -4,7 +4,7 @@ import {
   openRegister,
   saved,
   transactionRow,
-  transactions,
+  entries,
 } from "./shell-controls";
 
 test("approving a recorded purchase persists its review status after reload", async ({
@@ -31,7 +31,7 @@ test("approving a recorded purchase persists its review status after reload", as
 
   await reloadBudget(page, budget);
   await openRegister(page, budget.account);
-  await expect(transactions(page)).toHaveCount(1);
+  await expect(entries(page)).toHaveCount(1);
   await expect(transactionRow(page, "Review market")).not.toContainText(
     "Needs review",
   );
