@@ -410,6 +410,12 @@ export type SearchListChoice = { value: string; label: string };
 const FOOTER = "\u0000footer";
 
 const normalize = (text: string) => text.trim().replace(/\s+/g, " ");
+const sameName = (a: string, b: string) =>
+  normalize(a).toLowerCase() === normalize(b).toLowerCase();
+
+// Whether a click came from a finger.
+const tapped = (event: MouseEvent) =>
+  (event.nativeEvent as PointerEvent).pointerType === "touch";
 
 // What a search shows: the options holding the typed text, and whether the
 // New row is due.
@@ -425,7 +431,7 @@ function narrowed(
   const creatable =
     createNoun !== undefined &&
     search !== "" &&
-    !options.some((option) => normalize(option.label).toLowerCase() === search);
+    !options.some((option) => sameName(option.label, search));
   return { visible, creatable };
 }
 
@@ -532,6 +538,8 @@ export function SearchListChoices({
     key: string;
     message: string;
   } | null>(null);
+  // The name on the New row a choice was last taken on.
+  const [acted, setActed] = useState<string | null>(null);
   const frame = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   // Focus starts in the search. On a phone its keyboard would cover the
@@ -575,13 +583,26 @@ export function SearchListChoices({
   }));
   type Entry = (typeof entries)[number];
 
+  // Taking a choice on the New row can add that option before the choice is
+  // refused. The option's row is then the row that was acted on: what was
+  // highlighted, opened or said on the New row stays with it.
+  const heir =
+    acted !== null && !creatable
+      ? visible.find((option) => sameName(option.label, acted))?.value
+      : undefined;
+  const here = (key: string) =>
+    key === CREATE && heir !== undefined ? heir : key;
+
   // The highlight: where it was put, or else the first row, on the choice it
   // has or its first.
   const keys = [
     ...entries.map((entry) => entry.key),
     ...(footer ? [FOOTER] : []),
   ];
-  const at = active && keys.includes(active.key) ? active : null;
+  const at =
+    active && keys.includes(here(active.key))
+      ? { key: here(active.key), choice: active.choice }
+      : null;
   const currentKey = at?.key ?? keys[0];
   const currentEntry = entries.find((entry) => entry.key === currentKey);
   const currentChoice = (
@@ -589,13 +610,16 @@ export function SearchListChoices({
       at ? cell.value === at.choice : cell.pressed,
     ) ?? currentEntry?.cells[0]
   )?.value;
-  const editingEntry = entries.find((entry) => entry.key === editing?.key);
+  const editingEntry =
+    editing && entries.find((entry) => entry.key === here(editing.key));
+  const refused = refusal && here(refusal.key);
   const rowId = (key: string) => `${listId}-${keys.indexOf(key)}`;
   const choiceId = (key: string, value: string) => `${rowId(key)}-${value}`;
 
   const take = (entry: Entry, value: string, keyboard = false) => {
     setRefusal(null);
     setActive({ key: entry.key, choice: value });
+    if (entry.row.kind === "create") setActed(entry.row.name);
     if (value === editor?.choice)
       return setEditing({ key: entry.key, instant: keyboard });
     const message = onChoose(entry.row, value);
@@ -612,10 +636,32 @@ export function SearchListChoices({
     close(true);
   };
 
+  // Not shared, or whatever the footer undoes. With an editor open, the
+  // click only closes it, like a click on any other row.
+  const undo = () => {
+    if (!footer) return;
+    if (editingEntry) {
+      setActive({ key: FOOTER, choice: "" });
+      return close(true);
+    }
+    const message = footer.onSelect();
+    setRefusal(message ? { key: FOOTER, message } : null);
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    // Keys that pick or confirm text being composed belong to the input
+    // method.
+    if (event.nativeEvent.isComposing) return;
     const element = event.currentTarget;
     const cells = currentEntry?.cells ?? [];
     const column = cells.findIndex((cell) => cell.value === currentChoice);
+    // With a modifier, an arrow selects or moves through the text.
+    const plain = !(
+      event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    );
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const index = currentKey === undefined ? -1 : keys.indexOf(currentKey);
@@ -634,6 +680,7 @@ export function SearchListChoices({
         ?.scrollIntoView({ block: "nearest" });
     } else if (
       event.key === "ArrowRight" &&
+      plain &&
       element.selectionStart === element.value.length &&
       element.selectionEnd === element.value.length &&
       currentEntry &&
@@ -641,15 +688,18 @@ export function SearchListChoices({
     ) {
       event.preventDefault();
       setActive({ key: currentEntry.key, choice: cells[column + 1]!.value });
-    } else if (event.key === "ArrowLeft" && currentEntry && column > 0) {
+    } else if (
+      event.key === "ArrowLeft" &&
+      plain &&
+      currentEntry &&
+      column > 0
+    ) {
       event.preventDefault();
       setActive({ key: currentEntry.key, choice: cells[column - 1]!.value });
     } else if (event.key === "Enter") {
       event.preventDefault();
-      if (currentKey === FOOTER && footer) {
-        const message = footer.onSelect();
-        setRefusal(message ? { key: FOOTER, message } : null);
-      } else if (currentEntry && currentChoice !== undefined)
+      if (currentKey === FOOTER) undo();
+      else if (currentEntry && currentChoice !== undefined)
         take(currentEntry, currentChoice, true);
     } else if (event.key === "Escape" && query) {
       // data-holds-escape keeps the popover open for this one.
@@ -657,8 +707,14 @@ export function SearchListChoices({
       event.stopPropagation();
       setQuery("");
       setActive(null);
+      setActed(null);
     }
   };
+  // What the search points into: the grid while it has rows, and the footer.
+  const controlled = [
+    ...(entries.length > 0 ? [listId] : []),
+    ...(footer ? [rowId(FOOTER)] : []),
+  ];
 
   return (
     <div ref={frame} tabIndex={-1} className={styles.choicesFrame}>
@@ -668,9 +724,9 @@ export function SearchListChoices({
             ref={input}
             role="combobox"
             aria-label={label}
-            // The list is always showing.
-            aria-expanded="true"
-            aria-controls={listId}
+            // The list is always showing, while there is anything in it.
+            aria-expanded={controlled.length > 0}
+            aria-controls={controlled.join(" ") || undefined}
             aria-haspopup="grid"
             aria-autocomplete="list"
             aria-activedescendant={
@@ -694,6 +750,7 @@ export function SearchListChoices({
               setActive(null);
               setEditing(null);
               setRefusal(null);
+              setActed(null);
             }}
             onKeyDown={onKeyDown}
           />
@@ -723,7 +780,9 @@ export function SearchListChoices({
               const lit = entry.key === currentKey && !editingEntry;
               return (
                 <div
-                  key={entry.key}
+                  // The New row's person keeps its row, and so the editor
+                  // open in it.
+                  key={entry.key === heir ? CREATE : entry.key}
                   id={rowId(entry.key)}
                   role="row"
                   className={styles.choicesRow}
@@ -731,7 +790,9 @@ export function SearchListChoices({
                   data-editing={isEditing ? "" : undefined}
                   data-instant={isEditing && editing?.instant ? "" : undefined}
                   onPointerMove={(event) => {
-                    if (editingEntry) return;
+                    // A finger that shifts as it taps isn't pointing: the
+                    // tap decides.
+                    if (editingEntry || event.pointerType === "touch") return;
                     const value =
                       choiceAt(event.currentTarget, event.clientX) ??
                       entry.cells[0]?.value;
@@ -752,12 +813,9 @@ export function SearchListChoices({
                     const under =
                       choiceAt(event.currentTarget, event.clientX) ?? first;
                     if (editingEntry) return leave(entry, under);
-                    const touch =
-                      (event.nativeEvent as PointerEvent).pointerType ===
-                      "touch";
                     if (lit && currentChoice !== undefined)
                       take(entry, currentChoice);
-                    else if (touch)
+                    else if (tapped(event))
                       setActive({ key: entry.key, choice: first });
                     else take(entry, under);
                   }}
@@ -794,6 +852,10 @@ export function SearchListChoices({
                         onClick={(event) => {
                           event.stopPropagation();
                           if (editingEntry) leave(entry, cell.value);
+                          // The choice an unlit row shows is lit by a tap
+                          // too, before a tap takes it.
+                          else if (!lit && tapped(event))
+                            setActive({ key: entry.key, choice: cell.value });
                           else take(entry, cell.value);
                         }}
                       >
@@ -811,7 +873,7 @@ export function SearchListChoices({
                       {editor.render(entry.row)}
                     </EditorContext.Provider>
                   )}
-                  {refusal?.key === entry.key && !isEditing && (
+                  {refusal && refused === entry.key && !isEditing && (
                     <div ref={reveal} className={styles.choiceError}>
                       <FormError>{refusal.message}</FormError>
                     </div>
@@ -843,10 +905,7 @@ export function SearchListChoices({
               if (currentKey !== FOOTER && !editingEntry)
                 setActive({ key: FOOTER, choice: "" });
             }}
-            onClick={() => {
-              const message = footer.onSelect();
-              setRefusal(message ? { key: FOOTER, message } : null);
-            }}
+            onClick={undo}
           >
             {footer.label}
           </button>

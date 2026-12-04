@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ComponentProps } from "react";
 import { expect, test } from "vitest";
@@ -634,4 +634,123 @@ test("an empty list says why, and maxLength stops a typed name where it would be
   await user.type(search, "Bartholomew");
   expect(search).toHaveProperty("value", "Barth");
   expect(rowNames()).toEqual(["New person “Barth”"]);
+});
+
+// A picker whose New row adds the person as a choice is taken, and then
+// refuses the choice.
+function Adding() {
+  const [options, setOptions] = useState(people);
+  return (
+    <Picker
+      options={options}
+      onChoose={(row) => {
+        if (row.kind === "create")
+          setOptions([...options, { value: "new", label: row.name }]);
+        return "Save or cancel the open transaction first.";
+      }}
+    />
+  );
+}
+
+test("what a New row was refused with stays with that person once they are in the list", async () => {
+  const user = userEvent.setup();
+  render(<Adding />);
+  await user.click(screen.getByRole("button", { name: "Share" }));
+  await user.keyboard("Priya");
+  expect(rowNames()).toEqual(["New person “Priya”"]);
+
+  await user.click(screen.getByRole("button", { name: "full with Priya" }));
+
+  expect(rowNames()).toEqual(["Priya"]);
+  expect(
+    within(screen.getByRole("row", { name: /^Priya/ })).getByRole("alert")
+      .textContent,
+  ).toBe("Save or cancel the open transaction first.");
+});
+
+test("Enter that confirms composed text takes nothing", async () => {
+  const picked: string[] = [];
+  const { search } = await openPicker({ picked });
+
+  fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+
+  expect(picked).toEqual([]);
+  expect(screen.getByRole("dialog", { name: "Who this is for" })).toBeDefined();
+});
+
+test("an arrow held with Shift selects text instead of moving across the choices", async () => {
+  const { user, search } = await openPicker();
+  await user.keyboard("Sam{ArrowRight}");
+  expect(highlighted(search)).toBe("full with Sam");
+
+  await user.keyboard("{Shift>}{ArrowLeft}{/Shift}");
+
+  expect(highlighted(search)).toBe("full with Sam");
+});
+
+test("with the editor open, a click on the footer only closes it", async () => {
+  const picked: string[] = [];
+  const { user, search } = await openPicker({ picked });
+  await user.click(screen.getByRole("button", { name: "fixed with Sam" }));
+  expect(screen.getByLabelText("Sam’s share")).toBeDefined();
+
+  await user.click(screen.getByRole("button", { name: "Not shared" }));
+
+  expect(picked).toEqual([]);
+  expect(screen.queryByLabelText("Sam’s share")).toBeNull();
+  expect(document.activeElement).toBe(search);
+  await user.click(screen.getByRole("button", { name: "Not shared" }));
+  expect(picked).toEqual(["none"]);
+});
+
+// A finger's tap, as the browser reports its click.
+const tap = (target: HTMLElement) =>
+  fireEvent(
+    target,
+    new PointerEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      pointerType: "touch",
+    }),
+  );
+
+test("a tap on a row that isn't lit only lights it, on its name or on a choice it shows", async () => {
+  const picked: string[] = [];
+  const { search } = await openPicker({ picked });
+
+  tap(screen.getByRole("rowheader", { name: "Sam" }));
+  expect(picked).toEqual([]);
+  expect(highlighted(search)).toBe("half with Sam");
+
+  // Mom's All shows on her unlit row, because it is what she has.
+  tap(screen.getByRole("button", { name: "full with Mom" }));
+  expect(picked).toEqual([]);
+  expect(highlighted(search)).toBe("full with Mom");
+
+  tap(screen.getByRole("button", { name: "full with Mom" }));
+  expect(picked).toEqual(["full Mom"]);
+});
+
+test("the search names what it controls: the grid and the footer", async () => {
+  const { search } = await openPicker();
+  const controlled = (search.getAttribute("aria-controls") ?? "").split(" ");
+
+  expect(controlled).toContain(
+    screen.getByRole("grid", { name: "Who is this for" }).id,
+  );
+  expect(controlled).toContain(
+    screen.getByRole("button", { name: "Not shared" }).id,
+  );
+});
+
+test("with no rows and no footer, the search controls nothing and isn't expanded", async () => {
+  const { search } = await openPicker({
+    options: [],
+    createNoun: undefined,
+    footer: undefined,
+  });
+
+  expect(screen.queryByRole("grid")).toBeNull();
+  expect(search.getAttribute("aria-controls")).toBeNull();
+  expect(search.getAttribute("aria-expanded")).toBe("false");
 });
