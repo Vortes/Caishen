@@ -13,7 +13,7 @@ export function Tag({
 }) {
   return (
     <span className={styles.tag} data-tone={tone}>
-      {children}
+      <span className={styles.label}>{children}</span>
     </span>
   );
 }

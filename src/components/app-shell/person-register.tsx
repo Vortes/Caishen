@@ -26,7 +26,7 @@ import { EditorCell, EditorFooter, EditorForm, EditorText } from "./editor-row";
 import { CategorizeAction } from "./transaction-review";
 import { CategoryField, spendingCategoryOptions } from "./category-field";
 import { SplitFooter, SplitLine, SplitLines } from "./split-lines";
-import { Empty } from "./views";
+import { categoryTrack, Empty } from "./views";
 import styles from "./shell.module.css";
 import share from "./share.module.css";
 import local from "./person-register.module.css";
@@ -589,14 +589,14 @@ export function PersonRegister({
       layout={
         side
           ? {
-              wide: "5.5rem minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 7rem 16px",
-              medium: "5.5rem minmax(0, 1.4fr) minmax(0, 1fr) 7rem 16px",
-              narrow: "minmax(0, 1.2fr) minmax(0, 1fr) 6rem 16px",
+              wide: `5.5rem minmax(0, 1.4fr) ${categoryTrack} minmax(0, 1fr) 7rem 16px`,
+              medium: `5.5rem minmax(0, 1.4fr) ${categoryTrack} 7rem 16px`,
+              narrow: `minmax(0, 1.2fr) ${categoryTrack} 6rem 16px`,
             }
           : {
-              wide: "5.5rem minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 7rem 7rem 16px",
-              medium: "5.5rem minmax(0, 1.4fr) minmax(0, 1fr) 7rem 7rem 16px",
-              narrow: "minmax(0, 1.2fr) minmax(0, 1fr) 6rem 6rem 16px",
+              wide: `5.5rem minmax(0, 1.4fr) ${categoryTrack} minmax(0, 1fr) 7rem 7rem 16px`,
+              medium: `5.5rem minmax(0, 1.4fr) ${categoryTrack} 7rem 7rem 16px`,
+              narrow: `minmax(0, 1.2fr) ${categoryTrack} 6rem 6rem 16px`,
             }
       }
       rows={rows}
