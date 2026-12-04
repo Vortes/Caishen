@@ -5,9 +5,7 @@ import { money } from "~/components/app-shell/model";
 import { Button } from "~/components/ui/button";
 import { Popover } from "~/components/ui/popover";
 import {
-  DetailOption,
-  DetailSeparator,
-  SearchListDetail,
+  SearchListChoices,
   type SearchListOption,
 } from "~/components/ui/search-list";
 import {
@@ -83,58 +81,47 @@ export function PeopleLab({ initialData }: { initialData?: string }) {
         <Popover
           key={data}
           label="People picker stress cases"
-          size="wide"
+          size="form"
+          autoFocus={false}
           trigger={<Button>Open picker</Button>}
         >
-          <SearchListDetail
+          <SearchListChoices
             label="Who is this for"
             placeholder="Find or add a person"
             empty="Type a name to share with someone"
             maxLength={120}
             createNoun="person"
             options={options}
-            value={options[0]?.value ?? ""}
-            defaultHighlight={options[0]?.value}
-            detail={(highlight) => {
-              const name =
-                highlight?.kind === "option"
-                  ? highlight.option.label
-                  : highlight?.name;
+            choices={[
+              { value: "half", label: "Half" },
+              { value: "full", label: "All" },
+            ]}
+            choice={(row, value) => {
+              const name = row.kind === "option" ? row.option.label : row.name;
               return {
-                label: name ? `How much is for ${name}` : "How much",
-                title: name ?? "Choose who it’s for",
-                children: (
-                  <>
-                    <DetailOption
-                      title="Half"
-                      detail={money(5000)}
-                      disabled={!highlight}
-                      onClick={() => setResult(`${name}: ${money(5000)}`)}
-                    />
-                    <DetailOption
-                      title="All of it"
-                      detail={money(10000)}
-                      disabled={!highlight}
-                      onClick={() => setResult(`${name}: ${money(10000)}`)}
-                    />
-                    <DetailOption
-                      title="An amount…"
-                      disabled={!highlight}
-                      onClick={() => setResult(`Custom amount for ${name}`)}
-                    />
-                    {options.length > 0 && (
-                      <>
-                        <DetailSeparator />
-                        <DetailOption
-                          title="Just mine"
-                          onClick={() => setResult("Nothing shared")}
-                        />
-                      </>
-                    )}
-                  </>
-                ),
+                name: `Share ${value === "half" ? "half" : "all of it"} with ${name}`,
+                pressed:
+                  value === "half" &&
+                  row.kind === "option" &&
+                  row.option.value === options[0]?.value,
               };
             }}
+            onChoose={(row, value) => {
+              const name = row.kind === "option" ? row.option.label : row.name;
+              setResult(`${name}: ${money(value === "half" ? 5000 : 10000)}`);
+              return null;
+            }}
+            footer={
+              options.length > 0
+                ? {
+                    label: "Not shared",
+                    onSelect: () => {
+                      setResult("Nothing shared");
+                      return null;
+                    },
+                  }
+                : undefined
+            }
           />
         </Popover>
       </div>

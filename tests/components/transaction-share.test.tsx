@@ -28,17 +28,15 @@ const withMom = (book: Book) =>
     name: "Mom",
   });
 
-// Picks a person under "Who is this for?", then how much is theirs.
+// Picks how much of it is a person's, on their row under "Who is this for".
 async function pickShare(
   user: ReturnType<typeof userEvent.setup>,
   person: string,
-  amount: RegExp,
+  amount: "half" | "all of it",
 ) {
-  await user.click(screen.getByRole("combobox", { name: "Who is this for" }));
   await user.click(
-    screen.getByRole("option", { name: new RegExp(`^${person}`) }),
+    screen.getByRole("button", { name: `Share ${amount} with ${person}` }),
   );
-  await user.click(screen.getByRole("button", { name: amount }));
 }
 
 function bankImport(
@@ -118,7 +116,7 @@ test("mixed selections offer Share for eligible purchases and leave transfers se
       screen.getByRole("toolbar", { name: "Selected transactions" }),
     ).getByRole("button", { name: "Share" }),
   );
-  await pickShare(shell.user, "Mom", /^All of it/);
+  await pickShare(shell.user, "Mom", "all of it");
   await shell.user.click(
     screen.getByRole("button", { name: "Share 1 transaction" }),
   );
@@ -197,7 +195,7 @@ test("sharing previews the whole selection before the server answers and restore
       screen.getByRole("toolbar", { name: "Selected transactions" }),
     ).getByRole("button", { name: "Share" }),
   );
-  await pickShare(user, "Mom", /^All of it/);
+  await pickShare(user, "Mom", "all of it");
   await user.click(
     screen.getByRole("button", { name: "Share 3 transactions" }),
   );
@@ -253,7 +251,7 @@ test("sharing previews the whole selection before the server answers and restore
       screen.getByRole("toolbar", { name: "Selected transactions" }),
     ).getByRole("button", { name: "Share" }),
   );
-  await pickShare(user, "Mom", /^All of it/);
+  await pickShare(user, "Mom", "all of it");
   await user.click(screen.getByRole("button", { name: "Share 1 transaction" }));
   await waitFor(() =>
     expect(
@@ -286,9 +284,9 @@ test("a rejected import also rolls back edits made to its preview instead of cre
   });
   await user.click(screen.getByRole("link", { name: "All accounts" }));
   await user.click(
-    screen.getByRole("button", { name: "Share Imported coffee" }),
+    screen.getByRole("button", { name: "Share Imported coffee another way" }),
   );
-  await pickShare(user, "Mom", /^All of it/);
+  await pickShare(user, "Mom", "all of it");
   let form = within(screen.getByRole("form", { name: "Edit transaction" }));
   await user.click(form.getByRole("button", { name: "Save" }));
   expect(screen.queryByRole("form", { name: "Edit transaction" })).toBeNull();
@@ -297,7 +295,7 @@ test("a rejected import also rolls back edits made to its preview instead of cre
       name: "Mom’s share of Imported coffee: $25.00. Change",
     }),
   );
-  await user.click(screen.getByRole("button", { name: /Just mine/ }));
+  await user.click(screen.getByRole("button", { name: "Not shared" }));
   form = within(screen.getByRole("form", { name: "Edit transaction" }));
   await user.clear(form.getByLabelText("Payee", { exact: true }));
   await user.type(
@@ -366,7 +364,7 @@ test("the action bar fully reimburses unequal imports to someone else without re
       screen.getByRole("toolbar", { name: "Selected transactions" }),
     ).getByRole("button", { name: "Share" }),
   );
-  await pickShare(user, "Mom", /^All of it/);
+  await pickShare(user, "Mom", "all of it");
   const form = within(screen.getByRole("form", { name: "Share transactions" }));
   expect(
     form.queryByRole("combobox", { name: "Category for your portion" }),
@@ -431,7 +429,7 @@ test("the action bar splits each uncategorized import and categorizes only the p
       screen.getByRole("toolbar", { name: "Selected transactions" }),
     ).getByRole("button", { name: "Share" }),
   );
-  await pickShare(user, "Anna", /^Half/);
+  await pickShare(user, "Anna", "half");
   const form = within(screen.getByRole("form", { name: "Share transactions" }));
   await user.type(
     form.getByRole("combobox", { name: "Category for your portion" }),
@@ -508,7 +506,7 @@ test("a refused shared import stays selected for retry while saved rows leave th
       screen.getByRole("toolbar", { name: "Selected transactions" }),
     ).getByRole("button", { name: "Share" }),
   );
-  await pickShare(user, "Anna", /^All of it/);
+  await pickShare(user, "Anna", "all of it");
   await user.click(
     within(screen.getByRole("form", { name: "Share transactions" })).getByRole(
       "button",
@@ -533,7 +531,7 @@ test("a refused shared import stays selected for retry while saved rows leave th
       screen.getByRole("toolbar", { name: "Selected transactions" }),
     ).getByRole("button", { name: "Share" }),
   );
-  await pickShare(user, "Anna", /^All of it/);
+  await pickShare(user, "Anna", "all of it");
   const form = within(screen.getByRole("form", { name: "Share transactions" }));
   expect(
     form.queryByRole("combobox", { name: "Category for your portion" }),
@@ -596,7 +594,7 @@ test("sharing a saved purchase and a bank import keeps keyboard focus and needs 
       screen.getByRole("toolbar", { name: "Selected transactions" }),
     ).getByRole("button", { name: "Share" }),
   );
-  await pickShare(user, "Anna", /^All of it/);
+  await pickShare(user, "Anna", "all of it");
   const form = within(screen.getByRole("form", { name: "Share transactions" }));
   const save = form.getByRole("button", { name: "Share 2 transactions" });
   expect(document.activeElement).toBe(save);
@@ -666,10 +664,12 @@ test.each([
         name: accountId === "card" ? /^Card/ : /^Checking/,
       }),
     );
+    // Half with the partner is the cell's own click.
     await shell.user.click(
-      screen.getByRole("button", { name: "Share Imported coffee" }),
+      screen.getByRole("button", {
+        name: "Share half of Imported coffee with Anna: $12.50",
+      }),
     );
-    await pickShare(shell.user, "Anna", /^Half/);
 
     const form = within(screen.getByRole("form", { name: "Edit transaction" }));
     expect(form.getByRole("combobox", { name: "Category" })).toBe(
@@ -759,13 +759,22 @@ test("the register offers Share for purchases and categorized refunds while bloc
       }),
   });
   await shell.user.click(screen.getByRole("link", { name: "All accounts" }));
-  expect(
-    screen.getByRole("button", { name: "Share Uncategorized purchase" }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("button", { name: "Share Categorized refund" }),
-  ).toBeTruthy();
-  expect(screen.getAllByRole("button", { name: /^Share / })).toHaveLength(2);
+  // Each row that can be shared offers half with Mom in one click, and
+  // every other way beside it.
+  for (const [payee, half] of [
+    ["Uncategorized purchase", "$12.50"],
+    ["Categorized refund", "$7.50"],
+  ]) {
+    expect(
+      screen.getByRole("button", {
+        name: `Share half of ${payee} with Mom: ${half}`,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: `Share ${payee} another way` }),
+    ).toBeTruthy();
+  }
+  expect(screen.getAllByRole("button", { name: /^Share / })).toHaveLength(4);
 });
 
 // Two lines in Checking, Tea with Mom's half of it when shared.
@@ -812,17 +821,19 @@ async function shareBoth(user: ReturnType<typeof userEvent.setup>) {
   );
 }
 
-test("the selection's Share has no Just mine when nothing selected is shared", async () => {
+test("the selection's Share has no Not shared when nothing selected is shared", async () => {
   const { user } = await renderShell({ book: twoLines(false) });
   const popover = await shareBoth(user);
-  expect(popover.getByRole("button", { name: /^Half/ })).toBeTruthy();
-  expect(popover.queryByRole("button", { name: /^Just mine/ })).toBeNull();
+  expect(
+    popover.getByRole("button", { name: "Share half with Mom" }),
+  ).toBeTruthy();
+  expect(popover.queryByRole("button", { name: "Not shared" })).toBeNull();
 });
 
-test("the selection's Share offers Just mine once a selected line has a share to clear", async () => {
+test("the selection's Share offers Not shared once a selected line has a share to clear", async () => {
   const { user } = await renderShell({ book: twoLines(true) });
   const popover = await shareBoth(user);
-  await user.click(popover.getByRole("button", { name: /^Just mine/ }));
+  await user.click(popover.getByRole("button", { name: "Not shared" }));
   expect(
     within(screen.getByRole("form", { name: "Share transactions" })).getByText(
       "Keep these just yours",

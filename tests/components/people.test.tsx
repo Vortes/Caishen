@@ -284,19 +284,28 @@ const lunch = () =>
     categoryId: "gifts",
   });
 
-test("picking a person who already has an account shares half with them", async () => {
+// The other ways to share Lunch, behind the caret beside its one-click half.
+async function otherWays(
+  user: Awaited<ReturnType<typeof renderShell>>["user"],
+) {
+  await user.click(sidebar().getByRole("link", { name: /^Checking/ }));
+  await user.click(
+    screen.getByRole("button", { name: "Share Lunch another way" }),
+  );
+  return within(screen.getByRole("dialog", { name: "Who this is for" }));
+}
+
+const names = (menu: Awaited<ReturnType<typeof otherWays>>) =>
+  menu.getAllByRole("rowheader").map((name) => name.textContent);
+
+test("the Share cell splits half with the only person in one click", async () => {
   const { user } = await renderShell({ book: lunch() });
   await user.click(sidebar().getByRole("link", { name: /^Checking/ }));
-  await user.click(screen.getByRole("button", { name: "Share Lunch" }));
-  const menu = within(screen.getByRole("dialog", { name: "Who this is for" }));
-  // The only person is already highlighted; Half applies at once.
-  expect(
-    menu.getByRole("combobox", { name: "Who is this for" }),
-  ).toHaveProperty("value", "");
-  const amounts = within(
-    menu.getByRole("group", { name: "How much is for Mom" }),
+  await user.click(
+    screen.getByRole("button", {
+      name: "Share half of Lunch with Mom: $15.00",
+    }),
   );
-  await user.click(amounts.getByRole("button", { name: /^Half/ }));
 
   expect(
     await screen.findByRole("button", {
@@ -307,16 +316,16 @@ test("picking a person who already has an account shares half with them", async 
 
 test("a name typed in Who is this for adds that person with the share", async () => {
   const { user } = await renderShell({ book: lunch() });
-  await user.click(sidebar().getByRole("link", { name: /^Checking/ }));
-  await user.click(screen.getByRole("button", { name: "Share Lunch" }));
-  const menu = within(screen.getByRole("dialog", { name: "Who this is for" }));
-  const who = menu.getByRole("combobox", { name: "Who is this for" });
-  await user.clear(who);
-  await user.type(who, "Sam");
-  await user.click(screen.getByRole("option", { name: "New person “Sam”" }));
+  const menu = await otherWays(user);
+  await user.type(
+    menu.getByRole("combobox", { name: "Who is this for" }),
+    "Sam",
+  );
   // Nobody is added until the share applies.
   expect(sidebar().queryByRole("link", { name: /^Sam/ })).toBeNull();
-  await user.click(menu.getByRole("button", { name: /^All of it/ }));
+  await user.click(
+    menu.getByRole("button", { name: "Share all of it with Sam" }),
+  );
 
   expect(
     await screen.findByRole("button", {
@@ -331,24 +340,18 @@ test("a name typed in Who is this for adds that person with the share", async ()
 
 test("New person shows only for a typed name nobody has, and takes the highlight once nothing else matches", async () => {
   const { user } = await renderShell({ book: lunch() });
-  await user.click(sidebar().getByRole("link", { name: /^Checking/ }));
-  await user.click(screen.getByRole("button", { name: "Share Lunch" }));
-  const menu = within(screen.getByRole("dialog", { name: "Who this is for" }));
-  expect(menu.queryByRole("option", { name: /New person/ })).toBeNull();
+  const menu = await otherWays(user);
+  expect(names(menu)).toEqual(["Mom"]);
 
   await user.keyboard("Sa");
   const who = menu.getByRole("combobox", { name: "Who is this for" });
+  expect(names(menu)).toEqual(["New person “Sa”"]);
   expect(
-    document.getElementById(who.getAttribute("aria-activedescendant") ?? "")
-      ?.textContent,
-  ).toBe("New person “Sa”");
-  await user.keyboard("m");
-  const amounts = within(
-    menu.getByRole("group", { name: "How much is for Sam" }),
-  );
-  // Nothing says who will see them; the pane holds only the amounts.
-  expect(menu.queryByText(/Only you see them/)).toBeNull();
-  await user.click(amounts.getByRole("button", { name: /^Half/ }));
+    document
+      .getElementById(who.getAttribute("aria-activedescendant") ?? "")
+      ?.getAttribute("aria-label"),
+  ).toBe("Share half with Sa");
+  await user.keyboard("m{Enter}");
 
   expect(
     await screen.findByRole("button", {
@@ -357,7 +360,7 @@ test("New person shows only for a typed name nobody has, and takes the highlight
   ).toBeTruthy();
 });
 
-test("among several people and no partner, nobody is chosen for a new share", async () => {
+test("among several people and no partner, the cell offers half with the first of them and the other ways list them last", async () => {
   const book = execute(lunch(), "owner", {
     type: "person.add",
     id: "add-sam",
@@ -366,49 +369,44 @@ test("among several people and no partner, nobody is chosen for a new share", as
   });
   const { user } = await renderShell({ book });
   await user.click(sidebar().getByRole("link", { name: /^Checking/ }));
-  await user.click(screen.getByRole("button", { name: "Share Lunch" }));
-  const menu = within(screen.getByRole("dialog", { name: "Who this is for" }));
-  const who = menu.getByRole("combobox", { name: "Who is this for" });
-  expect(who.getAttribute("aria-activedescendant")).toBeNull();
-  const amounts = within(menu.getByRole("group", { name: "How much" }));
-  for (const amount of [/^Half/, /^All of it/, /^An amount/])
-    expect(amounts.getByRole("button", { name: amount })).toHaveProperty(
-      "disabled",
-      true,
-    );
-  // Nothing is shared yet, so there is nothing for Just mine to clear.
-  expect(menu.queryByRole("button", { name: /^Just mine/ })).toBeNull();
+  expect(
+    screen.getByRole("button", {
+      name: "Share half of Lunch with Mom: $15.00",
+    }),
+  ).toBeTruthy();
+  const menu = await otherWays(user);
+  expect(names(menu)).toEqual(["Sam", "Mom"]);
+  // Nothing is shared yet, so there is nothing for Not shared to clear.
+  expect(menu.queryByRole("button", { name: "Not shared" })).toBeNull();
 });
 
-test("the person on Caishen leads Who is this for, and everyone gets the same amounts", async () => {
+test("the partner takes the cell's one click, and under the other ways follows everyone else without their half", async () => {
   const book = withPeople(addMember(lunch(), "anna", "Home budget", "2026-10"));
   const { user } = await renderShell({
     book,
     overview: () => readyOverview({ partnerFirstName: "Anna" }),
   });
   await user.click(sidebar().getByRole("link", { name: /^Checking/ }));
-  await user.click(screen.getByRole("button", { name: "Share Lunch" }));
-  const menu = within(screen.getByRole("dialog", { name: "Who this is for" }));
   expect(
-    menu.getByRole("group", { name: "How much is for Anna" }),
+    screen.getByRole("button", {
+      name: "Share half of Lunch with Anna: $15.00",
+    }),
   ).toBeTruthy();
-  const options = screen
-    .getAllByRole("option")
-    .map((option) => option.textContent);
-  // One flat list: the partner first, marked, with no group headings.
-  expect(options[0]).toMatch(/^AnnaOn Caishen/);
-  expect(options[1]).toMatch(/^Mom/);
+  const menu = await otherWays(user);
+  // One flat list of names: nothing marks who is on Caishen.
+  expect(names(menu)).toEqual(["Mom", "Anna"]);
+  for (const amount of ["half", "all of it", "a custom amount"])
+    expect(
+      menu.getByRole("button", { name: `Share ${amount} with Mom` }),
+    ).toBeTruthy();
+  // Anna's half was the cell's click, so it isn't offered again.
   expect(
-    within(menu.getByRole("listbox", { name: "Who is this for" })).queryByText(
-      "People",
-    ),
+    menu.queryByRole("button", { name: "Share half with Anna" }),
   ).toBeNull();
-  await user.click(screen.getByRole("option", { name: /^Mom/ }));
-  const amounts = within(
-    menu.getByRole("group", { name: "How much is for Mom" }),
-  );
-  for (const amount of [/^Half/, /^All of it/, /^An amount/])
-    expect(amounts.getByRole("button", { name: amount })).toBeTruthy();
+  for (const amount of ["all of it", "a custom amount"])
+    expect(
+      menu.getByRole("button", { name: `Share ${amount} with Anna` }),
+    ).toBeTruthy();
 });
 
 test("a repayment recorded from a person's register clears what they owe", async () => {

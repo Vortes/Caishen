@@ -613,7 +613,7 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
   };
 
   // A line's Share cell: a well that opens the share menu. saved is the
-  // line's share as last saved, which "Just mine" writes off.
+  // line's share as last saved, which "Not shared" writes off.
   const shareCell = (
     name: DraftField,
     label: string,
@@ -649,7 +649,7 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
             return null;
           }}
         >
-          <FieldButton ref={register(name)} placeholder="Just mine">
+          <FieldButton ref={register(name)} placeholder="Not shared">
             {share?.amount ? <ShareLabel share={share} /> : undefined}
           </FieldButton>
         </ShareMenu>
@@ -682,7 +682,7 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
           <EditorCell column="share" label="Share" id={id("counterpartyShare")}>
             <FieldButton
               disabled
-              placeholder={split ? "On each line" : "Just mine"}
+              placeholder={split ? "On each line" : "Not shared"}
             />
           </EditorCell>
         ) : (

@@ -153,8 +153,10 @@ test("a shared purchase's memo is the partners' to edit, and both see it", async
     await form.getByRole("button", { name: /^Share/ }).click();
     await partner
       .getByRole("dialog", { name: "Who this is for", exact: true })
-      .getByRole("group", { name: "How much is for Caishen E2E", exact: true })
-      .getByRole("button", { name: /^All of it/ })
+      .getByRole("button", {
+        name: "Share all of it with Caishen E2E",
+        exact: true,
+      })
       .click();
     await form
       .getByRole("textbox", { name: "Memo", exact: true })

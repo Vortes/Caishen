@@ -127,87 +127,225 @@
   text-align: center;
 }
 
-/* SearchListDetail: the search and its list on the left, the highlighted
-   row's detail on the right, in a size="wide" popover. The list takes what
-   the detail's 240px leaves. Both start their rows on one line: the title
-   is as tall as the search well beside it. */
-.detailFrame {
+/* SearchListChoices: the search, and under it one grid of rows: a name,
+   then the same choices across every row, in a size="form" popover. A
+   column the popover can clamp, so only the rows scroll. */
+.choicesFrame {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  container-type: inline-size;
 }
-.detailRoot {
-  display: flex;
-  min-height: 0;
-  max-height: 420px;
+/* It takes focus on a phone, where the search waits for a tap; it isn't a
+   control, so it shows no ring. */
+.choicesFrame:focus {
+  outline: none;
 }
-.rail {
-  display: flex;
-  flex: 1 1 0;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
-/* The search sits at a form's 12px; the list under it keeps a list's 4px. */
-.railSearch {
+/* The search sits at a form's 12px; the rows under it keep a list's 4px. */
+.choicesSearch {
   flex: none;
   padding: 12px 12px 8px;
 }
 /* Its list never closes, so a click there only types. */
-.railSearch .input {
+.choicesSearch .input {
   cursor: text;
 }
-.railList {
+.choicesBody {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
+}
+.choicesBody > .empty {
+  padding-bottom: 16px;
+  text-wrap: pretty;
+}
+/* One set of columns for every row, so each choice is in the same place on
+   all of them. A row is as tall as what is in it however little height the
+   list is given: an error under a row is part of that row, never drawn over
+   the next one. */
+.choicesGrid {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr) repeat(var(--choices), auto);
+  grid-auto-rows: max-content;
+  align-content: start;
+  column-gap: 2px;
+  min-height: 0;
+  max-height: 320px;
   padding: 0 4px 4px;
-}
-.railList > .scroll {
-  flex: 1 1 auto;
-}
-.pane {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  width: 240px;
-  min-height: 0;
   overflow-y: auto;
-  border-left: 1px solid var(--border-subtle);
 }
-/* Starts where the choices' titles do (4px list, 4px row, 16px check, 6px
-   gap), so the name heads their column. One line is as tall as the search
-   well; a long name wraps in full, since the list beside it truncates. */
-.paneTitle {
-  flex: none;
-  margin: 12px 12px 8px 30px;
-  padding: 6px 0;
-  color: var(--text-primary);
-  font-weight: 500;
-  line-height: 20px;
-  overflow-wrap: anywhere;
+.choicesRow {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+  min-height: var(--size-row-sm);
+  padding-right: 3px;
+  border-radius: var(--radius-row);
+  cursor: pointer;
+  user-select: none;
 }
-.paneTitle[data-placeholder] {
-  color: var(--text-tertiary);
-  font-weight: 400;
+/* The highlight is one thing for the pointer and the arrow keys, so it is
+   set from state, not :hover. */
+.choicesRow[data-active],
+.choicesRow[data-editing] {
+  background: var(--surface-hover);
 }
-.paneBody {
+.choicesRow[data-editing] {
+  cursor: default;
+}
+.choicesName {
   display: flex;
-  flex-direction: column;
-  padding: 0 4px 4px;
-}
-/* A choice is a list row as a button: check column, title, figure. Focus
-   moves onto it, so it shows the highlight on focus and on a real hover. */
-.choice {
-  display: flex;
-  flex: none;
+  grid-row: 1;
+  grid-column: 1;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  padding: 0 8px;
+  color: var(--text-secondary);
+}
+.choicesRow[data-active] .choicesName,
+.choicesRow[data-editing] .choicesName {
+  color: var(--text-primary);
+}
+.choicesName svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+/* Each choice keeps its column on a row that is missing one, and its word
+   keeps its place in a column that a check or a figure has widened. */
+.choicesRow > [data-choice] {
+  display: flex;
+  grid-row: 1;
+  justify-content: flex-end;
+  transition:
+    opacity 120ms ease-out,
+    transform 120ms ease-out;
+}
+/* The choices step aside for the editor, and come back when it goes. */
+.choicesRow[data-editing] > [data-choice] {
+  visibility: hidden;
+  opacity: 0;
+  transform: translateX(-6px);
+  transition:
+    opacity 120ms ease-out,
+    transform 120ms ease-out,
+    visibility 0s 120ms;
+}
+.choice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: var(--size-control-xs);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--text-tertiary);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  /* The highlight follows the pointer and the arrow keys at once. A fade,
+     which every button has by default, leaves the last choice half lit
+     behind it. */
+  transition: none;
+}
+.choice:disabled {
+  cursor: default;
+}
+/* What the row has now: marked, whether or not it is pointed at. */
+.choice[aria-pressed="true"] {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.choice svg {
+  flex: none;
+  color: var(--accent-text);
+}
+/* What a click or Enter takes: a filled chip with an edge, the fill a
+   segmented control gives its choice. The row's own fill is too close to
+   --surface-selected for that to mark it. */
+.choice[data-active] {
+  background: var(--control-bg-active);
+  box-shadow: inset 0 0 0 1px var(--control-border-active);
+  color: var(--text-primary);
+}
+/* A row's choices show only while the highlight is on it, and the one it
+   already has. They keep their columns, so a row lighting up moves
+   nothing. */
+.choicesRow:not([data-active]) .choice:not([aria-pressed="true"]) {
+  visibility: hidden;
+}
+
+/* A row's editor, where its choices were. It takes no part in sizing the
+   columns, so opening it moves nothing. */
+.choiceEditor {
+  grid-row: 1;
+  grid-column: 2 / -1;
+  width: 0;
+  min-width: 100%;
+  cursor: default;
+  animation: choice-editor-in 160ms var(--ease-panel);
+}
+/* The field, its check, and the way back out, side by side. */
+.choiceForm {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.choiceField {
+  flex: 1;
+  min-width: 0;
+  margin-right: 2px;
+}
+@keyframes choice-editor-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+}
+/* Why a choice couldn't apply, under the row it was for. */
+.choiceError {
+  grid-column: 1 / -1;
+  padding: 0 8px 6px;
+  cursor: default;
+}
+/* Opened from the keyboard, it is there at once. */
+.choicesRow[data-instant] > [data-choice] {
+  transition: none;
+}
+.choiceEditor[data-instant] {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .choicesRow > [data-choice],
+  .choicesRow[data-editing] > [data-choice] {
+    transition: none;
+  }
+  .choiceEditor {
+    animation: none;
+  }
+}
+
+.choicesFooter {
+  flex: none;
+  padding: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+.choicesFooter > .choiceError {
+  padding: 6px 8px;
+}
+/* A list row as a button, lined up with the names above it. */
+.footerRow {
+  display: flex;
+  align-items: center;
   width: 100%;
   min-height: var(--size-row-sm);
-  padding: 0 8px 0 4px;
+  padding: 0 8px;
   border: 0;
   border-radius: var(--radius-row);
   background: transparent;
@@ -215,59 +353,25 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+  touch-action: manipulation;
+  /* Part of the same highlight as the choices, so it moves at once too. */
+  transition: none;
 }
-.choice:focus-visible {
+.footerRow[data-active] {
   background: var(--surface-hover);
   color: var(--text-primary);
 }
-@media (hover: hover) {
-  .choice:hover:not(:disabled) {
-    background: var(--surface-hover);
-    color: var(--text-primary);
-  }
-}
-.choice[aria-pressed="true"] {
-  color: var(--text-primary);
-  font-weight: 500;
-}
-.choice:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-.choiceDetail {
-  flex: none;
-  color: var(--text-tertiary);
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-}
 
-/* Stacked panes reserve room for amount choices even on a short screen.
-   The people list scrolls within its cap; the surface scrolls if needed. */
-@container (max-width: 519px) {
-  .detailRoot {
-    flex-direction: column;
-    max-height: none;
-  }
-  .rail {
-    flex: none;
-    max-height: min(240px, 35dvh);
-  }
-  .pane {
-    width: auto;
-    overflow-y: visible;
-    border-top: 1px solid var(--border-subtle);
-    border-left: 0;
-  }
-}
-
-/* Touch: rows as tall as a Select's. The well's 16px text is the field's;
-   the detail's title stays as tall as the 44px well. */
+/* Touch: rows as tall as a Select's, and choices a full target. The well's
+   16px text is the field's. */
 @media (pointer: coarse) {
   .option,
-  .choice {
+  .choicesRow,
+  .footerRow {
     min-height: var(--size-row-lg);
   }
-  .paneTitle {
-    padding: 12px 0;
+  .choice {
+    min-width: var(--size-row-lg);
+    height: var(--size-row-lg);
   }
 }

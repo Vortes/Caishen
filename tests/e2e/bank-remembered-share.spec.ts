@@ -61,11 +61,10 @@ test("an order shared half is remembered as half of the payee's next bank import
     .getByRole("combobox", { name: "Who is this for", exact: true })
     .fill("Mom");
   await expect(
-    picker.getByRole("option", { name: "New person “Mom”", exact: true }),
+    picker.getByRole("rowheader", { name: "New person “Mom”", exact: true }),
   ).toBeVisible();
   await picker
-    .getByRole("group", { name: "How much is for Mom", exact: true })
-    .getByRole("button", { name: /^Half/ })
+    .getByRole("button", { name: "Share half with Mom", exact: true })
     .click();
   const editor = page.getByRole("form", {
     name: "Edit transaction",

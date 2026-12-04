@@ -183,7 +183,9 @@ test("a half share stays half as the amount is retyped", async () => {
     screen.getByRole("combobox", { name: "Who is this for" }),
     "Mom",
   );
-  await shell.user.click(screen.getByRole("button", { name: /^Half/ }));
+  await shell.user.click(
+    screen.getByRole("button", { name: "Share half with Mom" }),
+  );
   expect(share()).toContain("$10.00");
 
   await shell.user.clear(outflow);
@@ -217,19 +219,18 @@ test("a share typed before the amount fills the outflow with it", async () => {
     screen.getByRole("combobox", { name: "Who is this for" }),
     "Mom",
   );
-  await shell.user.click(
-    screen.getByRole("option", { name: "New person “Mom”" }),
-  );
   // With no amount yet there's no half or whole to share.
-  for (const amount of [/^Half/, /^All of it/])
-    expect(screen.getByRole("button", { name: amount })).toHaveProperty(
-      "disabled",
-      true,
-    );
-  await shell.user.click(screen.getByRole("button", { name: /An amount/ }));
-  await shell.user.clear(screen.getByLabelText("Mom’s share"));
+  for (const amount of ["half", "all of it"])
+    expect(
+      screen.queryByRole("button", { name: `Share ${amount} with Mom` }),
+    ).toBeNull();
+  await shell.user.click(
+    screen.getByRole("button", { name: "Share a custom amount with Mom" }),
+  );
   await shell.user.type(screen.getByLabelText("Mom’s share"), "120");
-  await shell.user.click(screen.getByRole("button", { name: "Apply" }));
+  await shell.user.click(
+    screen.getByRole("button", { name: "Share with Mom" }),
+  );
   expect(
     within(form).getByLabelText("Outflow", { exact: true }),
   ).toHaveProperty("value", "120.00");
@@ -259,18 +260,19 @@ test("a full share saves from the register and reducing it asks for a personal c
     "Mom",
   );
   await shell.user.click(
-    screen.getByRole("option", { name: "New person “Mom”" }),
+    screen.getByRole("button", { name: "Share all of it with Mom" }),
   );
-  await shell.user.click(screen.getByRole("button", { name: /^All of it/ }));
   expect(screen.queryByRole("form", { name: "Edit transaction" })).toBeNull();
   await shell.user.click(
     screen.getByRole("button", { name: /Mom’s share of Noodles Plus/ }),
   );
   const menu = within(screen.getByRole("dialog", { name: "Who this is for" }));
-  await shell.user.click(menu.getByRole("button", { name: /An amount/ }));
+  await shell.user.click(
+    menu.getByRole("button", { name: "Share a custom amount with Mom" }),
+  );
   await shell.user.clear(screen.getByLabelText("Mom’s share"));
   await shell.user.type(screen.getByLabelText("Mom’s share"), "7.00");
-  await shell.user.click(screen.getByRole("button", { name: "Apply" }));
+  await shell.user.click(menu.getByRole("button", { name: "Share with Mom" }));
   const form = screen.getByRole("form", { name: "Edit transaction" });
   await shell.user.click(within(form).getByRole("button", { name: "Save" }));
   expect(
@@ -402,7 +404,7 @@ test("writing off a person's full share opens the editor to categorize the new p
   await shell.user.click(
     screen.getByRole("button", { name: /Mom’s share of Noodles Plus/ }),
   );
-  await shell.user.click(screen.getByRole("button", { name: /Just mine/ }));
+  await shell.user.click(screen.getByRole("button", { name: "Not shared" }));
   const form = screen.getByRole("form", { name: "Edit transaction" });
   await shell.user.click(
     within(form).getByRole("combobox", { name: "Category" }),

@@ -166,7 +166,9 @@ test("a share filled in from a payee's memory is noted once, under the form, and
     screen.getByRole("dialog", { name: "Who this is for" }),
   );
   expect(
-    picker.getByRole("button", { name: /^Half/ }).getAttribute("aria-pressed"),
+    picker
+      .getByRole("button", { name: "Share half with Mom" })
+      .getAttribute("aria-pressed"),
   ).toBe("true");
   expect(picker.queryByText(/last time/)).toBeNull();
 });
