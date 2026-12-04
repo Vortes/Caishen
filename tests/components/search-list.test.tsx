@@ -1,23 +1,18 @@
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ComponentProps } from "react";
 import { expect, test } from "vitest";
 import { Field } from "~/components/ui/field";
-import { controlClock, pass } from "./clock";
 import { Popover } from "~/components/ui/popover";
 import {
-  DetailOption,
   SearchList,
-  SearchListDetail,
+  SearchListChoiceEditor,
+  SearchListChoices,
   SearchSuggestions,
+  type SearchListRow,
 } from "~/components/ui/search-list";
 import { SurfaceProvider } from "~/components/ui/surface";
+import { TextInput } from "~/components/ui/text-input";
 
 const categories = [
   { value: "rta", label: "Ready to Assign", group: "Inflow", amount: 50000 },
@@ -375,65 +370,92 @@ test("Enter on typed text sends the surrounding form, even with suggestions show
 });
 
 const people = [
-  { value: "mei", label: "Mei Chen", amount: 12050, tag: "On Caishen" },
-  { value: "mom", label: "Mom", amount: -4000 },
-  { value: "momd", label: "Momd", amount: 0 },
-  { value: "sam", label: "Sam", amount: 0 },
+  { value: "mei", label: "Mei Chen" },
+  { value: "mom", label: "Mom" },
+  { value: "momd", label: "Momd" },
+  { value: "sam", label: "Sam" },
 ];
 
-// A share picker in miniature: who on the left, how much on the right.
-function Picker(
-  props: Partial<ComponentProps<typeof SearchListDetail>> & {
-    picked?: string[];
-  },
-) {
-  const { picked = [], ...rest } = props;
+const rowName = (row: SearchListRow) =>
+  row.kind === "option" ? row.option.label : row.name;
+
+// A share picker in miniature: who down the side, how much across. Mom has
+// All, and nobody is offered Half twice: Mei's row leaves it out.
+function Picker({
+  picked = [],
+  refuse,
+  ...rest
+}: Partial<ComponentProps<typeof SearchListChoices>> & {
+  picked?: string[];
+  // What taking a choice is refused with.
+  refuse?: string;
+}) {
   return (
     <SurfaceProvider container={document.body}>
       <Popover
         label="Who this is for"
         trigger={<button>Share</button>}
-        size="wide"
+        size="form"
+        autoFocus={false}
       >
-        <SearchListDetail
+        <SearchListChoices
           label="Who is this for"
           options={people}
-          value="mom"
-          defaultHighlight="mom"
           createNoun="person"
           placeholder="Find or add a person"
           maxLength={120}
-          detail={(highlight) => {
-            const name =
-              highlight?.kind === "option"
-                ? highlight.option.label
-                : highlight?.name;
-            return {
-              label: name ? `How much is for ${name}` : "How much",
-              title: name ?? "Choose who it’s for",
-              children: (
-                <>
-                  <DetailOption
-                    title="Half"
-                    detail="$15.00"
-                    disabled={!name}
-                    onClick={() => picked.push(`half ${name}`)}
-                  />
-                  <DetailOption
-                    title="All of it"
-                    detail="$30.00"
-                    disabled={!name}
-                    pressed={name === "Mom"}
-                    onClick={() => picked.push(`all ${name}`)}
-                  />
-                </>
-              ),
-            };
+          empty="Type a name to share with someone"
+          choices={[
+            { value: "half", label: "Half" },
+            { value: "full", label: "All" },
+            { value: "fixed", label: "Custom" },
+          ]}
+          choice={(row, value) =>
+            value === "half" && rowName(row) === "Mei Chen"
+              ? null
+              : {
+                  name: `${value} with ${rowName(row)}`,
+                  pressed: value === "full" && rowName(row) === "Mom",
+                }
+          }
+          onChoose={(row, value) => {
+            if (refuse) return refuse;
+            picked.push(`${value} ${rowName(row)}`);
+            return null;
+          }}
+          editor={{
+            choice: "fixed",
+            render: (row) => <Amount name={rowName(row)} picked={picked} />,
+          }}
+          footer={{
+            label: "Not shared",
+            onSelect: () => {
+              picked.push("none");
+              return null;
+            },
           }}
           {...rest}
         />
       </Popover>
     </SurfaceProvider>
+  );
+}
+
+function Amount({ name, picked }: { name: string; picked: string[] }) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string>();
+  return (
+    <SearchListChoiceEditor
+      label={`${name}’s share`}
+      submitLabel={`Share with ${name}`}
+      error={error}
+      onSubmit={() => {
+        if (!text) return setError("Enter an amount, like 24.50.");
+        picked.push(`${text} ${name}`);
+      }}
+    >
+      <TextInput value={text} onChange={setText} />
+    </SearchListChoiceEditor>
   );
 }
 
@@ -445,209 +467,341 @@ async function openPicker(props: Parameters<typeof Picker>[0] = {}) {
   return { user, search };
 }
 
+// The choice the highlight is on, by its accessible name.
 const highlighted = (search: HTMLElement) =>
-  document.getElementById(search.getAttribute("aria-activedescendant") ?? "")
-    ?.textContent;
-const optionNames = () =>
-  screen.getAllByRole("option").map((option) => option.textContent);
+  document
+    .getElementById(search.getAttribute("aria-activedescendant") ?? "")
+    ?.getAttribute("aria-label");
+const rowNames = () =>
+  screen.getAllByRole("rowheader").map((header) => header.textContent);
+const choicesOf = (person: string) =>
+  within(screen.getByRole("row", { name: new RegExp(`^${person}`) }))
+    .getAllByRole("button")
+    .map((button) => button.textContent);
 
-test("the search opens empty beside the always-open list, with the default highlight's detail", async () => {
+test("the search opens focused and empty over the always-open list, with the first row's first choice highlighted", async () => {
   const { search } = await openPicker();
 
   expect(document.activeElement).toBe(search);
   expect(search).toHaveProperty("value", "");
   expect(search.getAttribute("aria-expanded")).toBe("true");
-  expect(highlighted(search)).toMatch(/^Mom/);
+  expect(screen.getByRole("grid", { name: "Who is this for" })).toBeDefined();
+  expect(rowNames()).toEqual(["Mei Chen", "Mom", "Momd", "Sam"]);
+  // Mei's row leaves Half out, so her first choice is All.
+  expect(choicesOf("Mei Chen")).toEqual(["All", "Custom"]);
+  expect(highlighted(search)).toBe("full with Mei Chen");
+  // The choice a row already has is marked.
   expect(
-    screen.getByRole("listbox", { name: "Who is this for" }),
-  ).toBeDefined();
-  expect(
-    screen.getByRole("option", { name: /^Mom-/ }).getAttribute("aria-selected"),
+    screen
+      .getByRole("button", { name: "full with Mom" })
+      .getAttribute("aria-pressed"),
   ).toBe("true");
-  // The one person on Caishen carries the mark; no group headings.
-  expect(optionNames()[0]).toBe("Mei ChenOn Caishen$120.50");
-  expect(screen.queryByText("People")).toBeNull();
-  const detail = screen.getByRole("group", { name: "How much is for Mom" });
-  expect(within(detail).getByText("Mom")).toBeDefined();
 });
 
-test("the arrow keys move the highlight, the detail follows, and the ends hold", async () => {
-  const { user, search } = await openPicker();
+test("the arrow keys move the highlight down the rows and across the choices, and Enter takes it", async () => {
+  const picked: string[] = [];
+  const { user, search } = await openPicker({ picked });
 
   await user.keyboard("{ArrowDown}");
-  expect(highlighted(search)).toMatch(/^Momd/);
-  expect(
-    screen.getByRole("group", { name: "How much is for Momd" }),
-  ).toBeDefined();
-  await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}");
-  expect(highlighted(search)).toMatch(/^Mei Chen/);
-});
-
-test("typing filters, the highlight takes the first match, and New carries a name nothing matches", async () => {
-  const { user, search } = await openPicker();
-
-  await user.keyboard("mo");
-  expect(optionNames()).toEqual(["New person “mo”", "Mom-$40.00", "Momd$0.00"]);
-  expect(highlighted(search)).toMatch(/^Mom-/);
-
-  await user.keyboard("x");
-  expect(optionNames()).toEqual(["New person “mox”"]);
-  expect(highlighted(search)).toBe("New person “mox”");
-  expect(
-    screen.getByRole("group", { name: "How much is for mox" }),
-  ).toBeDefined();
-
-  // A name already listed is never offered as new.
-  await user.clear(search);
-  await user.keyboard("mom");
-  expect(optionNames()).toEqual(["Mom-$40.00", "Momd$0.00"]);
-});
-
-test("Enter crosses into the detail at its pressed choice; ArrowLeft or a letter comes back", async () => {
-  const { user, search } = await openPicker();
-
-  await user.keyboard("{Enter}");
-  expect(document.activeElement).toBe(
-    screen.getByRole("button", { name: /^All of it/ }),
-  );
-  await user.keyboard("{ArrowUp}");
-  expect(document.activeElement).toBe(
-    screen.getByRole("button", { name: /^Half/ }),
-  );
+  expect(highlighted(search)).toBe("full with Mom");
   await user.keyboard("{ArrowLeft}");
-  expect(document.activeElement).toBe(search);
+  expect(highlighted(search)).toBe("half with Mom");
+  await user.keyboard("{ArrowLeft}");
+  expect(highlighted(search)).toBe("half with Mom");
+  await user.keyboard("{ArrowDown}");
+  expect(highlighted(search)).toBe("half with Momd");
+  await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}");
+  // The top holds, and a row without Half falls to its first choice.
+  expect(highlighted(search)).toBe("full with Mei Chen");
+  // From there the highlight keeps the choice it last showed.
+  await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
 
-  await user.keyboard("{ArrowDown}{ArrowRight}");
-  expect(document.activeElement).toBe(
-    screen.getByRole("button", { name: /^Half/ }),
-  );
-  await user.keyboard("s");
+  expect(picked).toEqual(["full Momd"]);
   expect(document.activeElement).toBe(search);
-  expect(search).toHaveProperty("value", "s");
 });
 
-test("ArrowRight crosses only with the caret at the end of the search", async () => {
+test("ArrowRight moves across the choices only with the caret at the end of the search", async () => {
   const { user, search } = await openPicker();
 
-  await user.keyboard("mo{ArrowLeft}{ArrowRight}");
-  expect(document.activeElement).toBe(search);
+  await user.type(search, "Mom");
+  expect(highlighted(search)).toBe("full with Mom");
   await user.keyboard("{ArrowRight}");
-  expect(document.activeElement).toBe(
-    screen.getByRole("button", { name: /^All of it/ }),
-  );
+  expect(highlighted(search)).toBe("fixed with Mom");
+  await user.keyboard("{ArrowLeft}{Home}{ArrowRight}");
+  expect(highlighted(search)).toBe("full with Mom");
+});
+
+test("typing filters the rows, and a name nobody has is a New row that takes choices too", async () => {
+  const picked: string[] = [];
+  const { user, search } = await openPicker({ picked });
+
+  await user.type(search, "mom");
+  expect(rowNames()).toEqual(["Mom", "Momd"]);
+  await user.type(search, "x");
+  expect(rowNames()).toEqual(["New person “momx”"]);
+  expect(highlighted(search)).toBe("half with momx");
+  await user.keyboard("{Enter}");
+
+  expect(picked).toEqual(["half momx"]);
+});
+
+test("a click on a choice takes it, and the footer undoes them", async () => {
+  const picked: string[] = [];
+  const { user } = await openPicker({ picked });
+
+  await user.click(screen.getByRole("button", { name: "half with Sam" }));
+  await user.click(screen.getByRole("button", { name: "Not shared" }));
+
+  expect(picked).toEqual(["half Sam", "none"]);
+});
+
+test("a choice that can't apply says why under its row and stays open", async () => {
+  const picked: string[] = [];
+  const { user } = await openPicker({
+    picked,
+    refuse: "Sam can't be shared with.",
+  });
+
+  await user.click(screen.getByRole("button", { name: "half with Sam" }));
+
+  expect(
+    within(screen.getByRole("row", { name: /^Sam/ })).getByRole("alert")
+      .textContent,
+  ).toBe("Sam can't be shared with.");
+  expect(picked).toEqual([]);
+});
+
+test("the editor's choice opens a field in the row, which Enter submits", async () => {
+  const picked: string[] = [];
+  const { user } = await openPicker({ picked });
+
+  await user.click(screen.getByRole("button", { name: "fixed with Sam" }));
+  const field = screen.getByRole("textbox", { name: "Sam’s share" });
+  expect(document.activeElement).toBe(field);
+  await user.keyboard("{Enter}");
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+  expect(
+    within(screen.getByRole("row", { name: /^Sam/ })).getByText(
+      "Enter an amount, like 24.50.",
+    ),
+  ).toBeDefined();
+  await user.type(field, "12{Enter}");
+
+  expect(picked).toEqual(["12 Sam"]);
+});
+
+test("Cancel, Escape, or a click on another row closes the editor and keeps the popover open", async () => {
+  const picked: string[] = [];
+  const { user, search } = await openPicker({ picked });
+  const open = () =>
+    user.click(screen.getByRole("button", { name: "fixed with Sam" }));
+  const editing = () => screen.queryByRole("textbox", { name: "Sam’s share" });
+
+  await open();
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(editing()).toBeNull();
+  expect(document.activeElement).toBe(search);
+
+  await open();
+  await user.keyboard("{Escape}");
+  expect(editing()).toBeNull();
+  expect(screen.getByRole("dialog", { name: "Who this is for" })).toBeDefined();
+  expect(document.activeElement).toBe(search);
+
+  await open();
+  await user.click(screen.getByRole("button", { name: "full with Mom" }));
+  expect(editing()).toBeNull();
+  // The click that closed the editor took nothing.
+  expect(picked).toEqual([]);
+  expect(highlighted(search)).toBe("full with Mom");
 });
 
 test("Escape clears the search first, then closes the popover", async () => {
   const { user, search } = await openPicker();
 
-  await user.keyboard("sa{Escape}");
+  await user.type(search, "sa");
+  await user.keyboard("{Escape}");
   expect(search).toHaveProperty("value", "");
   expect(screen.getByRole("dialog", { name: "Who this is for" })).toBeDefined();
-
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog", { name: "Who this is for" })).toBeNull();
 });
 
-test("the pointer highlights the row it rests on, and a click crosses into the detail", async () => {
+test("an empty list says why, and maxLength stops a typed name where it would be refused", async () => {
+  const { user, search } = await openPicker({ options: [], maxLength: 5 });
+
+  expect(screen.getByText("Type a name to share with someone")).toBeDefined();
+  await user.type(search, "Bartholomew");
+  expect(search).toHaveProperty("value", "Barth");
+  expect(rowNames()).toEqual(["New person “Barth”"]);
+});
+
+// A picker whose New row adds the person as a choice is taken, and then
+// refuses the choice, by a click or from the editor.
+function Adding() {
+  const [options, setOptions] = useState(people);
+  const refuse = (row: SearchListRow) => {
+    if (row.kind === "create")
+      setOptions([...options, { value: "new", label: row.name }]);
+    return "Save or cancel the open transaction first.";
+  };
+  return (
+    <Picker
+      options={options}
+      onChoose={refuse}
+      editor={{
+        choice: "fixed",
+        render: (row) => <RefusedAmount row={row} onSubmit={refuse} />,
+      }}
+    />
+  );
+}
+
+function RefusedAmount({
+  row,
+  onSubmit,
+}: {
+  row: SearchListRow;
+  onSubmit: (row: SearchListRow) => string;
+}) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string>();
+  return (
+    <SearchListChoiceEditor
+      label={`${rowName(row)}’s share`}
+      submitLabel={`Share with ${rowName(row)}`}
+      error={error}
+      onSubmit={() => setError(onSubmit(row))}
+    >
+      <TextInput value={text} onChange={setText} />
+    </SearchListChoiceEditor>
+  );
+}
+
+test("what a New row was refused with stays with that person once they are in the list", async () => {
+  const user = userEvent.setup();
+  render(<Adding />);
+  await user.click(screen.getByRole("button", { name: "Share" }));
+  const search = screen.getByRole("combobox", { name: "Who is this for" });
+  await user.keyboard("Priya");
+  expect(rowNames()).toEqual(["New person “Priya”"]);
+
+  await user.click(screen.getByRole("button", { name: "full with Priya" }));
+
+  expect(rowNames()).toEqual(["Priya"]);
+  expect(
+    within(screen.getByRole("row", { name: /^Priya/ })).getByRole("alert")
+      .textContent,
+  ).toBe("Save or cancel the open transaction first.");
+  expect(highlighted(search)).toBe("full with Priya");
+});
+
+test("an amount refused on a New row stays open, as typed, on that person's row", async () => {
+  const user = userEvent.setup();
+  render(<Adding />);
+  await user.click(screen.getByRole("button", { name: "Share" }));
+  await user.keyboard("Priya");
+  await user.click(screen.getByRole("button", { name: "fixed with Priya" }));
+  await user.keyboard("12{Enter}");
+
+  expect(rowNames()).toEqual(["Priya"]);
+  const row = within(screen.getByRole("row", { name: /^Priya/ }));
+  const amount = row.getByLabelText("Priya’s share");
+  expect(amount).toHaveProperty("value", "12");
+  expect(document.activeElement).toBe(amount);
+  expect(
+    row.getByText("Save or cancel the open transaction first."),
+  ).toBeDefined();
+});
+
+test("Enter that confirms composed text takes nothing", async () => {
+  const picked: string[] = [];
+  const { search } = await openPicker({ picked });
+
+  fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+
+  expect(picked).toEqual([]);
+  expect(screen.getByRole("dialog", { name: "Who this is for" })).toBeDefined();
+});
+
+test("an arrow held with Shift selects text instead of moving across the choices", async () => {
+  const { user, search } = await openPicker();
+  await user.keyboard("Sam{ArrowRight}");
+  expect(highlighted(search)).toBe("full with Sam");
+
+  await user.keyboard("{Shift>}{ArrowLeft}{/Shift}");
+
+  expect(highlighted(search)).toBe("full with Sam");
+});
+
+test("with the editor open, a click on the footer only closes it", async () => {
   const picked: string[] = [];
   const { user, search } = await openPicker({ picked });
+  await user.click(screen.getByRole("button", { name: "fixed with Sam" }));
+  expect(screen.getByLabelText("Sam’s share")).toBeDefined();
 
-  fireEvent.mouseMove(screen.getByRole("option", { name: /^Sam/ }), {
-    clientX: 20,
-    clientY: 120,
-  });
-  expect(highlighted(search)).toMatch(/^Sam/);
+  await user.click(screen.getByRole("button", { name: "Not shared" }));
 
-  await user.click(screen.getByRole("option", { name: /^Momd/ }));
-  expect(highlighted(search)).toMatch(/^Momd/);
-  expect(document.activeElement).toBe(
-    screen.getByRole("button", { name: /^Half/ }),
+  expect(picked).toEqual([]);
+  expect(screen.queryByLabelText("Sam’s share")).toBeNull();
+  expect(document.activeElement).toBe(search);
+  await user.click(screen.getByRole("button", { name: "Not shared" }));
+  expect(picked).toEqual(["none"]);
+});
+
+// A finger's tap, as the browser reports its click.
+const tap = (target: HTMLElement) =>
+  fireEvent(
+    target,
+    new PointerEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      pointerType: "touch",
+    }),
   );
-  await user.click(screen.getByRole("button", { name: /^All of it/ }));
-  expect(picked).toEqual(["all Momd"]);
+
+test("a tap on a row that isn't lit only lights it, on its name or on a choice it shows", async () => {
+  const picked: string[] = [];
+  const { search } = await openPicker({ picked });
+
+  tap(screen.getByRole("rowheader", { name: "Sam" }));
+  expect(picked).toEqual([]);
+  expect(highlighted(search)).toBe("half with Sam");
+
+  // Mom's All shows on her unlit row, because it is what she has.
+  tap(screen.getByRole("button", { name: "full with Mom" }));
+  expect(picked).toEqual([]);
+  expect(highlighted(search)).toBe("full with Mom");
+
+  tap(screen.getByRole("button", { name: "full with Mom" }));
+  expect(picked).toEqual(["full Mom"]);
 });
 
-test("moving right toward the detail waits before following the pointer, and reaching it cancels", async () => {
-  controlClock();
-  const { search } = await openPicker();
-  const mom = screen.getByRole("option", { name: /^Mom-/ });
-  const sam = screen.getByRole("option", { name: /^Sam/ });
-
-  fireEvent.mouseMove(mom, { clientX: 20, clientY: 60 });
-  fireEvent.mouseMove(sam, { clientX: 80, clientY: 90 });
-  expect(highlighted(search)).toMatch(/^Mom-/);
-  await waitFor(() => expect(highlighted(search)).toMatch(/^Sam/));
-
-  fireEvent.mouseMove(mom, { clientX: 20, clientY: 60 });
-  fireEvent.mouseMove(sam, { clientX: 80, clientY: 90 });
-  fireEvent.mouseMove(
-    screen.getByRole("group", { name: "How much is for Mom" }),
-  );
-  await pass(1_000);
-  expect(highlighted(search)).toMatch(/^Mom-/);
-});
-
-test("with no default highlight the detail waits for a choice, and an empty list says why", async () => {
-  const { search } = await openPicker({
-    defaultHighlight: undefined,
-    options: [],
-    empty: "You haven’t shared with anyone yet",
-  });
-
-  expect(search.getAttribute("aria-activedescendant")).toBeNull();
-  expect(screen.getByText("You haven’t shared with anyone yet")).toBeDefined();
-  expect(screen.getByRole("group", { name: "How much" })).toBeDefined();
-  expect(screen.getByRole("button", { name: /^Half/ })).toHaveProperty(
-    "disabled",
-    true,
-  );
-});
-
-test("maxLength stops a typed name where it would be refused", async () => {
-  const { user, search } = await openPicker({ maxLength: 5 });
-
-  await user.keyboard("Alexandra");
-  expect(search).toHaveProperty("value", "Alexa");
-});
-
-test("a pointer's pending highlight gives way to the arrow keys", async () => {
-  controlClock();
+test("what the search highlights is always inside the grid it controls, the footer too", async () => {
   const { user, search } = await openPicker();
+  const grid = screen.getByRole("grid", { name: "Who is this for" });
+  expect(search.getAttribute("aria-controls")).toBe(grid.id);
 
-  fireEvent.mouseMove(screen.getByRole("option", { name: /^Mom-/ }), {
-    clientX: 20,
-    clientY: 60,
-  });
-  fireEvent.mouseMove(screen.getByRole("option", { name: /^Sam/ }), {
-    clientX: 80,
-    clientY: 90,
-  });
-  await user.keyboard("{ArrowUp}");
-  await pass(1_000);
-  expect(highlighted(search)).toMatch(/^Mei Chen/);
+  // Up from the first row stays; down past the last reaches the footer.
+  await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
+  const active = document.getElementById(
+    search.getAttribute("aria-activedescendant") ?? "",
+  );
+  expect(active).toBe(screen.getByRole("button", { name: "Not shared" }));
+  expect(grid.contains(active)).toBe(true);
+  expect(
+    active?.closest('[role="gridcell"]')?.closest('[role="row"]'),
+  ).not.toBeNull();
 });
 
-test.each(["{Enter}", "{ArrowRight}"])(
-  "a pointer's pending highlight never changes the detail %s crosses into",
-  async (key) => {
-    controlClock();
-    const { user, search } = await openPicker();
+test("with no rows and no footer, the search controls nothing and isn't expanded", async () => {
+  const { search } = await openPicker({
+    options: [],
+    createNoun: undefined,
+    footer: undefined,
+  });
 
-    fireEvent.mouseMove(screen.getByRole("option", { name: /^Mom-/ }), {
-      clientX: 20,
-      clientY: 60,
-    });
-    fireEvent.mouseMove(screen.getByRole("option", { name: /^Sam/ }), {
-      clientX: 80,
-      clientY: 90,
-    });
-    await user.keyboard(key);
-    await pass(1_000);
-    expect(highlighted(search)).toMatch(/^Mom-/);
-    expect(document.activeElement).toBe(
-      within(
-        screen.getByRole("group", { name: "How much is for Mom" }),
-      ).getByRole("button", { name: /^All of it/ }),
-    );
-  },
-);
+  expect(screen.queryByRole("grid")).toBeNull();
+  expect(search.getAttribute("aria-controls")).toBeNull();
+  expect(search.getAttribute("aria-expanded")).toBe("false");
+});

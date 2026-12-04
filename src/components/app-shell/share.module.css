@@ -30,7 +30,9 @@
 .shareSlot {
   display: flex;
   grid-column: 4;
+  gap: 2px;
   min-width: 0;
+  margin-left: -8px;
   pointer-events: auto;
 }
 .shareActions[data-accounts] .shareSlot {
@@ -39,40 +41,105 @@
 /* The Share cell is a quiet control over the row. Empty, it shows only
    while the row is pointed at or focused, so unshared rows stay calm. */
 .shareButton {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   max-width: 100%;
   height: var(--size-control-xs);
-  margin-left: -8px;
   padding: 0 8px;
   border: 0;
   border-radius: var(--radius-row);
   background: transparent;
   color: var(--text-secondary);
-  transition:
-    background-color 150ms,
-    color 150ms,
-    opacity 150ms;
+  touch-action: manipulation;
 }
-.shareButton:hover,
+/* Its fill eases in under the pointer. The register makes its own buttons
+   instant, so this is said from the cell. */
+.shareActions .shareButton {
+  transition:
+    background-color 150ms ease-out,
+    color 150ms ease-out;
+}
+/* The row is 44px and the button 28px: the rest of the row's height is
+   the button's too. */
+.shareButton::before {
+  position: absolute;
+  inset: -8px 0;
+  content: "";
+}
 .shareButton[data-state="open"] {
   background: var(--surface-selected);
   color: var(--text-primary);
+}
+@media (hover: hover) and (pointer: fine) {
+  .shareButton:hover {
+    background: var(--surface-selected);
+    color: var(--text-primary);
+  }
+}
+.shareButton svg {
+  flex: none;
 }
 .shareButton[data-empty] {
   color: var(--text-tertiary);
   opacity: 0;
 }
+/* It comes and goes with the row's hover fill, at once. Keyboard focus
+   shows it; the focus a click leaves on it, or that its menu hands back as
+   it closes, doesn't keep it up once the pointer goes. */
 :hover > .shareActions .shareButton[data-empty],
-:focus-within > .shareActions .shareButton[data-empty],
-.shareButton[data-empty]:focus-visible,
-.shareButton[data-empty][data-state="open"] {
+:has(:focus-visible) > .shareActions .shareButton[data-empty],
+.shareActions:has([data-state="open"]) .shareButton[data-empty] {
   opacity: 1;
 }
 @media (hover: none) {
   .shareButton[data-empty] {
     opacity: 1;
+  }
+}
+/* The usual split, offered in one click: it reads a step louder than
+   "Share". It fills the cell up to the caret, with its figure at that end,
+   like the column of figures beside it. */
+.shareButton[data-split] {
+  flex: 1;
+  color: var(--text-secondary);
+}
+.shareButton[data-split]::before {
+  right: -1px;
+}
+.splitAmount {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+/* Every other way to share, at the column's edge, in one place on every
+   row. Everyone not taking the split aims here, so it is wide, shows its
+   shape before the pointer arrives, and takes clicks through the gutter
+   beside it. */
+.shareCaret {
+  flex: none;
+  justify-content: center;
+  width: calc(var(--size-control-xs) + 8px);
+  padding: 0;
+}
+.shareButton.shareCaret {
+  background: var(--surface-selected);
+  color: var(--text-secondary);
+}
+.shareCaret::before {
+  inset: -8px -12px -8px -1px;
+}
+.shareButton.shareCaret[data-state="open"] {
+  background: var(--control-bg-active);
+  color: var(--text-primary);
+}
+@media (hover: hover) and (pointer: fine) {
+  .shareButton.shareCaret:hover {
+    background: var(--control-bg-active);
+    color: var(--text-primary);
   }
 }
 @container (max-width: 760px) {
@@ -81,17 +148,12 @@
   }
 }
 
-/* The share picker: SearchListDetail in a column the popover can clamp,
-   so only its list scrolls. In the detail, the amount field and an error
-   sit at a form's 12px: the detail's 4px and 8px more. */
+/* The share picker: SearchListChoices in a column the popover can clamp,
+   so only its rows scroll. */
 .sharePicker {
   display: flex;
   flex-direction: column;
   min-height: 0;
-}
-.customShare,
-.shareError {
-  padding: 8px;
 }
 .shareForm {
   display: flex;

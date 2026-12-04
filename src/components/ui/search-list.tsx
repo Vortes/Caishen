@@ -1,19 +1,23 @@
 "use client";
 
-import { CheckIcon, ChevronDownIcon, PlusIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, PlusIcon, XIcon } from "lucide-react";
 import {
+  createContext,
+  useContext,
   useEffect,
   useId,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type Ref,
 } from "react";
 import { formatMoney } from "~/components/budget/format";
-import { useFieldControl } from "./field";
+import { Field, FieldError, FormError, useFieldControl } from "./field";
 import field from "./field.module.css";
+import { IconButton } from "./icon-button";
 import { Popover } from "./popover";
 import styles from "./search-list.module.css";
 import { Tag } from "./tag";
@@ -392,21 +396,31 @@ function Row({
   );
 }
 
-export type SearchListHighlight =
-  | { kind: "option"; option: SearchListOption }
-  // The New row, with the name typed for it.
-  | { kind: "create"; name: string };
+type ChoiceOption = Pick<SearchListOption, "value" | "label">;
 
-// A pointer moving toward the detail waits this long before the rows it
-// crosses on the way take the highlight (scale.md, Motion).
-const HOVER_INTENT = 140;
+// A row of a SearchListChoices: an option, or the New row with the name
+// typed for it.
+export type SearchListRow =
+  { kind: "option"; option: ChoiceOption } | { kind: "create"; name: string };
+
+// One of the choices each row can offer: its value, and the word it shows.
+export type SearchListChoice = { value: string; label: string };
+
+// Stands for the footer among the rows the arrow keys walk.
+const FOOTER = "\u0000footer";
 
 const normalize = (text: string) => text.trim().replace(/\s+/g, " ");
+const sameName = (a: string, b: string) =>
+  normalize(a).toLowerCase() === normalize(b).toLowerCase();
 
-// What a search shows: the options holding the typed text, whether the New
-// row is due, and the order the arrow keys walk.
+// Whether a click came from a finger.
+const tapped = (event: MouseEvent) =>
+  (event.nativeEvent as PointerEvent).pointerType === "touch";
+
+// What a search shows: the options holding the typed text, and whether the
+// New row is due.
 function narrowed(
-  options: readonly SearchListOption[],
+  options: readonly ChoiceOption[],
   query: string,
   createNoun: string | undefined,
 ) {
@@ -417,12 +431,8 @@ function narrowed(
   const creatable =
     createNoun !== undefined &&
     search !== "" &&
-    !options.some((option) => normalize(option.label).toLowerCase() === search);
-  const rows = [
-    ...(creatable ? [CREATE] : []),
-    ...visible.filter((option) => !option.disabled).map((o) => o.value),
-  ];
-  return { visible, creatable, rows };
+    !options.some((option) => sameName(option.label, search));
+  return { visible, creatable };
 }
 
 // Its height at open is the least it keeps, so a search that narrows the
@@ -432,347 +442,596 @@ function lockHeight(element: HTMLDivElement | null) {
     element.style.minHeight = `${element.offsetHeight}px`;
 }
 
-// A search over a list that is always open, with the highlighted row's
-// detail beside it: who on the left, what for them on the right. Focus stays
-// in the search while the arrow keys or the pointer move the highlight, and
-// the detail follows. Enter, a click, or ArrowRight at the end of the text
-// crosses into the detail's choices (DetailOption); there the arrow keys move
-// between them, and ArrowLeft or a letter comes back to the search. Escape
-// clears the search, then closes the popover around it. It stands alone in a
-// popover, not in a Field: label names the search and the list.
-export function SearchListDetail({
+// An error that arrives under the last row in view is scrolled to, so it is
+// never said out of sight.
+function reveal(element: HTMLElement | null) {
+  element?.scrollIntoView({ block: "nearest" });
+}
+
+// The choice under the pointer on a row. Each choice owns its part of the
+// row's width at any height, out to halfway to the next one, so the gaps
+// between them and the strips above and below belong to a choice too. Left
+// of them all, over the name, there is none.
+function choiceAt(row: HTMLElement, x: number) {
+  let found: string | undefined;
+  let edge = -Infinity;
+  for (const cell of row.querySelectorAll<HTMLElement>("[data-choice]")) {
+    const button = cell.firstElementChild;
+    if (!button) continue;
+    const box = button.getBoundingClientRect();
+    if (x < (found === undefined ? box.left : (edge + box.left) / 2)) break;
+    found = cell.dataset.choice;
+    edge = box.right;
+  }
+  return found;
+}
+
+// A row's open editor: whether it opened from the keyboard, which is
+// instant as every keyboard opening is (surfaces.md, Motion), and how it
+// closes; true sends focus back to the search.
+const EditorContext = createContext<{
+  instant: boolean;
+  close: (refocus: boolean) => void;
+} | null>(null);
+
+// A search over a list that is always open, where each row carries the same
+// few choices: who down the side, what for them across. The choices show
+// only on the row under the highlight, so the words appear once; a choice a
+// row already has stays marked. One highlight follows the pointer and the
+// arrow keys, up and down the rows and across the choices, and a click or
+// Enter takes it. One choice can open an editor (SearchListChoiceEditor) in
+// place of the row's choices. Focus stays in the search. Escape clears the
+// search, then closes the popover around it. It stands alone in a popover
+// that passes autoFocus={false}, not in a Field: label names the search and
+// the list.
+export function SearchListChoices({
   label,
   options,
-  value,
-  defaultHighlight,
+  choices,
+  choice,
+  onChoose,
+  editor,
+  footer,
   createNoun,
   placeholder,
   maxLength,
-  inputRef,
   empty,
-  detail,
 }: {
   label: string;
-  options: readonly SearchListOption[];
-  // The chosen option's value, checked in the list; "" for none.
-  value: string;
-  // The option highlighted at open. Without one, nothing is, and the detail
-  // waits for a choice.
-  defaultHighlight?: string;
-  // Offers a New row for a typed name that matches no option. It only
-  // highlights: the detail decides what taking it does.
+  options: readonly ChoiceOption[];
+  // The choices, in the order they sit across every row.
+  choices: readonly SearchListChoice[];
+  // One choice as a row offers it, or null where the row doesn't: the name
+  // screen readers give it, whether the row has it now (pressed), and what
+  // it shows in place of the choice's word, such as the amount it stands at.
+  choice: (
+    row: SearchListRow,
+    value: string,
+  ) => { name: string; pressed?: boolean; label?: string } | null;
+  // Takes a choice for a row. Returns why it can't apply, which shows under
+  // the row.
+  onChoose: (row: SearchListRow, value: string) => string | null;
+  // The choice that opens a field in the row instead of applying, and that
+  // field: a SearchListChoiceEditor.
+  editor?: { choice: string; render: (row: SearchListRow) => ReactNode };
+  // A row under the list that undoes the choices, such as "Not shared".
+  footer?: { label: string; onSelect: () => string | null };
+  // Offers a New row for a typed name that matches no option. Nothing is
+  // made until onChoose says so.
   createNoun?: string;
   placeholder?: string;
   maxLength?: number;
-  inputRef?: Ref<HTMLInputElement>;
   // What the list says when there are no options and nothing is typed.
   empty?: string;
-  // The detail for the highlighted row, or for none: its accessible name, the
-  // title over it, lined up with the search, and its DetailOptions.
-  detail: (highlight: SearchListHighlight | null) => {
-    label: string;
-    title: string;
-    children: ReactNode;
-  };
 }) {
   const listId = useId();
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState<string | null>(defaultHighlight ?? null);
-  // Bumped to cross into the detail once it shows the new highlight.
-  const [crossing, setCrossing] = useState(0);
-  const input = useRef<HTMLInputElement | null>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-  const paneRef = useRef<HTMLDivElement>(null);
-  const { visible, creatable, rows } = narrowed(options, query, createNoun);
-  const current = active !== null && rows.includes(active) ? active : null;
-  const highlightOption = options.find((option) => option.value === current);
-  const highlight: SearchListHighlight | null =
-    current === CREATE
-      ? { kind: "create", name: normalize(query) }
-      : highlightOption
-        ? { kind: "option", option: highlightOption }
-        : null;
-  const optionId = (id: string) =>
-    id === CREATE
-      ? `${listId}-create`
-      : `${listId}-${options.findIndex((option) => option.value === id)}`;
-
-  // The highlight at open may be far down a long list.
+  const [active, setActive] = useState<{ key: string; choice: string } | null>(
+    null,
+  );
+  // The row whose choices are its editor for now.
+  const [editing, setEditing] = useState<{
+    key: string;
+    instant: boolean;
+  } | null>(null);
+  const [refusal, setRefusal] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  // The name on the New row a choice was last taken on.
+  const [acted, setActed] = useState<string | null>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  // Focus starts in the search. On a phone its keyboard would cover the
+  // list, so the list takes focus and the search waits for a tap.
   useEffect(() => {
-    listRef.current
-      ?.querySelector("[data-active]")
-      ?.scrollIntoView({ block: "nearest" });
+    const coarse = window.matchMedia?.("(pointer: coarse)").matches;
+    (coarse ? frame : input).current?.focus();
   }, []);
-  const choices = () => [
-    ...(paneRef.current?.querySelectorAll<HTMLButtonElement>(
-      "[data-detail-option]:not(:disabled)",
-    ) ?? []),
+
+  const { visible, creatable } = narrowed(options, query, createNoun);
+  const rows: { key: string; row: SearchListRow }[] = [
+    ...visible.map((option) => ({
+      key: option.value,
+      row: { kind: "option" as const, option },
+    })),
+    ...(creatable
+      ? [
+          {
+            key: CREATE,
+            row: { kind: "create" as const, name: normalize(query) },
+          },
+        ]
+      : []),
   ];
-  useEffect(() => {
-    if (!crossing) return;
-    const buttons = choices();
-    (
-      buttons.find(
-        (button) => button.getAttribute("aria-pressed") === "true",
-      ) ?? buttons[0]
-    )?.focus();
-  }, [crossing]);
-  const cross = (id = current) => {
-    // A pending pointer highlight would change the detail under the choice.
-    window.clearTimeout(wait.current);
-    if (id === null) return;
-    setActive(id);
-    setCrossing((count) => count + 1);
+  const entries = rows.map((entry) => ({
+    ...entry,
+    cells: choices.flatMap((item, index) => {
+      const cell = choice(entry.row, item.value);
+      return cell
+        ? [
+            {
+              value: item.value,
+              label: cell.label ?? item.label,
+              name: cell.name,
+              pressed: cell.pressed ?? false,
+              column: index + 2,
+            },
+          ]
+        : [];
+    }),
+  }));
+  type Entry = (typeof entries)[number];
+
+  // Taking a choice on the New row can add that option before the choice is
+  // refused. The option's row is then the row that was acted on: what was
+  // highlighted, opened or said on the New row stays with it.
+  const heir =
+    acted !== null && !creatable
+      ? visible.find((option) => sameName(option.label, acted))?.value
+      : undefined;
+  const here = (key: string) =>
+    key === CREATE && heir !== undefined ? heir : key;
+
+  // The highlight: where it was put, or else the first row, on the choice it
+  // has or its first.
+  const keys = [
+    ...entries.map((entry) => entry.key),
+    ...(footer ? [FOOTER] : []),
+  ];
+  const at =
+    active && keys.includes(here(active.key))
+      ? { key: here(active.key), choice: active.choice }
+      : null;
+  const currentKey = at?.key ?? keys[0];
+  const currentEntry = entries.find((entry) => entry.key === currentKey);
+  const currentChoice = (
+    currentEntry?.cells.find((cell) =>
+      at ? cell.value === at.choice : cell.pressed,
+    ) ?? currentEntry?.cells[0]
+  )?.value;
+  const editingEntry =
+    editing && entries.find((entry) => entry.key === here(editing.key));
+  const refused = refusal && here(refusal.key);
+  const rowId = (key: string) => `${listId}-${keys.indexOf(key)}`;
+  const choiceId = (key: string, value: string) => `${rowId(key)}-${value}`;
+
+  const take = (entry: Entry, value: string, keyboard = false) => {
+    setRefusal(null);
+    setActive({ key: entry.key, choice: value });
+    if (entry.row.kind === "create") setActed(entry.row.name);
+    if (value === editor?.choice)
+      return setEditing({ key: entry.key, instant: keyboard });
+    const message = onChoose(entry.row, value);
+    if (message) setRefusal({ key: entry.key, message });
   };
-  const back = (text = query) => {
-    const element = input.current;
-    if (!element) return;
-    element.focus();
-    element.setSelectionRange(text.length, text.length);
+  const close = (refocus: boolean) => {
+    setEditing(null);
+    if (refocus) input.current?.focus();
+  };
+  // A click elsewhere in the list while an editor is open only closes it,
+  // and leaves the highlight where the click was.
+  const leave = (entry: Entry, value: string) => {
+    setActive({ key: entry.key, choice: value });
+    close(true);
   };
 
-  // Hover intent: a pointer moving right, toward the detail, doesn't
-  // highlight every row it crosses. The highlight waits until the pointer
-  // rests or moves along the list.
-  const pointer = useRef<{ x: number; y: number } | null>(null);
-  const wait = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(wait.current), []);
-  // Typing narrows the list: the highlight takes the first match, or New
-  // once nothing matches. Clearing the text keeps it where it was.
-  const narrow = (text: string) => {
-    window.clearTimeout(wait.current);
-    setQuery(text);
-    if (!normalize(text)) return;
-    // The first match takes the highlight, so the list starts at the top.
-    if (listRef.current) listRef.current.scrollTop = 0;
-    const next = narrowed(options, text, createNoun);
-    setActive(next.rows.find((id) => id !== CREATE) ?? next.rows[0] ?? null);
-  };
-  const step = (by: number) => {
-    window.clearTimeout(wait.current);
-    const index = current === null ? -1 : rows.indexOf(current);
-    const next =
-      index < 0
-        ? rows[by > 0 ? 0 : rows.length - 1]
-        : rows[Math.min(rows.length - 1, Math.max(0, index + by))];
-    if (next === undefined) return;
-    setActive(next);
-    listRef.current?.parentElement
-      ?.querySelector(`[id="${optionId(next)}"]`)
-      ?.scrollIntoView({ block: "nearest" });
+  // Not shared, or whatever the footer undoes. With an editor open, the
+  // click only closes it, like a click on any other row.
+  const undo = () => {
+    if (!footer) return;
+    if (editingEntry) {
+      setActive({ key: FOOTER, choice: "" });
+      return close(true);
+    }
+    const message = footer.onSelect();
+    setRefusal(message ? { key: FOOTER, message } : null);
   };
 
-  const hover = (id: string, event: MouseEvent) => {
-    const last = pointer.current;
-    pointer.current = { x: event.clientX, y: event.clientY };
-    window.clearTimeout(wait.current);
-    if (id === current) return;
-    const dx = last ? event.clientX - last.x : 0;
-    const dy = last ? event.clientY - last.y : 0;
-    if (dx > 0 && dx * 2 >= Math.abs(dy))
-      wait.current = window.setTimeout(() => setActive(id), HOVER_INTENT);
-    else setActive(id);
-  };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    // Keys that pick or confirm text being composed belong to the input
+    // method.
+    if (event.nativeEvent.isComposing) return;
     const element = event.currentTarget;
-    const atEnd =
-      element.selectionStart === element.value.length &&
-      element.selectionEnd === element.value.length;
+    const cells = currentEntry?.cells ?? [];
+    const column = cells.findIndex((cell) => cell.value === currentChoice);
+    // With a modifier, an arrow selects or moves through the text.
+    const plain = !(
+      event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    );
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      step(event.key === "ArrowDown" ? 1 : -1);
-    } else if (event.key === "Enter" || (event.key === "ArrowRight" && atEnd)) {
+      const index = currentKey === undefined ? -1 : keys.indexOf(currentKey);
+      const next =
+        keys[
+          Math.min(
+            keys.length - 1,
+            Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)),
+          )
+        ];
+      if (next === undefined) return;
+      // The same choice on the next row, where that row offers it.
+      setActive({ key: next, choice: currentChoice ?? "" });
+      document
+        .getElementById(rowId(next))
+        ?.scrollIntoView({ block: "nearest" });
+    } else if (
+      event.key === "ArrowRight" &&
+      plain &&
+      element.selectionStart === element.value.length &&
+      element.selectionEnd === element.value.length &&
+      currentEntry &&
+      cells[column + 1]
+    ) {
       event.preventDefault();
-      cross();
+      setActive({ key: currentEntry.key, choice: cells[column + 1]!.value });
+    } else if (
+      event.key === "ArrowLeft" &&
+      plain &&
+      currentEntry &&
+      column > 0
+    ) {
+      event.preventDefault();
+      setActive({ key: currentEntry.key, choice: cells[column - 1]!.value });
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (currentKey === FOOTER) undo();
+      else if (currentEntry && currentChoice !== undefined)
+        take(currentEntry, currentChoice, true);
     } else if (event.key === "Escape" && query) {
       // data-holds-escape keeps the popover open for this one.
       event.preventDefault();
       event.stopPropagation();
-      narrow("");
+      setQuery("");
+      setActive(null);
+      setActed(null);
     }
   };
-  const onPaneKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (
-      event.target instanceof HTMLInputElement ||
-      event.target instanceof HTMLTextAreaElement
-    )
-      return;
-    if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      back();
-    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      const buttons = choices();
-      const index = buttons.indexOf(event.target as HTMLButtonElement);
-      const by = event.key === "ArrowDown" ? 1 : -1;
-      buttons[(index + by + buttons.length) % buttons.length]?.focus();
-    } else if (
-      event.key.length === 1 &&
-      event.key !== " " &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey
-    ) {
-      // A letter typed in the detail searches again, from the end.
-      event.preventDefault();
-      const text =
-        maxLength !== undefined && query.length >= maxLength
-          ? query
-          : query + event.key;
-      narrow(text);
-      back(text);
-    }
-  };
+  // The grid is the rows and the footer under them, so whatever the search
+  // highlights is inside what it controls. With neither there is no grid.
+  const listed = keys.length > 0;
 
-  const pane = detail(highlight);
   return (
-    <div className={styles.detailFrame}>
-      <div ref={lockHeight} className={styles.detailRoot}>
-        <div className={styles.rail}>
-          <div className={styles.railSearch}>
-            <div className={field.well} data-well="">
-              <input
-                ref={(element) => {
-                  input.current = element;
-                  if (typeof inputRef === "function") inputRef(element);
-                  else if (inputRef) inputRef.current = element;
-                }}
-                role="combobox"
-                aria-label={label}
-                // The list is always showing.
-                aria-expanded="true"
-                aria-controls={listId}
-                aria-autocomplete="list"
-                aria-activedescendant={
-                  current !== null ? optionId(current) : undefined
-                }
-                data-holds-escape={query ? "" : undefined}
-                className={`${field.input} ${styles.input}`}
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={maxLength}
-                placeholder={placeholder}
-                value={query}
-                onChange={(event) => narrow(event.target.value)}
-                onKeyDown={onKeyDown}
-              />
-            </div>
-          </div>
-          <div
-            id={listId}
-            role="listbox"
+    <div ref={frame} tabIndex={-1} className={styles.choicesFrame}>
+      <div className={styles.choicesSearch}>
+        <div className={field.well} data-well="">
+          <input
+            ref={input}
+            role="combobox"
             aria-label={label}
-            className={styles.railList}
-            // Keeps focus in the search while the pointer picks.
-            onMouseDown={(event) => event.preventDefault()}
-          >
-            {creatable && (
-              <>
-                <div className={styles.pinned}>
-                  <Row
-                    id={optionId(CREATE)}
-                    icon={<PlusIcon size={13} strokeWidth={2.5} />}
-                    label={`New ${createNoun} “${normalize(query)}”`}
-                    pinned
-                    active={current === CREATE}
-                    onActivate={(event) => hover(CREATE, event)}
-                    onPick={() => cross(CREATE)}
-                  />
-                </div>
-                {visible.length > 0 && (
-                  <hr className={styles.divider} aria-hidden />
+            // The list is always showing, while there is anything in it.
+            aria-expanded={listed}
+            aria-controls={listed ? listId : undefined}
+            aria-haspopup="grid"
+            aria-autocomplete="list"
+            aria-activedescendant={
+              editingEntry || currentKey === undefined
+                ? undefined
+                : currentEntry && currentChoice !== undefined
+                  ? choiceId(currentKey, currentChoice)
+                  : rowId(currentKey)
+            }
+            data-holds-escape={query ? "" : undefined}
+            className={`${field.input} ${styles.input}`}
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            data-1p-ignore=""
+            maxLength={maxLength}
+            placeholder={placeholder}
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setActive(null);
+              setEditing(null);
+              setRefusal(null);
+              setActed(null);
+            }}
+            onKeyDown={onKeyDown}
+          />
+        </div>
+      </div>
+      <div
+        id={listed ? listId : undefined}
+        role={listed ? "grid" : undefined}
+        aria-label={listed ? label : undefined}
+        className={styles.choicesList}
+      >
+        <div ref={lockHeight} className={styles.choicesBody}>
+          {entries.length === 0 ? (
+            <p className={styles.empty}>
+              {normalize(query)
+                ? `No matches for “${normalize(query)}”`
+                : empty}
+            </p>
+          ) : (
+            <div
+              role="rowgroup"
+              className={styles.choicesGrid}
+              style={{ "--choices": choices.length } as CSSProperties}
+              // Keeps focus in the search, or in an open editor, while the
+              // pointer picks.
+              onMouseDown={(event) => {
+                if (!(event.target as Element).closest("[data-choice-editor]"))
+                  event.preventDefault();
+              }}
+            >
+              {entries.map((entry) => {
+                const isEditing = entry === editingEntry;
+                const lit = entry.key === currentKey && !editingEntry;
+                return (
+                  <div
+                    // The New row's person keeps its row, and so the editor
+                    // open in it.
+                    key={entry.key === heir ? CREATE : entry.key}
+                    id={rowId(entry.key)}
+                    role="row"
+                    className={styles.choicesRow}
+                    data-active={lit ? "" : undefined}
+                    data-editing={isEditing ? "" : undefined}
+                    data-instant={
+                      isEditing && editing?.instant ? "" : undefined
+                    }
+                    onPointerMove={(event) => {
+                      // A finger that shifts as it taps isn't pointing: the
+                      // tap decides.
+                      if (editingEntry || event.pointerType === "touch") return;
+                      const value =
+                        choiceAt(event.currentTarget, event.clientX) ??
+                        entry.cells[0]?.value;
+                      if (
+                        value !== undefined &&
+                        (currentKey !== entry.key || currentChoice !== value)
+                      )
+                        setActive({ key: entry.key, choice: value });
+                    }}
+                    // A click on the row takes the lit choice, like Enter. A
+                    // pointer that finds the row unlit, as after the arrow
+                    // keys moved the highlight away, takes what it is over. A
+                    // tap lights the row first, since its choices weren't
+                    // showing.
+                    onClick={(event) => {
+                      const first = entry.cells[0]?.value;
+                      if (first === undefined || isEditing) return;
+                      const under =
+                        choiceAt(event.currentTarget, event.clientX) ?? first;
+                      if (editingEntry) return leave(entry, under);
+                      if (lit && currentChoice !== undefined)
+                        take(entry, currentChoice);
+                      else if (tapped(event))
+                        setActive({ key: entry.key, choice: first });
+                      else take(entry, under);
+                    }}
+                  >
+                    <span role="rowheader" className={styles.choicesName}>
+                      {entry.row.kind === "create" && (
+                        <PlusIcon size={13} strokeWidth={2.5} aria-hidden />
+                      )}
+                      <span className={styles.label}>
+                        {entry.row.kind === "create"
+                          ? `New ${createNoun} “${entry.row.name}”`
+                          : entry.row.option.label}
+                      </span>
+                    </span>
+                    {entry.cells.map((cell) => (
+                      <span
+                        key={cell.value}
+                        role="gridcell"
+                        data-choice={cell.value}
+                        style={{ gridColumn: cell.column }}
+                      >
+                        <button
+                          type="button"
+                          id={choiceId(entry.key, cell.value)}
+                          className={styles.choice}
+                          // Focus stays in the search, or the editor.
+                          tabIndex={-1}
+                          aria-label={cell.name}
+                          aria-pressed={cell.pressed}
+                          data-active={
+                            lit && currentChoice === cell.value ? "" : undefined
+                          }
+                          disabled={isEditing}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (editingEntry) leave(entry, cell.value);
+                            // The choice an unlit row shows is lit by a tap
+                            // too, before a tap takes it.
+                            else if (!lit && tapped(event))
+                              setActive({ key: entry.key, choice: cell.value });
+                            else take(entry, cell.value);
+                          }}
+                        >
+                          {cell.pressed && (
+                            <CheckIcon
+                              size={13}
+                              strokeWidth={2.5}
+                              aria-hidden
+                            />
+                          )}
+                          {cell.label}
+                        </button>
+                      </span>
+                    ))}
+                    {isEditing && editor && (
+                      <EditorContext.Provider
+                        value={{ instant: editing?.instant ?? false, close }}
+                      >
+                        {editor.render(entry.row)}
+                      </EditorContext.Provider>
+                    )}
+                    {refusal && refused === entry.key && !isEditing && (
+                      <div ref={reveal} className={styles.choiceError}>
+                        <FormError>{refusal.message}</FormError>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        {footer && (
+          <div role="rowgroup" className={styles.choicesFooter}>
+            <div role="row">
+              <div role="gridcell">
+                {refusal?.key === FOOTER && (
+                  <div className={styles.choiceError}>
+                    <FormError>{refusal.message}</FormError>
+                  </div>
                 )}
-              </>
-            )}
-            <div ref={listRef} className={styles.scroll}>
-              {visible.length === 0 && !creatable && (
-                <p className={styles.empty}>
-                  {normalize(query)
-                    ? `No matches for “${normalize(query)}”`
-                    : empty}
-                </p>
-              )}
-              {visible.map((option) => (
-                <Row
-                  key={option.value}
-                  id={optionId(option.value)}
-                  icon={
-                    option.value === value && (
-                      <CheckIcon size={13} strokeWidth={2.5} />
-                    )
+                <button
+                  type="button"
+                  id={rowId(FOOTER)}
+                  className={styles.footerRow}
+                  // Focus stays in the search.
+                  tabIndex={-1}
+                  data-active={
+                    currentKey === FOOTER && !editingEntry ? "" : undefined
                   }
-                  label={option.label}
-                  selected={option.value === value}
-                  disabled={option.disabled}
-                  amount={option.amount}
-                  tag={option.tag}
-                  active={option.value === current}
-                  onActivate={(event) => hover(option.value, event)}
-                  onPick={() => cross(option.value)}
-                />
-              ))}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onPointerMove={() => {
+                    if (currentKey !== FOOTER && !editingEntry)
+                      setActive({ key: FOOTER, choice: "" });
+                  }}
+                  onClick={undo}
+                >
+                  {footer.label}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-        <div
-          ref={paneRef}
-          role="group"
-          aria-label={pane.label}
-          className={styles.pane}
-          onKeyDown={onPaneKeyDown}
-          onMouseMove={() => window.clearTimeout(wait.current)}
-        >
-          <p
-            className={styles.paneTitle}
-            data-placeholder={highlight ? undefined : ""}
-          >
-            {pane.title}
-          </p>
-          <div className={styles.paneBody}>{pane.children}</div>
-        </div>
+        )}
       </div>
     </div>
   );
 }
 
-// One choice in a SearchListDetail's detail: a title, an optional figure,
-// and a check while it is the choice as it stands (pressed). The detail's
-// arrow keys move between these; the first one Enter crosses to is the
-// pressed one.
-export function DetailOption({
-  title,
-  detail,
-  pressed = false,
-  disabled,
-  onClick,
+// The field a row's choices turn into, such as an amount, where the choices
+// were, so the list never leaves. Enter or the check submits it; the X,
+// Escape, or a click elsewhere brings the choices back. It takes focus as it
+// opens. Only inside a SearchListChoices editor.
+export function SearchListChoiceEditor({
+  label,
+  submitLabel,
+  error,
+  onSubmit,
+  children,
 }: {
-  title: string;
-  detail?: string;
-  pressed?: boolean;
-  disabled?: boolean;
-  onClick?: () => void;
+  // Names the field for screen readers; the row's name is what shows.
+  label: string;
+  // Names the check, such as "Share with Mom".
+  submitLabel: string;
+  // Why what was typed can't apply, under the row.
+  error?: string;
+  onSubmit: () => void;
+  // The input, such as an AmountInput.
+  children: ReactNode;
 }) {
+  const editing = useContext(EditorContext);
+  if (!editing)
+    throw new Error(
+      "A SearchListChoiceEditor belongs in a SearchListChoices editor.",
+    );
+  const { close, instant } = editing;
+  const root = useRef<HTMLDivElement>(null);
+  const errorId = useId();
+  useEffect(() => {
+    root.current?.querySelector("input")?.focus();
+  }, []);
   return (
-    <button
-      type="button"
-      data-detail-option=""
-      className={styles.choice}
-      aria-pressed={pressed}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      <span className={styles.icon} aria-hidden>
-        {pressed && <CheckIcon size={13} strokeWidth={2.5} />}
-      </span>
-      <span className={styles.label}>{title}</span>
-      {detail && <span className={styles.choiceDetail}>{detail}</span>}
-    </button>
+    <>
+      <div
+        ref={root}
+        className={styles.choiceEditor}
+        data-choice-editor=""
+        data-instant={instant ? "" : undefined}
+        // Escape here ends the editor, not the popover around it.
+        data-holds-escape=""
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          event.stopPropagation();
+          close(true);
+        }}
+        onBlur={(event) => {
+          // Another window taking focus isn't leaving the field.
+          if (
+            document.hasFocus() &&
+            !event.currentTarget.contains(event.relatedTarget)
+          )
+            close(false);
+        }}
+      >
+        <form
+          className={styles.choiceForm}
+          noValidate
+          onClick={(event) => event.stopPropagation()}
+          onSubmit={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onSubmit();
+          }}
+        >
+          <div className={styles.choiceField}>
+            <Field
+              label={label}
+              labelHidden
+              sharedErrorId={error ? errorId : undefined}
+            >
+              {children}
+            </Field>
+          </div>
+          {/* The buttons keep focus in the field, so a click on one isn't a
+              click elsewhere. */}
+          <IconButton
+            size="sm"
+            type="submit"
+            label={submitLabel}
+            onMouseDown={(event) => event.preventDefault()}
+          >
+            <CheckIcon aria-hidden />
+          </IconButton>
+          <IconButton
+            size="sm"
+            label="Cancel"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => close(true)}
+          >
+            <XIcon aria-hidden />
+          </IconButton>
+        </form>
+      </div>
+      {error && (
+        <div ref={reveal} className={styles.choiceError}>
+          <FieldError id={errorId}>{error}</FieldError>
+        </div>
+      )}
+    </>
   );
-}
-
-// Sets a choice that undoes the others apart from them.
-export function DetailSeparator() {
-  return <hr className={styles.divider} aria-hidden />;
 }
 
 // Free text, with earlier names suggested under the well, such as a

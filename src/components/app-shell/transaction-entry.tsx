@@ -786,6 +786,8 @@ export function useTransactionEntryController({
         refused,
       ),
     saveShare,
+    // Says why something one click asked for didn't happen.
+    alert: saver.alert,
     toggleCleared,
     shareSelection: (
       ids: string[],

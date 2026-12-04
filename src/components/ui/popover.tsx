@@ -111,12 +111,13 @@ export function Popover(props: TriggerProps | AnchorProps) {
           onEscapeKeyDown={(event) => {
             // A control that uses Escape itself first, such as an open list
             // or a search with text to clear, carries data-holds-escape
-            // while it does, and the popover stays open for that press.
+            // while it does, or sits inside something that does, and the
+            // popover stays open for that press.
             const target = event.target;
             if (
               anchored ||
               (target instanceof Element &&
-                target.hasAttribute("data-holds-escape"))
+                target.closest("[data-holds-escape]"))
             )
               event.preventDefault();
           }}

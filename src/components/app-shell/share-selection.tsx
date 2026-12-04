@@ -115,8 +115,9 @@ export function ShareSelection({
       }}
       side="top"
       align="end"
-      // The picker is two panes; the confirmation after it is a form.
-      size={choice ? "form" : "wide"}
+      size="form"
+      // The picker's search, then the confirmation, take focus themselves.
+      autoFocus={false}
     >
       {/* Keys typed here stay out of the action bar and register around it. */}
       <div

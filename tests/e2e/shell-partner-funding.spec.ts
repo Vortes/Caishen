@@ -28,8 +28,10 @@ async function sharePurchase(
   await form.getByRole("button", { name: /^Share/ }).click();
   await partner
     .getByRole("dialog", { name: "Who this is for", exact: true })
-    .getByRole("group", { name: "How much is for Caishen E2E", exact: true })
-    .getByRole("button", { name: /^All of it/ })
+    .getByRole("button", {
+      name: "Share all of it with Caishen E2E",
+      exact: true,
+    })
     .click();
   await form.getByRole("button", { name: "Save", exact: true }).click();
   await saved(partner);

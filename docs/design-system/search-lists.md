@@ -4,8 +4,8 @@
 two components over one private row, built on the
 [`Popover`](popovers.md) module at `size="trigger"` with `anchor`. Both
 sit in a [`Field`](fields.md#field) and throw without one. A third,
-[`SearchListDetail`](#searchlistdetail), uses the same row in a list that
-is always open, with a detail beside it. The field's
+[`SearchListChoices`](#searchlistchoices), is a list that is always open,
+with each row's choices on the row itself. The field's
 well is the input, with a chevron, flush in the form like every other
 well. The list floats under it and never grows the form. Focus stays in
 the input; the arrow keys move a highlight through `aria-activedescendant`.
@@ -23,7 +23,7 @@ What does the person enter?
  │     account, who paid) → SearchList
  ├── One option from a list they search, where each option has its own
  │     choices to make before anything applies (who a share is for, and
- │     how much) → SearchListDetail
+ │     how much) → SearchListChoices
  ├── Free text, with earlier entries offered (a payee, who owes it)
  │     → SearchSuggestions
  └── Free text with nothing to offer (a name, a note) → TextInput
@@ -46,7 +46,7 @@ What does the person enter?
   for an option the person needs to see but can't take, such as a category
   short of the amount to cover. Leave out options that never apply.
 - `tag`: a neutral [`Tag`](labels.md#tag) beside the label, for the one
-  option that stands apart ("On Caishen" on the partner). Like any tag, it
+  option that stands apart. Like any tag, it
   marks an exception; if most options would carry one, drop it.
 
 The rows above the options:
@@ -149,98 +149,106 @@ account. A screen without such options leaves all three out.
 </div>
 ```
 
-## SearchListDetail
+## SearchListChoices
 
-A search over a list that never closes, and beside it a detail for the
-row under the highlight: who on the left, what for them on the right. It
-fills a [`Popover`](popovers.md) at `size="wide"` and takes `label` itself
-instead of sitting in a `Field`, because the field's hint and error would
-sit under both panes.
+A search over a list that never closes, where the row under the highlight
+shows its choices: who down the list, what for them across the row. Taking
+a choice is the whole action. It fills a [`Popover`](popovers.md) at
+`size="form"` with `autoFocus={false}`, and takes `label` itself instead
+of sitting in a `Field`.
 
-`label`, `options` (as above, without `group`), `value` (checked in the
-list), `defaultHighlight`, `createNoun`, `placeholder`, `maxLength`,
-`inputRef`, `empty`, `detail`. Nothing else exists.
+`label`, `options` (`{ value, label }`), `choices`, `choice`, `onChoose`,
+`editor`, `footer`, `createNoun`, `placeholder`, `maxLength`, `empty`.
+Nothing else exists.
 
-- `detail(highlight)` returns `{ label, title, children }`: the detail's
-  accessible name, the title over it, and its choices. `highlight` is
-  `{ kind: "option", option }`, `{ kind: "create", name }` for the New
-  row, or `null`, when the title shows faint and the choices should be
-  disabled.
-- Choices are `DetailOption` (`title`, `detail`, `pressed`, `disabled`,
-  `onClick`), a list row as a button with the check column; `pressed`
-  marks the choice as it stands. `DetailSeparator` sets apart a choice that
-  undoes the others. A field the detail needs (an amount) goes between
-  them with 8px padding, which with the detail's 4px is a form's 12px.
-- `createNoun`: a New row pinned at the top for a typed name no option
-  has ("New person “Priya”"). It only highlights; the detail decides what
-  taking it does, so nothing is made until a choice applies.
-- `defaultHighlight`: who the detail shows at open. Leave it out when no
-  option is a safe guess; nothing is highlighted and the detail waits.
+- `choices`: the columns, `{ value, label }` each, in the order they read
+  ("Half", "All", "Custom"). Every row keeps every choice in its own
+  column, so a row lighting up moves nothing.
+- `choice(row, value)` returns how a row offers a choice: `name` (its
+  accessible name, "Share half with Mom"), `pressed` (the choice as it
+  stands, marked with a check whether or not the row is lit) and `label`
+  (shown in place of the choice's word, such as the amount a custom share
+  stands at). `null` leaves the choice out of that row. `row` is
+  `{ kind: "option", option }` or `{ kind: "create", name }` for the New
+  row.
+- `onChoose(row, value)` takes the choice. It returns why the choice can't
+  apply, shown under the row, or `null`.
+- `editor: { choice, render(row) }`: the one choice that opens a field in
+  the row instead of applying. `render` returns a
+  `SearchListChoiceEditor`.
+- `footer: { label, onSelect }`: a row under the list that undoes the
+  choices ("Not shared"). Pass it only when there is something to undo. It
+  stays put while the rows scroll, and is a row of the same grid, so the
+  highlight a screen reader follows never leaves what the search controls.
+- `createNoun`: a New row for a typed name no option has ("New person
+  “Priya”"). Nothing is made until `onChoose` says so.
+
+`SearchListChoiceEditor` takes `label`, `submitLabel`, `error`, `onSubmit`
+and the input as `children`. It replaces the row's choices in place with
+the input, a check and an X, and throws outside an `editor`.
 
 What it does, with nothing for the screen to wire:
 
-- Focus starts in the search, which is empty. The list is the whole list
-  until something is typed; typing filters by label, and the highlight
-  takes the first match, or New once nothing matches.
-- ArrowDown and ArrowUp move the highlight; the pointer moves it too. A
-  pointer heading right, toward the detail, waits 140ms (scale.md,
-  Motion) before a row it crosses takes the highlight, and reaching the
-  detail cancels the wait, so the detail doesn't change under it.
-- Enter, a click on a row, or ArrowRight with the caret at the end of the
-  text crosses into the detail, at its pressed choice or its first. There
-  ArrowDown and ArrowUp move between choices, and ArrowLeft or a letter
-  comes back to the search.
-- Escape clears the search, then closes the popover. The search carries
-  `data-holds-escape` while it has text (popovers.md).
+- Focus starts in the search and stays there. On a touch screen the list
+  takes focus instead, so the keyboard doesn't cover it.
+- One highlight follows the pointer and the arrow keys: ArrowDown and
+  ArrowUp move between rows, ArrowRight (with the caret at the end of the
+  text) and ArrowLeft between a row's choices. It opens on the first row,
+  at its pressed choice or its first.
+- Only the lit row shows its choices, as words. The lit choice is a filled
+  chip with an edge. A click anywhere on a row takes the choice the
+  pointer is over, or nearest; Enter takes the lit one. A tap on an unlit
+  row lights it first.
+- The editor closes on its X, Escape, or a click elsewhere in the list,
+  none of which takes anything; Enter or its check submits. Opened by the
+  pointer it slides in over 160ms; opened by the keyboard it is instant.
+- An error under a row is part of that row: the row grows to hold it and
+  the list scrolls it into view.
+- Escape clears the search, then closes the popover (popovers.md).
 - Its height at open is the least it keeps, so a search that narrows the
   list never pulls the popover's edge in ([rows.md](rows.md#nothing-moves)).
-  The list scrolls inside a 420px cap.
-- Under 520px wide, as on a phone, the detail stacks under the list. The
-  people pane is capped at the smaller of 240px and 35% of the viewport
-  height, leaving room to reach the amount choices. Rows
-  and choices are 44px on touch, and the search's 16px text keeps the page
-  from zooming.
+  The list scrolls inside a 320px cap.
+- Rows and choices are 44px on touch, and the search's 16px text keeps the
+  page from zooming.
 
 ```tsx
 // Correct (share-field.tsx)
-<SearchListDetail
+<SearchListChoices
   label="Who is this for"
   placeholder="Find or add a person"
   createNoun="person"
-  value={share?.amount ? share.accountId : ""}
-  defaultHighlight={initial}
-  options={people.map((item) => ({
-    value: item.id,
-    label: item.name,
-    tag: isLinked(item) ? "On Caishen" : undefined,
-    amount: item.balance,
-  }))}
-  detail={(highlight) => ({
-    label: name ? `How much is for ${name}` : "How much",
-    title: name ?? "Choose who it’s for",
-    children: <DetailOption title="Half" detail={money(half)} … />,
-  })}
+  options={people.map((item) => ({ value: item.id, label: item.name }))}
+  choices={[
+    { value: "half", label: "Half" },
+    { value: "full", label: "All" },
+    { value: "fixed", label: "Custom" },
+  ]}
+  choice={(row, value) => ({ name: `Share ${words[value]} with ${nameOf(row)}` })}
+  onChoose={(row, value) => apply(row, value)}
+  editor={{ choice: "fixed", render: (row) => <CustomShare … /> }}
+  footer={shared ? { label: "Not shared", onSelect: clear } : undefined}
 />
 
-// Incorrect: the prototype's hand-built rail. Its own well, rows, keys and
-// Escape, borrowed from field.module.css and search-list.module.css
+// Incorrect: a hand-built list. Its own well, rows, keys and Escape,
+// borrowed from field.module.css and search-list.module.css
 <div className={field.well} data-well="">
   <input role="combobox" aria-expanded="true" className={field.input} … />
 </div>
-<div role="listbox">{people.map((item) => <div className={list.option} … />)}</div>
+<div role="grid">{people.map((item) => <div className={list.option} … />)}</div>
 ```
 
-**Decided** (share picker, from the prototype at `/playground/share-picker`,
-November 2026). The share picker is two panes: people on the left, how much
-for the highlighted one on the right, applied at once. The left pane is one
-flat list, the partner first with an "On Caishen" tag and balances beside
-names; no group headings or divider, and no footer: a new person comes
-only from a typed name, and Just mine is the right pane's last choice,
-shown only when the line has a share to clear, including bulk selections.
-The search placeholder is the prompt; there is no extra header. The right
-pane is the full name and the choices; no remembered-share hint, no balance
-line under the name and no note on who sees
-the share. Rejected: Baseline, the single column it replaces (a person in a
-search field, then the amounts under it), which costs a step for every
-share; and Inline, people that open in place in the list to show their
-amounts, which moves the rows under the open person.
+**Decided** (share dropdown, from the prototype at `/playground/share-split`,
+December 2026). Most shares are half with the same person, so the register's
+empty Share cell is that share: it reads "Jordan $71.50" on hover or focus
+and one click saves it. The usual person is the partner, or else whoever
+was shared with last. A chevron at the cell's far edge opens every other
+way: people by name in one flat list, with Half, All and Custom on the lit
+row as words, no amounts, and Custom typed in the row. The half the cell
+offered isn't offered again, and that person follows everyone else. Nothing
+marks who is on Caishen, since it changes nothing about a share. Not shared
+is a row under the people, shown only when there is a share to clear,
+including bulk selections. Rejected: the two-pane picker this replaces
+(people on the left, amounts for the highlighted one on the right), which
+took two decisions for the common half; a cell that only opened the
+dropdown; and amounts beside each choice, which made every row a row of
+figures.
