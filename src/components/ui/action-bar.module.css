@@ -1,16 +1,17 @@
 /* Sticks to the bottom of the scrolling register, centered, so it floats
    over the rows without leaving the list. The negative margin puts it 16px
-   from the panel's foot whether or not the list scrolls; the list's bottom
-   padding keeps the last row reachable above it. */
+   from the panel's foot whether or not the list scrolls. The slot keeps the
+   bar's height and a gap above it in the list, so scrolled to the end, the
+   last row clears the bar however tall it wraps. */
 .slot {
   position: sticky;
   z-index: 3;
   bottom: max(var(--space-card), env(safe-area-inset-bottom));
   display: flex;
   margin: auto 0 -56px;
+  padding-top: var(--space-card);
   align-items: flex-end;
   justify-content: center;
-  height: 0;
   pointer-events: none;
 }
 /* A popover surface. Its corners are a pill, concentric with the pill

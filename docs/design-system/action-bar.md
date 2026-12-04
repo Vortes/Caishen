@@ -82,9 +82,10 @@ Are any rows checked?
   `secondary`. `PartnerActions` supplies Categorize and the optional
   Open in account destination. Every action uses `Button size="sm"`.
 - Pass the bar through [`Register`'s `actionBar` prop](register.md).
-  The sticky `.slot` centers it at the scrolling register's foot;
-  `register.module.css` owns the flex column and bottom padding that leave
-  the last row reachable above the bar. Keep that layout in the Register.
+  The sticky `.slot` centers it at the scrolling register's foot and keeps
+  the bar's height in the list, so the last row scrolls clear of it;
+  `register.module.css` owns the flex column and bottom padding the slot's
+  negative margin counts on. Keep that layout in the Register.
 - The frame uses `--surface-raised`, `--border-strong`, `--shadow-drawer`
   and `--type-small`. The count uses tabular numbers. Destination names
   truncate at 18ch while their full label remains accessible.
