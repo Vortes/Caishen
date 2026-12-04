@@ -149,6 +149,8 @@
 .choicesSearch .input {
   cursor: text;
 }
+/* The grid: the rows that scroll, and the footer fixed under them. */
+.choicesList,
 .choicesBody {
   display: flex;
   flex: 1 1 auto;
@@ -336,7 +338,7 @@
   padding: 4px;
   border-top: 1px solid var(--border-subtle);
 }
-.choicesFooter > .choiceError {
+.choicesFooter .choiceError {
   padding: 6px 8px;
 }
 /* A list row as a button, lined up with the names above it. */

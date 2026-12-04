@@ -637,18 +637,44 @@ test("an empty list says why, and maxLength stops a typed name where it would be
 });
 
 // A picker whose New row adds the person as a choice is taken, and then
-// refuses the choice.
+// refuses the choice, by a click or from the editor.
 function Adding() {
   const [options, setOptions] = useState(people);
+  const refuse = (row: SearchListRow) => {
+    if (row.kind === "create")
+      setOptions([...options, { value: "new", label: row.name }]);
+    return "Save or cancel the open transaction first.";
+  };
   return (
     <Picker
       options={options}
-      onChoose={(row) => {
-        if (row.kind === "create")
-          setOptions([...options, { value: "new", label: row.name }]);
-        return "Save or cancel the open transaction first.";
+      onChoose={refuse}
+      editor={{
+        choice: "fixed",
+        render: (row) => <RefusedAmount row={row} onSubmit={refuse} />,
       }}
     />
+  );
+}
+
+function RefusedAmount({
+  row,
+  onSubmit,
+}: {
+  row: SearchListRow;
+  onSubmit: (row: SearchListRow) => string;
+}) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string>();
+  return (
+    <SearchListChoiceEditor
+      label={`${rowName(row)}’s share`}
+      submitLabel={`Share with ${rowName(row)}`}
+      error={error}
+      onSubmit={() => setError(onSubmit(row))}
+    >
+      <TextInput value={text} onChange={setText} />
+    </SearchListChoiceEditor>
   );
 }
 
@@ -656,6 +682,7 @@ test("what a New row was refused with stays with that person once they are in th
   const user = userEvent.setup();
   render(<Adding />);
   await user.click(screen.getByRole("button", { name: "Share" }));
+  const search = screen.getByRole("combobox", { name: "Who is this for" });
   await user.keyboard("Priya");
   expect(rowNames()).toEqual(["New person “Priya”"]);
 
@@ -666,6 +693,25 @@ test("what a New row was refused with stays with that person once they are in th
     within(screen.getByRole("row", { name: /^Priya/ })).getByRole("alert")
       .textContent,
   ).toBe("Save or cancel the open transaction first.");
+  expect(highlighted(search)).toBe("full with Priya");
+});
+
+test("an amount refused on a New row stays open, as typed, on that person's row", async () => {
+  const user = userEvent.setup();
+  render(<Adding />);
+  await user.click(screen.getByRole("button", { name: "Share" }));
+  await user.keyboard("Priya");
+  await user.click(screen.getByRole("button", { name: "fixed with Priya" }));
+  await user.keyboard("12{Enter}");
+
+  expect(rowNames()).toEqual(["Priya"]);
+  const row = within(screen.getByRole("row", { name: /^Priya/ }));
+  const amount = row.getByLabelText("Priya’s share");
+  expect(amount).toHaveProperty("value", "12");
+  expect(document.activeElement).toBe(amount);
+  expect(
+    row.getByText("Save or cancel the open transaction first."),
+  ).toBeDefined();
 });
 
 test("Enter that confirms composed text takes nothing", async () => {
@@ -731,16 +777,21 @@ test("a tap on a row that isn't lit only lights it, on its name or on a choice i
   expect(picked).toEqual(["full Mom"]);
 });
 
-test("the search names what it controls: the grid and the footer", async () => {
-  const { search } = await openPicker();
-  const controlled = (search.getAttribute("aria-controls") ?? "").split(" ");
+test("what the search highlights is always inside the grid it controls, the footer too", async () => {
+  const { user, search } = await openPicker();
+  const grid = screen.getByRole("grid", { name: "Who is this for" });
+  expect(search.getAttribute("aria-controls")).toBe(grid.id);
 
-  expect(controlled).toContain(
-    screen.getByRole("grid", { name: "Who is this for" }).id,
+  // Up from the first row stays; down past the last reaches the footer.
+  await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
+  const active = document.getElementById(
+    search.getAttribute("aria-activedescendant") ?? "",
   );
-  expect(controlled).toContain(
-    screen.getByRole("button", { name: "Not shared" }).id,
-  );
+  expect(active).toBe(screen.getByRole("button", { name: "Not shared" }));
+  expect(grid.contains(active)).toBe(true);
+  expect(
+    active?.closest('[role="gridcell"]')?.closest('[role="row"]'),
+  ).not.toBeNull();
 });
 
 test("with no rows and no footer, the search controls nothing and isn't expanded", async () => {

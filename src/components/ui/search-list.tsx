@@ -710,11 +710,9 @@ export function SearchListChoices({
       setActed(null);
     }
   };
-  // What the search points into: the grid while it has rows, and the footer.
-  const controlled = [
-    ...(entries.length > 0 ? [listId] : []),
-    ...(footer ? [rowId(FOOTER)] : []),
-  ];
+  // The grid is the rows and the footer under them, so whatever the search
+  // highlights is inside what it controls. With neither there is no grid.
+  const listed = keys.length > 0;
 
   return (
     <div ref={frame} tabIndex={-1} className={styles.choicesFrame}>
@@ -725,8 +723,8 @@ export function SearchListChoices({
             role="combobox"
             aria-label={label}
             // The list is always showing, while there is anything in it.
-            aria-expanded={controlled.length > 0}
-            aria-controls={controlled.join(" ") || undefined}
+            aria-expanded={listed}
+            aria-controls={listed ? listId : undefined}
             aria-haspopup="grid"
             aria-autocomplete="list"
             aria-activedescendant={
@@ -756,161 +754,178 @@ export function SearchListChoices({
           />
         </div>
       </div>
-      <div ref={lockHeight} className={styles.choicesBody}>
-        {entries.length === 0 ? (
-          <p className={styles.empty}>
-            {normalize(query) ? `No matches for “${normalize(query)}”` : empty}
-          </p>
-        ) : (
-          <div
-            id={listId}
-            role="grid"
-            aria-label={label}
-            className={styles.choicesGrid}
-            style={{ "--choices": choices.length } as CSSProperties}
-            // Keeps focus in the search, or in an open editor, while the
-            // pointer picks.
-            onMouseDown={(event) => {
-              if (!(event.target as Element).closest("[data-choice-editor]"))
-                event.preventDefault();
-            }}
-          >
-            {entries.map((entry) => {
-              const isEditing = entry === editingEntry;
-              const lit = entry.key === currentKey && !editingEntry;
-              return (
-                <div
-                  // The New row's person keeps its row, and so the editor
-                  // open in it.
-                  key={entry.key === heir ? CREATE : entry.key}
-                  id={rowId(entry.key)}
-                  role="row"
-                  className={styles.choicesRow}
-                  data-active={lit ? "" : undefined}
-                  data-editing={isEditing ? "" : undefined}
-                  data-instant={isEditing && editing?.instant ? "" : undefined}
-                  onPointerMove={(event) => {
-                    // A finger that shifts as it taps isn't pointing: the
-                    // tap decides.
-                    if (editingEntry || event.pointerType === "touch") return;
-                    const value =
-                      choiceAt(event.currentTarget, event.clientX) ??
-                      entry.cells[0]?.value;
-                    if (
-                      value !== undefined &&
-                      (currentKey !== entry.key || currentChoice !== value)
-                    )
-                      setActive({ key: entry.key, choice: value });
-                  }}
-                  // A click on the row takes the lit choice, like Enter. A
-                  // pointer that finds the row unlit, as after the arrow
-                  // keys moved the highlight away, takes what it is over. A
-                  // tap lights the row first, since its choices weren't
-                  // showing.
-                  onClick={(event) => {
-                    const first = entry.cells[0]?.value;
-                    if (first === undefined || isEditing) return;
-                    const under =
-                      choiceAt(event.currentTarget, event.clientX) ?? first;
-                    if (editingEntry) return leave(entry, under);
-                    if (lit && currentChoice !== undefined)
-                      take(entry, currentChoice);
-                    else if (tapped(event))
-                      setActive({ key: entry.key, choice: first });
-                    else take(entry, under);
-                  }}
-                >
-                  <span role="rowheader" className={styles.choicesName}>
-                    {entry.row.kind === "create" && (
-                      <PlusIcon size={13} strokeWidth={2.5} aria-hidden />
-                    )}
-                    <span className={styles.label}>
-                      {entry.row.kind === "create"
-                        ? `New ${createNoun} “${entry.row.name}”`
-                        : entry.row.option.label}
+      <div
+        id={listed ? listId : undefined}
+        role={listed ? "grid" : undefined}
+        aria-label={listed ? label : undefined}
+        className={styles.choicesList}
+      >
+        <div ref={lockHeight} className={styles.choicesBody}>
+          {entries.length === 0 ? (
+            <p className={styles.empty}>
+              {normalize(query)
+                ? `No matches for “${normalize(query)}”`
+                : empty}
+            </p>
+          ) : (
+            <div
+              role="rowgroup"
+              className={styles.choicesGrid}
+              style={{ "--choices": choices.length } as CSSProperties}
+              // Keeps focus in the search, or in an open editor, while the
+              // pointer picks.
+              onMouseDown={(event) => {
+                if (!(event.target as Element).closest("[data-choice-editor]"))
+                  event.preventDefault();
+              }}
+            >
+              {entries.map((entry) => {
+                const isEditing = entry === editingEntry;
+                const lit = entry.key === currentKey && !editingEntry;
+                return (
+                  <div
+                    // The New row's person keeps its row, and so the editor
+                    // open in it.
+                    key={entry.key === heir ? CREATE : entry.key}
+                    id={rowId(entry.key)}
+                    role="row"
+                    className={styles.choicesRow}
+                    data-active={lit ? "" : undefined}
+                    data-editing={isEditing ? "" : undefined}
+                    data-instant={
+                      isEditing && editing?.instant ? "" : undefined
+                    }
+                    onPointerMove={(event) => {
+                      // A finger that shifts as it taps isn't pointing: the
+                      // tap decides.
+                      if (editingEntry || event.pointerType === "touch") return;
+                      const value =
+                        choiceAt(event.currentTarget, event.clientX) ??
+                        entry.cells[0]?.value;
+                      if (
+                        value !== undefined &&
+                        (currentKey !== entry.key || currentChoice !== value)
+                      )
+                        setActive({ key: entry.key, choice: value });
+                    }}
+                    // A click on the row takes the lit choice, like Enter. A
+                    // pointer that finds the row unlit, as after the arrow
+                    // keys moved the highlight away, takes what it is over. A
+                    // tap lights the row first, since its choices weren't
+                    // showing.
+                    onClick={(event) => {
+                      const first = entry.cells[0]?.value;
+                      if (first === undefined || isEditing) return;
+                      const under =
+                        choiceAt(event.currentTarget, event.clientX) ?? first;
+                      if (editingEntry) return leave(entry, under);
+                      if (lit && currentChoice !== undefined)
+                        take(entry, currentChoice);
+                      else if (tapped(event))
+                        setActive({ key: entry.key, choice: first });
+                      else take(entry, under);
+                    }}
+                  >
+                    <span role="rowheader" className={styles.choicesName}>
+                      {entry.row.kind === "create" && (
+                        <PlusIcon size={13} strokeWidth={2.5} aria-hidden />
+                      )}
+                      <span className={styles.label}>
+                        {entry.row.kind === "create"
+                          ? `New ${createNoun} “${entry.row.name}”`
+                          : entry.row.option.label}
+                      </span>
                     </span>
-                  </span>
-                  {entry.cells.map((cell) => (
-                    <span
-                      key={cell.value}
-                      role="gridcell"
-                      data-choice={cell.value}
-                      style={{ gridColumn: cell.column }}
-                    >
-                      <button
-                        type="button"
-                        id={choiceId(entry.key, cell.value)}
-                        className={styles.choice}
-                        // Focus stays in the search, or the editor.
-                        tabIndex={-1}
-                        aria-label={cell.name}
-                        aria-pressed={cell.pressed}
-                        data-active={
-                          lit && currentChoice === cell.value ? "" : undefined
-                        }
-                        disabled={isEditing}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          if (editingEntry) leave(entry, cell.value);
-                          // The choice an unlit row shows is lit by a tap
-                          // too, before a tap takes it.
-                          else if (!lit && tapped(event))
-                            setActive({ key: entry.key, choice: cell.value });
-                          else take(entry, cell.value);
-                        }}
+                    {entry.cells.map((cell) => (
+                      <span
+                        key={cell.value}
+                        role="gridcell"
+                        data-choice={cell.value}
+                        style={{ gridColumn: cell.column }}
                       >
-                        {cell.pressed && (
-                          <CheckIcon size={13} strokeWidth={2.5} aria-hidden />
-                        )}
-                        {cell.label}
-                      </button>
-                    </span>
-                  ))}
-                  {isEditing && editor && (
-                    <EditorContext.Provider
-                      value={{ instant: editing?.instant ?? false, close }}
-                    >
-                      {editor.render(entry.row)}
-                    </EditorContext.Provider>
-                  )}
-                  {refusal && refused === entry.key && !isEditing && (
-                    <div ref={reveal} className={styles.choiceError}>
-                      <FormError>{refusal.message}</FormError>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                        <button
+                          type="button"
+                          id={choiceId(entry.key, cell.value)}
+                          className={styles.choice}
+                          // Focus stays in the search, or the editor.
+                          tabIndex={-1}
+                          aria-label={cell.name}
+                          aria-pressed={cell.pressed}
+                          data-active={
+                            lit && currentChoice === cell.value ? "" : undefined
+                          }
+                          disabled={isEditing}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (editingEntry) leave(entry, cell.value);
+                            // The choice an unlit row shows is lit by a tap
+                            // too, before a tap takes it.
+                            else if (!lit && tapped(event))
+                              setActive({ key: entry.key, choice: cell.value });
+                            else take(entry, cell.value);
+                          }}
+                        >
+                          {cell.pressed && (
+                            <CheckIcon
+                              size={13}
+                              strokeWidth={2.5}
+                              aria-hidden
+                            />
+                          )}
+                          {cell.label}
+                        </button>
+                      </span>
+                    ))}
+                    {isEditing && editor && (
+                      <EditorContext.Provider
+                        value={{ instant: editing?.instant ?? false, close }}
+                      >
+                        {editor.render(entry.row)}
+                      </EditorContext.Provider>
+                    )}
+                    {refusal && refused === entry.key && !isEditing && (
+                      <div ref={reveal} className={styles.choiceError}>
+                        <FormError>{refusal.message}</FormError>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        {footer && (
+          <div role="rowgroup" className={styles.choicesFooter}>
+            <div role="row">
+              <div role="gridcell">
+                {refusal?.key === FOOTER && (
+                  <div className={styles.choiceError}>
+                    <FormError>{refusal.message}</FormError>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  id={rowId(FOOTER)}
+                  className={styles.footerRow}
+                  // Focus stays in the search.
+                  tabIndex={-1}
+                  data-active={
+                    currentKey === FOOTER && !editingEntry ? "" : undefined
+                  }
+                  onMouseDown={(event) => event.preventDefault()}
+                  onPointerMove={() => {
+                    if (currentKey !== FOOTER && !editingEntry)
+                      setActive({ key: FOOTER, choice: "" });
+                  }}
+                  onClick={undo}
+                >
+                  {footer.label}
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
-      {footer && (
-        <div className={styles.choicesFooter}>
-          {refusal?.key === FOOTER && (
-            <div className={styles.choiceError}>
-              <FormError>{refusal.message}</FormError>
-            </div>
-          )}
-          <button
-            type="button"
-            id={rowId(FOOTER)}
-            className={styles.footerRow}
-            // Focus stays in the search.
-            tabIndex={-1}
-            data-active={
-              currentKey === FOOTER && !editingEntry ? "" : undefined
-            }
-            onMouseDown={(event) => event.preventDefault()}
-            onPointerMove={() => {
-              if (currentKey !== FOOTER && !editingEntry)
-                setActive({ key: FOOTER, choice: "" });
-            }}
-            onClick={undo}
-          >
-            {footer.label}
-          </button>
-        </div>
-      )}
     </div>
   );
 }

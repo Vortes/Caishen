@@ -177,7 +177,9 @@ Nothing else exists.
   the row instead of applying. `render` returns a
   `SearchListChoiceEditor`.
 - `footer: { label, onSelect }`: a row under the list that undoes the
-  choices ("Not shared"). Pass it only when there is something to undo.
+  choices ("Not shared"). Pass it only when there is something to undo. It
+  stays put while the rows scroll, and is a row of the same grid, so the
+  highlight a screen reader follows never leaves what the search controls.
 - `createNoun`: a New row for a typed name no option has ("New person
   “Priya”"). Nothing is made until `onChoose` says so.
 
