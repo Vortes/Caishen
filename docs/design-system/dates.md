@@ -10,9 +10,9 @@ as Reflect's, is a [`Select`](selects.md).
 ## DateField
 
 `value` and `onChange(value)`, `today`, `min`, `max`, `name`, `disabled`,
-`readOnly`, `inputRef`. For a form that drives the calendar itself:
-`open` and `onOpenChange`, `handle`, `onPicked`, `onAdvance`. Nothing else
-exists.
+`readOnly`, `inputRef`, `compact`. For a form that drives the calendar
+itself: `open` and `onOpenChange`, `handle`, `onPicked`, `onAdvance`.
+Nothing else exists.
 
 - Values cross as `YYYY-MM-DD`. Text that isn't a date yet crosses as
   typed, so on submit the screen checks the value is a date, and an empty
@@ -41,6 +41,10 @@ What it does, with nothing for the screen to wire:
   `error` and wins over it.
 - A click or ArrowDown opens the calendar. Escape closes only the calendar.
   Enter with it open takes the typed date and never sends the form.
+- `compact` is for a column only as wide as a register row's "Nov 22", as
+  in the transaction editor. In a well narrower than a full date it reads
+  "Nov 2", with no icon; focused or with its calendar open, the well widens
+  over the field after it to the full date, typed and picked as above.
 - On a phone a calendar button replaces the icon, so the calendar opens
   without the software keyboard; a picked day returns focus to that
   button. The well is 44px with 16px text, as every field is.
