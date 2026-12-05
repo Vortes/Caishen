@@ -6,6 +6,22 @@ import {
 export const shellPath = "/app";
 // Where the shell test server leaves the emails it would have sent.
 export const outboxPath = ".next/cache/playwright/outbox";
+// The specs run against a production build, the app as Vercel serves it.
+// A development server compiles each page the first time a spec opens it,
+// and specs spent much of their time waiting on that. tsconfig.json includes
+// this folder's types, so a build doesn't rewrite it.
+export const buildDir = ".next/cache/e2e-build";
+
+export function serverCommand({
+  hostname,
+  port,
+}: {
+  hostname: string;
+  port: string;
+}) {
+  // `check` lints in CI already.
+  return `npm run build -- --no-lint && npm run start -- --hostname ${hostname} --port ${port}`;
+}
 
 // The specs create and delete financial data, so the database must be one
 // made for that: the Postgres `npm run test:e2e` starts for the run, or, when
