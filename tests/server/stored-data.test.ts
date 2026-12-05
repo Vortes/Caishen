@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { type ZodTypeAny } from "zod";
+import { Prisma } from "../../src/generated/prisma";
 import { rowDataSchemas } from "../../src/domain/row-schemas";
 import {
   counterpartyShareSchema,
@@ -183,15 +184,10 @@ function samples(column: string) {
   }));
 }
 void test("every Json column in the Prisma schema has a registered reader schema", () => {
-  const prisma = readFileSync(
-    new URL("../../prisma/schema.prisma", import.meta.url),
-    "utf8",
-  );
-  const json = [...prisma.matchAll(/model (\w+) \{([^}]*)\}/g)].flatMap(
-    ([, model, body]) =>
-      [...body!.matchAll(/^\s+(\w+)\s+Json\??(\s|$)/gm)].map(
-        ([, field]) => `${model}.${field}`,
-      ),
+  const json = Prisma.dmmf.datamodel.models.flatMap((model) =>
+    model.fields
+      .filter((field) => field.type === "Json")
+      .map((field) => `${model.name}.${field.name}`),
   );
   assert.deepEqual(
     json.sort(),

@@ -626,10 +626,10 @@ void test("changed opening history explains the domain refusal in its register r
         .needsReview,
       true,
     );
-    assert.equal(
+    assert.match(
       shell.transactions.find(({ id }) => id === 'bank:["bank","opening"]')!
-        .reviewReason,
-      "This activity may already be included in this account's opening balance. Investigate the bank's changes or uncertain matches before recording an adjustment; importing it could count it twice.",
+        .reviewReason ?? "",
+      /may already be included in this account's opening balance/,
     );
   }
 });

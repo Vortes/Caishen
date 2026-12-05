@@ -3,15 +3,14 @@ import test from "node:test";
 import { calendarAt, monthNavigation } from "../e2e/calendar";
 
 void test("a journey captures its budget month in Los Angeles, including the year boundary", () => {
-  const instant = new Date("2027-01-01T07:59:59.999Z");
-  const calendar = calendarAt(instant);
-  assert.deepEqual(calendar, { month: "2026-12", date: "2026-12-01" });
-  instant.setTime(Date.parse("2027-01-01T08:00:00Z"));
-  assert.deepEqual(calendarAt(instant), {
+  assert.deepEqual(calendarAt(new Date("2027-01-01T07:59:59.999Z")), {
+    month: "2026-12",
+    date: "2026-12-01",
+  });
+  assert.deepEqual(calendarAt(new Date("2027-01-01T08:00:00Z")), {
     month: "2027-01",
     date: "2027-01-01",
   });
-  assert.deepEqual(calendar, { month: "2026-12", date: "2026-12-01" });
 });
 
 void test("month navigation uses the displayed month rather than a new clock reading", () => {

@@ -185,6 +185,53 @@ void test("daily email links to private persistent inbox and states actual fresh
   );
 });
 
+void test("daily email counts the inbox and dates the last update in the household's time zone", () => {
+  const unsubscribeUrl =
+    "https://caishen.example/api/email/unsubscribe?token=fixture-token";
+  for (const { inboxCount, subject, count, unsubscribe } of [
+    {
+      inboxCount: 0,
+      subject: "Your Caishen review inbox is clear",
+      count: "0 unresolved items are",
+      unsubscribe: true,
+    },
+    {
+      inboxCount: 1,
+      subject: "1 item to review in Caishen",
+      count: "1 unresolved item is",
+      unsubscribe: false,
+    },
+    {
+      inboxCount: 2,
+      subject: "2 items to review in Caishen",
+      count: "2 unresolved items are",
+      unsubscribe: true,
+    },
+  ]) {
+    const message = buildDailyReviewMessage({
+      appBaseUrl: "https://caishen.example",
+      inboxCount,
+      // 03:30 UTC on Oct 18 is still the evening of Oct 17 in Los Angeles.
+      latestSuccessfulSync: new Date("2026-10-18T03:30:00Z"),
+      timeZone: "America/Los_Angeles",
+      ...(unsubscribe ? { unsubscribeUrl } : {}),
+    });
+    assert.equal(message.subject, subject);
+    assert.ok(
+      message.text.startsWith(`${count} in your private review inbox.`),
+    );
+    assert.match(
+      message.text,
+      /Latest successful account update: Oct 17, 2026, 8:30\sPM\./,
+    );
+    if (unsubscribe)
+      assert.ok(
+        message.text.endsWith(`Turn off daily emails: ${unsubscribeUrl}`),
+      );
+    else assert.doesNotMatch(message.text, /unsubscribe/);
+  }
+});
+
 void test("Resend adapter sends only to the specified address with the daily idempotency key", async () => {
   let called = 0;
   const fakeFetch: typeof fetch = async (url, init) => {
