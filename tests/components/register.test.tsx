@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import {
   addMember,
   createBook,
@@ -110,7 +110,7 @@ test("a card's Starting Balance has no category, can be edited and deleted, and 
   expect(await findRow("Corrected balance")).toBeTruthy();
 });
 
-test("Starting Balances follow account and search filters, including zero balances from earlier months", async () => {
+test("All accounts lists Starting Balances from every month, including zero balances, and search narrows them", async () => {
   let book = createBook("owner", "Opening balances", "2026-09");
   book = execute(book, "owner", {
     type: "account.add",
@@ -138,10 +138,10 @@ test("Starting Balances follow account and search filters, including zero balanc
     }),
   ).toBeTruthy();
   expect(
-    screen.queryByRole("button", {
+    screen.getByRole("button", {
       name: /Starting Balance.*Category not needed/,
     }),
-  ).toBeNull();
+  ).toBeTruthy();
   const search = screen.getByPlaceholderText("Search all accounts");
   await shell.user.type(search, "Travel card");
   const opening = screen.getByRole("button", {
@@ -172,7 +172,7 @@ test("Starting Balances follow account and search filters, including zero balanc
   ).toBeNull();
 });
 
-test("an account's register shows every month and today's balances, and leaving it returns to the plan's month", async () => {
+test("every register shows every month and today's balances, and leaving it returns to the plan's month", async () => {
   const shell = await renderShell({
     seedCommands: [
       purchase(),
@@ -194,11 +194,105 @@ test("an account's register shows every month and today's balances, and leaving 
   ).toBe("$975.00");
 
   await shell.user.click(screen.getByRole("link", { name: "All accounts" }));
+  expect(await findRow("Market")).toBeTruthy();
+  expect(await findRow("Coffee")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /choose a month/ })).toBeNull();
+
+  await shell.user.click(screen.getByRole("link", { name: "Plan" }));
   expect(
     screen.getByRole("button", { name: /November 2026, choose a month/ }),
   ).toBeTruthy();
-  expect(await findRow("Coffee")).toBeTruthy();
-  expect(screen.queryByText("Market", { exact: true })).toBeNull();
+});
+
+// Spread over October 1–19, Shop 001 the oldest and Shop 300 the newest.
+const shops = (count: number) =>
+  Array.from({ length: count }, (_, index) => {
+    const number = String(index + 1).padStart(3, "0");
+    const day = 1 + Math.floor((index * 19) / count);
+    return {
+      ...purchase(`shop-${number}`),
+      id: `seed-shop-${number}`,
+      date: `2026-10-${String(day).padStart(2, "0")}`,
+      payee: `Shop ${number}`,
+    };
+  });
+
+// jsdom lays nothing out, so the content panel reports a 440px viewport
+// (ten rows) and scrolls when asked to.
+function fakeViewport() {
+  let top = 0;
+  const main = (element: Element) => element.tagName === "MAIN";
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(
+    function (this: Element) {
+      return main(this) ? 440 : 0;
+    },
+  );
+  vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(function (
+    this: Element,
+  ) {
+    return main(this) ? top : 0;
+  });
+  const scrollTo = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    "scrollTo",
+  );
+  Object.defineProperty(Element.prototype, "scrollTo", {
+    configurable: true,
+    value(this: Element, options?: ScrollToOptions | number) {
+      if (!main(this) || typeof options !== "object") return;
+      top = options.top ?? top;
+      this.dispatchEvent(new Event("scroll"));
+    },
+  });
+  onTestFinished(() => {
+    if (scrollTo)
+      Object.defineProperty(Element.prototype, "scrollTo", scrollTo);
+    else Reflect.deleteProperty(Element.prototype, "scrollTo");
+  });
+}
+
+const shownRows = () =>
+  within(screen.getByRole("group", { name: "Transactions" })).queryAllByRole(
+    "checkbox",
+    { name: /^Select Shop/ },
+  );
+
+test("a long register keeps only the rows near the viewport in the page, and the arrow keys walk past them", async () => {
+  fakeViewport();
+  const shell = await renderShell({ seedCommands: shops(300) });
+  await shell.user.click(screen.getByRole("link", { name: "All accounts" }));
+  await shell.user.click(await findRow("Shop 300"));
+  expect(shownRows().length).toBeLessThan(60);
+  expect(screen.queryByText("Shop 001", { exact: true })).toBeNull();
+
+  // From another row, an arrow toward the selected one moves focus to it.
+  row("Shop 299").focus();
+  await shell.user.keyboard("{ArrowUp}");
+  expect(document.activeElement).toBe(row("Shop 300"));
+
+  for (let step = 0; step < 60; step++)
+    await shell.user.keyboard("{ArrowDown}");
+  expect((await findRow("Shop 240")).getAttribute("aria-current")).toBe("true");
+  expect(document.activeElement).toBe(row("Shop 240"));
+  expect(shownRows().length).toBeLessThan(60);
+});
+
+test("a jump to a transaction deep in a long register scrolls it to the middle, selected and focused", async () => {
+  fakeViewport();
+  const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+  window.history.replaceState(
+    null,
+    "",
+    "/app/accounts?month=2026-10&transaction=shop-001",
+  );
+  await renderShell({ seedCommands: shops(300), plan: false });
+  await screen.findByRole("heading", { name: "All accounts" });
+  const jumped = await findRow("Shop 001");
+  expect(jumped.getAttribute("aria-current")).toBe("true");
+  await waitFor(() => expect(document.activeElement).toBe(jumped));
+  expect(scrolled.mock.contexts.at(-1)).toBe(jumped);
+  expect(scrolled.mock.calls.at(-1)).toEqual([{ block: "center" }]);
+  expect(shownRows().length).toBeLessThan(60);
 });
 
 test.each(["pending", "posted"] as const)(

@@ -6,7 +6,6 @@ import {
   readyToAssign,
   reloadBudget,
   saved,
-  showMonth,
   transactions,
 } from "./shell-controls";
 
@@ -108,8 +107,6 @@ test("card debt and zero openings follow account, month, and search filters", as
   const openings = transactions(page).filter({ hasText: "Starting Balance" });
   await expect(openings).toHaveCount(3);
   await expect(openings.filter({ hasText: "Savings" })).toContainText("$0.00");
-  await page.getByRole("button", { name: "Next month", exact: true }).click();
-  await expect(openings).toHaveCount(0);
   const search = page.getByPlaceholder("Search all accounts");
   await search.fill("Starting Balance");
   await expect(openings).toHaveCount(3);
@@ -119,7 +116,6 @@ test("card debt and zero openings follow account, month, and search filters", as
   await search.fill("no-such-merchant");
   await expect(openings).toHaveCount(0);
   await search.clear();
-  await showMonth(page, budget.month);
   await expect(openings).toHaveCount(3);
 });
 

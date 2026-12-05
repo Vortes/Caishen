@@ -92,7 +92,7 @@ import {
 import styles from "./shell.module.css";
 import type { UpdatePreferences } from "~/components/entry/profile-preferences";
 
-const settingsTitles: Record<SettingsPage, string> = {
+export const settingsTitles: Record<SettingsPage, string> = {
   profile: "Profile",
   appearance: "Appearance",
   people: "People",
@@ -184,7 +184,7 @@ export function AppShell({
       ? accounts.find((item) => item.id === screen.accountId)
       : undefined;
   const everyMonth = showsEveryMonth(screen);
-  // An account's register shows today, so links out of it return to the
+  // A register shows today, so links out of it return to the
   // month the address kept.
   const addressMonth =
     (everyMonth ? budgetAddress.searchParams.get("month") : null) ??
@@ -842,16 +842,7 @@ export function AppShell({
                   {settingsOpen ? null : screen.type === "reflect" ? (
                     <ReportTabs value={reportKind} onChange={setReportKind} />
                   ) : everyMonth ? null : (
-                    <MonthNav
-                      month={data.month}
-                      onChange={(next) => {
-                        if (screen.type === "register") {
-                          setSelectedId(null);
-                          setChecked([]);
-                        }
-                        onMonthChange(next);
-                      }}
-                    />
+                    <MonthNav month={data.month} onChange={onMonthChange} />
                   )}
                 </header>
 
@@ -1221,7 +1212,7 @@ function HeaderTitle({
 }
 
 // YNAB's report switcher. Both reports share the filters and drill level.
-function ReportTabs({
+export function ReportTabs({
   value,
   onChange,
 }: {

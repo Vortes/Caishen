@@ -9,10 +9,11 @@ export type Screen =
 
 export type SettingsPage = "profile" | "appearance" | "people";
 
-// One account's register is its whole history, like a bank statement, so it
-// has no month to pick and its balances are today's.
+// A register is the whole history, like a bank statement, whether it shows
+// one account or all of them, so it has no month to pick and its balances
+// are today's.
 export function showsEveryMonth(screen: Screen | null) {
-  return screen?.type === "register" && screen.accountId !== null;
+  return screen?.type === "register";
 }
 
 const settingsPages: Record<SettingsPage, string> = {
