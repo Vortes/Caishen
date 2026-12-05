@@ -440,9 +440,18 @@ export function Register<Row extends { id: string }>({
                     Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)),
                   )
             ];
-          if (!next || next.id === selectedId) return;
-          anchor.current = next.id;
-          onSelect(next.id);
+          if (!next) return;
+          // Already selected: only focus moves, as it does to any row.
+          if (next.id === selectedId)
+            root.current
+              ?.querySelector<HTMLButtonElement>(
+                `[data-register-row="${CSS.escape(next.id)}"]`,
+              )
+              ?.focus();
+          else {
+            anchor.current = next.id;
+            onSelect(next.id);
+          }
           return;
         }
         moveSelection(event);
@@ -511,7 +520,7 @@ export function Register<Row extends { id: string }>({
             </button>
             {section.rows
               .filter((row) => section.open || row.id === editingId)
-              .map(renderRow)}
+              .map((row) => renderRow(row))}
           </div>
         ))}
       {windowed ? renderWindow() : ordinary.map((row) => renderRow(row))}

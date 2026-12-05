@@ -265,6 +265,11 @@ test("a long register keeps only the rows near the viewport in the page, and the
   expect(shownRows().length).toBeLessThan(60);
   expect(screen.queryByText("Shop 001", { exact: true })).toBeNull();
 
+  // From another row, an arrow toward the selected one moves focus to it.
+  row("Shop 299").focus();
+  await shell.user.keyboard("{ArrowUp}");
+  expect(document.activeElement).toBe(row("Shop 300"));
+
   for (let step = 0; step < 60; step++)
     await shell.user.keyboard("{ArrowDown}");
   expect((await findRow("Shop 240")).getAttribute("aria-current")).toBe("true");
