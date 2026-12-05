@@ -9,12 +9,47 @@ configure({ asyncUtilTimeout: 5_000 });
 
 // The component boundary excludes Clerk and the browser layout engine.
 // No browser process, application server, or database is started here.
-vi.mock("@clerk/nextjs", () => ({
-  useAuth: () => ({ isLoaded: true, userId: "owner" }),
-  // A signed-in user with no profile photo; the sidebar shows an initial.
-  useUser: () => ({ isLoaded: true, user: null }),
-  useClerk: () => ({ signOut: () => Promise.resolve() }),
-}));
+vi.mock("@clerk/nextjs", () => {
+  // The owner as Clerk loads them, with the fields the app reads: a name,
+  // one verified email, a password, and no profile photo, so the sidebar
+  // shows an initial.
+  const email = {
+    id: "idn_owner",
+    emailAddress: "owner@example.com",
+    verification: { status: "verified", strategy: "email_code" },
+  };
+  const user = {
+    id: "owner",
+    firstName: "Olivia",
+    lastName: "Owner",
+    fullName: "Olivia Owner",
+    primaryEmailAddressId: email.id,
+    primaryEmailAddress: email,
+    emailAddresses: [email],
+    passwordEnabled: true,
+    externalAccounts: [],
+    hasImage: false,
+    imageUrl: "https://img.clerk.com/default-avatar",
+  };
+  const clerk = {
+    user,
+    session: {
+      id: "sess_owner",
+      status: "active",
+      user,
+      getToken: () => Promise.resolve("session-token"),
+    },
+    signOut: () => Promise.resolve(),
+  };
+  return {
+    useAuth: () => ({ isLoaded: true, isSignedIn: true, userId: "owner" }),
+    useUser: () => ({ isLoaded: true, isSignedIn: true, user }),
+    useClerk: () => clerk,
+    // Nothing here asks to verify the user again, so an action runs as is.
+    useReverification: <A extends unknown[], R>(action: (...args: A) => R) =>
+      action,
+  };
+});
 
 vi.mock("next/navigation", async (importOriginal) => {
   const actual = await importOriginal<typeof NextNavigation>();

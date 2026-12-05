@@ -502,7 +502,7 @@ test("checking the bank again in the background leaves the ready accounts editab
   checks[1]!.resolve();
 });
 
-test("a failed bank update's status names the Plaid request id for support", async () => {
+test("a failed bank update's attention popover shows the connection's error", async () => {
   const bank = connection();
   bank.error =
     "Bank update failed. Reconnect or try again; previous records were preserved. (Plaid request id: req-7f3a)";

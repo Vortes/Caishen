@@ -122,6 +122,10 @@ export async function renderShell(
       reconnect?: (
         input: RouterInputs["budget"]["plaidReconnect"],
       ) => Answer<RouterOutputs["budget"]["plaidReconnect"]>;
+      // Records where Link ended; the server keeps it and answers nothing.
+      exit?: (
+        input: RouterInputs["budget"]["plaidLinkExit"],
+      ) => Answer<RouterOutputs["budget"]["plaidLinkExit"]>;
     };
     // Wait for the budget navigation; off for screens shown in its place.
     plan?: boolean;
@@ -212,6 +216,14 @@ export async function renderShell(
             throw new Error("Unexpected bank reconnect");
           return options.bankLink.reconnect(
             input as RouterInputs["budget"]["plaidReconnect"],
+          );
+        },
+        // No invitation was sent before.
+        "budget.invitation": () => null,
+        "budget.plaidLinkExit": (input) => {
+          if (!options.bankLink) throw new Error("Unexpected bank exit");
+          return options.bankLink.exit?.(
+            input as RouterInputs["budget"]["plaidLinkExit"],
           );
         },
         "budget.setupBankAccounts": (input) => {

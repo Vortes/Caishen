@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { TRPCError } from "@trpc/server";
-import { expect, test } from "vitest";
+import { useClerk } from "@clerk/nextjs";
+import { expect, test, vi } from "vitest";
 import { ZodError } from "zod";
 import { SyncError } from "~/components/sync/transport";
 import { CLIENT_FORMAT } from "~/domain/client-format";
@@ -154,6 +155,8 @@ test("a change the server can't read comes off the screen and isn't sent again",
 
 test("signing out elsewhere stops saving and asks to sign in, keeping the change on screen", async () => {
   controlClock();
+  // Clerk has no session left to renew.
+  vi.spyOn(useClerk().session!, "getToken").mockResolvedValue(null);
   const shell = await renderShell({
     execute: () => {
       throw new TRPCError({ code: "UNAUTHORIZED" });

@@ -2,7 +2,12 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { addMember, execute, personAccountId } from "~/domain/engine";
 import { withPeople } from "~/domain/people";
-import { budgetFixture, readyOverview, renderShell } from "./shell-harness";
+import {
+  budgetFixture,
+  readyOverview,
+  renderShell,
+  waitForSaves,
+} from "./shell-harness";
 
 const mom = personAccountId("mom");
 // The owner's budget with one person, Mom, and her paired envelope.
@@ -410,7 +415,7 @@ test("the partner takes the cell's one click, and under the other ways follows e
 });
 
 test("a repayment recorded from a person's register clears what they owe", async () => {
-  const { user } = await renderShell({ book: momOwes() });
+  const { user, reload } = await renderShell({ book: momOwes() });
   await user.click(sidebar().getByRole("link", { name: /^Mom/ }));
   expect(screen.getByText("Mom owes you").nextElementSibling?.textContent).toBe(
     "$20.00",
@@ -429,10 +434,17 @@ test("a repayment recorded from a person's register clears what they owe", async
       ?.textContent,
   ).toBe("$0.00");
   expect(screen.getByText("Repayment")).toBeTruthy();
+  await waitForSaves();
+  await reload();
+  await user.click(sidebar().getByRole("link", { name: /^Mom/ }));
+  expect(
+    screen.getByText("You and Mom are even").nextElementSibling?.textContent,
+  ).toBe("$0.00");
+  expect(screen.getByText("Repayment")).toBeTruthy();
 });
 
 test("a person is renamed from the People settings page", async () => {
-  const { user } = await renderShell({ book: momOwes() });
+  const { user, reload } = await renderShell({ book: momOwes() });
   await user.click(screen.getByRole("button", { name: "Component budget" }));
   await user.click(screen.getByRole("menuitem", { name: "Settings" }));
   await user.click(screen.getByRole("link", { name: "People" }));
@@ -447,20 +459,30 @@ test("a person is renamed from the People settings page", async () => {
 
   expect(await screen.findByText("Mother")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  await waitForSaves();
+  // A reload lands on the budget, where the sidebar names each person.
+  window.history.replaceState(null, "", "/app");
+  await reload();
+  expect(sidebar().getByRole("link", { name: /^Mother/ })).toBeTruthy();
+  expect(sidebar().queryByRole("link", { name: /^Mom/ })).toBeNull();
 });
 
-test("People settings invite through the household's one invitation, not from a person's row", async () => {
+test("People settings refuse to write an invitation to your own email", async () => {
   const { user } = await renderShell({ book: momOwes() });
   await user.click(screen.getByRole("button", { name: "Component budget" }));
   await user.click(screen.getByRole("menuitem", { name: "Settings" }));
   await user.click(screen.getByRole("link", { name: "People" }));
-  await screen.findByRole("heading", { name: "Other people" });
-  expect(
-    await screen.findByRole("button", { name: "Write invitation" }),
-  ).toBeTruthy();
+  const email = await screen.findByLabelText("Their email");
+  // The owner signs in as owner@example.com.
+  await user.type(email, " Owner@Example.com ");
+  await user.click(screen.getByRole("button", { name: "Write invitation" }));
 
-  expect(screen.getByRole("button", { name: "Rename" })).toBeTruthy();
+  expect(screen.getByText("That’s your own email. Enter theirs.")).toBeTruthy();
   expect(
-    screen.queryByRole("button", { name: /Invite to Caishen/ }),
+    screen.queryByRole("region", { name: "The card your partner receives" }),
   ).toBeNull();
+
+  await user.clear(email);
+  await user.type(email, "partner@example.com");
+  expect(screen.queryByText("That’s your own email. Enter theirs.")).toBeNull();
 });

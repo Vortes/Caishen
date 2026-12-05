@@ -16,6 +16,7 @@ import {
   findTransactionRow,
   readyOverview,
   renderShell,
+  waitForSaves,
   type Overview,
 } from "./shell-harness";
 
@@ -27,6 +28,27 @@ const withMom = (book: Book) =>
     accountId: personAccountId("mom"),
     name: "Mom",
   });
+
+// The imports the shell resolved and the bank facts it recorded for each,
+// by import.
+const resolvedImports = (shell: Awaited<ReturnType<typeof renderShell>>) =>
+  shell.resolveImport.mock.calls
+    .map(([input]) => input)
+    .sort((a, b) => a.logicalId.localeCompare(b.logicalId));
+
+const recorded = (logicalId: string, amount: number, extra = {}) => ({
+  connectionId: "bank",
+  logicalId,
+  expectedFingerprint: logicalId.padEnd(64, "0"),
+  expectedRevision: expect.any(Number) as number,
+  command: expect.objectContaining({
+    type: "transaction.upsert",
+    accountId: "checking",
+    date: "2026-10-12",
+    amount,
+    ...extra,
+  }) as unknown,
+});
 
 // Picks how much of it is a person's, on their row under "Who is this for".
 async function pickShare(
@@ -144,7 +166,7 @@ test("mixed selections offer Share for eligible purchases and leave transfers se
 test("sharing previews the whole selection before the server answers and restores only a refused import", async () => {
   const sending = deferred<void>();
   let refuse = true;
-  let imports = [
+  const imports = [
     bankImport("coffee", "Imported coffee", { amount: -2501 }),
     bankImport("lunch", "Imported lunch", { amount: -1501 }),
   ];
@@ -183,7 +205,6 @@ test("sharing previews the whole selection before the server answers and restore
         baseRevision: input.expectedRevision,
         clientId: "import",
       });
-      imports = imports.filter((item) => item.logicalId !== input.logicalId);
       return { ...result, resolved: true };
     },
   });
@@ -335,23 +356,15 @@ test("a rejected import also rolls back edits made to its preview instead of cre
 });
 
 test("the action bar fully reimburses unequal imports to someone else without requiring a purpose category", async () => {
-  let imports = [
+  const imports = [
     bankImport("coffee", "Imported coffee", { amount: -2501 }),
     bankImport("lunch", "Imported lunch", { amount: -1501 }),
   ];
-  const { user } = await renderShell({
+  const shell = await renderShell({
     book: withMom(budgetFixture()),
     overview: () => readyOverview({ imports }),
-    resolveImport: (input, server) => {
-      const result = server.execute("owner", {
-        command: input.command!,
-        baseRevision: input.expectedRevision,
-        clientId: "import",
-      });
-      imports = imports.filter((item) => item.logicalId !== input.logicalId);
-      return { ...result, resolved: true };
-    },
   });
+  const { user } = shell;
   await user.click(screen.getByRole("link", { name: "All accounts" }));
   await user.click(
     screen.getByRole("checkbox", { name: "Select Imported coffee" }),
@@ -393,27 +406,28 @@ test("the action bar fully reimburses unequal imports to someone else without re
       "Needs category",
     ),
   ).toBeNull();
+  await waitForSaves();
+  expect(resolvedImports(shell)).toEqual([
+    recorded("coffee", -2501, {
+      counterpartyShare: { accountId: "counterparty:person:mom", amount: 2501 },
+    }),
+    recorded("lunch", -1501, {
+      counterpartyShare: { accountId: "counterparty:person:mom", amount: 1501 },
+    }),
+  ]);
 });
 
 test("the action bar splits each uncategorized import and categorizes only the personal portions", async () => {
-  let imports = [
+  const imports = [
     bankImport("coffee", "Imported coffee", { amount: -2501 }),
     bankImport("lunch", "Imported lunch", { amount: -1501 }),
     bankImport("tiny", "One cent purchase", { amount: -1 }),
   ];
-  const { user } = await renderShell({
+  const shell = await renderShell({
     book: withMom(addMember(budgetFixture(), "anna", "Anna budget", "2026-10")),
     overview: () => readyOverview({ imports, partnerFirstName: "Anna" }),
-    resolveImport: (input, server) => {
-      const result = server.execute("owner", {
-        command: input.command!,
-        baseRevision: input.expectedRevision,
-        clientId: "import",
-      });
-      imports = imports.filter((item) => item.logicalId !== input.logicalId);
-      return { ...result, resolved: true };
-    },
   });
+  const { user } = shell;
   await user.click(screen.getByRole("link", { name: "All accounts" }));
   await user.click(
     screen.getByRole("checkbox", { name: "Select Imported coffee" }),
@@ -466,10 +480,16 @@ test("the action bar splits each uncategorized import and categorizes only the p
   const ledger = within(screen.getByRole("group", { name: "Anna ledger" }));
   expect(ledger.getByText("Imported coffee", { exact: true })).toBeTruthy();
   expect(ledger.getByText("Imported lunch", { exact: true })).toBeTruthy();
+  await waitForSaves();
+  expect(resolvedImports(shell)).toEqual([
+    recorded("coffee", -2501, { categoryId: "gifts" }),
+    recorded("lunch", -1501, { categoryId: "gifts" }),
+    recorded("tiny", -1, { categoryId: "gifts" }),
+  ]);
 });
 
 test("a refused shared import stays selected for retry while saved rows leave the selection", async () => {
-  let imports = [
+  const imports = [
     bankImport("coffee", "Imported coffee"),
     bankImport("lunch", "Imported lunch"),
   ];
@@ -490,7 +510,6 @@ test("a refused shared import stays selected for retry while saved rows leave th
         baseRevision: input.expectedRevision,
         clientId: "import",
       });
-      imports = imports.filter((item) => item.logicalId !== input.logicalId);
       return { ...result, resolved: true };
     },
   });
@@ -550,7 +569,7 @@ test("a refused shared import stays selected for retry while saved rows leave th
 });
 
 test("sharing a saved purchase and a bank import keeps keyboard focus and needs no category for full shares", async () => {
-  let imports = [bankImport("coffee", "Imported coffee", { amount: -1800 })];
+  const imports = [bankImport("coffee", "Imported coffee", { amount: -1800 })];
   const { user } = await renderShell({
     book: withMom(
       addMember(
@@ -574,15 +593,6 @@ test("sharing a saved purchase and a bank import keeps keyboard focus and needs 
       ),
     ),
     overview: () => readyOverview({ imports, partnerFirstName: "Anna" }),
-    resolveImport: (input, server) => {
-      const result = server.execute("owner", {
-        command: input.command!,
-        baseRevision: input.expectedRevision,
-        clientId: "import",
-      });
-      imports = [];
-      return { ...result, resolved: true };
-    },
   });
   await user.click(screen.getByRole("link", { name: "All accounts" }));
   await user.click(screen.getByRole("checkbox", { name: "Select Market" }));
@@ -622,7 +632,7 @@ test.each([
 ])(
   "a bank purchase in $kind (pending: $pending) carries its chosen share into the editor and becomes one shared purchase",
   async ({ pending, accountId }) => {
-    let imports = [
+    const imports = [
       bankImport("coffee", "Imported coffee", { pending, accountId }),
     ];
     const shell = await renderShell({
@@ -647,15 +657,6 @@ test.each([
         ),
       ),
       overview: () => readyOverview({ imports, partnerFirstName: "Anna" }),
-      resolveImport: (input, server) => {
-        const result = server.execute("owner", {
-          command: input.command!,
-          baseRevision: input.expectedRevision,
-          clientId: "import",
-        });
-        imports = [];
-        return { ...result, resolved: true };
-      },
     });
     await shell.user.click(
       within(
@@ -685,6 +686,28 @@ test.each([
     );
     await shell.user.click(form.getByRole("button", { name: "Save" }));
     await findToast("Saved Imported coffee");
+    expect(shell.resolveImport.mock.calls.map(([input]) => input)).toEqual([
+      {
+        connectionId: "bank",
+        logicalId: "coffee",
+        expectedFingerprint:
+          "coffee0000000000000000000000000000000000000000000000000000000000",
+        expectedRevision: expect.any(Number) as number,
+        command: expect.objectContaining({
+          type: "transaction.upsert",
+          accountId,
+          date: "2026-10-12",
+          amount: -2500,
+          payee: "Imported coffee",
+          categoryId: "gifts",
+          counterpartyShare: {
+            accountId: "counterparty:person:linked-anna",
+            amount: 1250,
+          },
+          status: pending ? "pending" : "posted",
+        }) as unknown,
+      },
+    ]);
     const saved = within(await findTransactionRow("Imported coffee"));
     expect(saved.getByText("Gifts", { exact: true })).toBeTruthy();
     expect(saved.getByLabelText(pending ? "Pending" : "Cleared")).toBeTruthy();
@@ -830,13 +853,30 @@ test("the selection's Share has no Not shared when nothing selected is shared", 
   expect(popover.queryByRole("button", { name: "Not shared" })).toBeNull();
 });
 
-test("the selection's Share offers Not shared once a selected line has a share to clear", async () => {
-  const { user } = await renderShell({ book: twoLines(true) });
+test("the selection's Not shared clears the share from every selected line that had one", async () => {
+  const { user, reload } = await renderShell({ book: twoLines(true) });
   const popover = await shareBoth(user);
-  await user.click(popover.getByRole("button", { name: "Not shared" }));
   expect(
-    within(screen.getByRole("form", { name: "Share transactions" })).getByText(
-      "Keep these just yours",
-    ),
+    screen.getByRole("button", { name: "Mom’s share of Tea: $5.00. Change" }),
   ).toBeTruthy();
+  await user.click(popover.getByRole("button", { name: "Not shared" }));
+  await user.click(
+    within(screen.getByRole("form", { name: "Share transactions" })).getByRole(
+      "button",
+      { name: "Share 2 transactions" },
+    ),
+  );
+  await waitForSaves();
+  await reload();
+  await user.click(screen.getByRole("link", { name: /^Checking/ }));
+  for (const payee of ["Tea", "Cake"]) {
+    expect(
+      within(await findTransactionRow(payee)).getByText("Gifts", {
+        exact: true,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: new RegExp(`share of ${payee}`) }),
+    ).toBeNull();
+  }
 });

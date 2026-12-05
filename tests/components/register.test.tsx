@@ -281,7 +281,7 @@ test.each([
               date: "2026-10-01",
             },
           ];
-    let imports: Overview["imports"] = [
+    const imports: Overview["imports"] = [
       {
         connectionId: "bank",
         logicalId: "imported-coffee",
@@ -314,7 +314,6 @@ test.each([
           refuse = false;
           throw new SyncError("rejected", "Your bank changed this import.");
         }
-        imports = [];
         return {
           ...server.execute("owner", {
             command: input.command!,
@@ -380,6 +379,26 @@ test.each([
     await shell.user.click(editor().getByRole("button", { name: "Save" }));
     expect(screen.queryByRole("form", { name: "Edit transaction" })).toBeNull();
     await findToast("Saved Neighborhood cafe");
+    // The refused save and its retry send the same edited import.
+    const edited = {
+      connectionId: "bank",
+      logicalId: "imported-coffee",
+      expectedFingerprint: "a".repeat(64),
+      expectedRevision: expect.any(Number) as number,
+      command: expect.objectContaining({
+        type: "transaction.upsert",
+        accountId,
+        date: "2026-10-10",
+        amount: -1875,
+        payee: "Neighborhood cafe",
+        categoryId: "gifts",
+        status,
+      }) as unknown,
+    };
+    expect(shell.resolveImport.mock.calls.map(([input]) => input)).toEqual([
+      edited,
+      edited,
+    ]);
     const saved = within(await findRow("Neighborhood cafe"));
     expect(saved.getByText("$18.75", { exact: true })).toBeTruthy();
     expect(saved.getByText("Gifts", { exact: true })).toBeTruthy();
