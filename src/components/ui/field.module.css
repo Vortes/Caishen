@@ -194,7 +194,9 @@
   position: relative;
   container-type: inline-size;
 }
-.well.date[data-compact]:is(:focus-within, [data-open]) {
+/* Only the typed input widens it, not the touch calendar button: that
+   button must stay under the finger until its tap lands. */
+.well.date[data-compact]:is(:has(.input:focus), [data-open]) {
   z-index: 1;
   width: 9rem;
 }
@@ -224,6 +226,24 @@
   .date[data-compact] .dateIcon,
   .date[data-compact] .dateTrigger {
     display: none;
+  }
+  /* On touch the whole short date is the calendar button, so a tap opens
+     the calendar without the software keyboard, as the button does in a
+     full well. */
+  @media (pointer: coarse) {
+    .date[data-compact] .input {
+      pointer-events: none;
+    }
+    .date[data-compact] .dateTrigger {
+      display: flex;
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+    }
+    .date[data-compact] .dateTrigger > * {
+      width: 100%;
+      height: 100%;
+    }
   }
 }
 .dateIcon {
