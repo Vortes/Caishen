@@ -92,7 +92,7 @@ import {
 import styles from "./shell.module.css";
 import type { UpdatePreferences } from "~/components/entry/profile-preferences";
 
-const settingsTitles: Record<SettingsPage, string> = {
+export const settingsTitles: Record<SettingsPage, string> = {
   profile: "Profile",
   appearance: "Appearance",
   people: "People",
@@ -1212,7 +1212,7 @@ function HeaderTitle({
 }
 
 // YNAB's report switcher. Both reports share the filters and drill level.
-function ReportTabs({
+export function ReportTabs({
   value,
   onChange,
 }: {

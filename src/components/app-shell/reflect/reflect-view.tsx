@@ -238,6 +238,39 @@ export function ReflectView({
   );
 }
 
+// Reflect as a reload opens it, before the budget has loaded: spending by
+// category, with its amounts as bones. The list sits here when the details
+// panel is closed, as in the report.
+export function ReflectSkeleton({ showList }: { showList: boolean }) {
+  return (
+    <div className={`${shell.list} ${styles.report}`}>
+      <div className={styles.headline}>
+        <div className={styles.headlineFigure}>
+          <span>Total spending</span>
+          <strong>
+            <Skeleton shape="figure" width={128} />
+          </strong>
+        </div>
+        <GroupingSwitch value="categories" onChange={() => undefined} />
+      </div>
+      <div className={styles.skeleton}>
+        <div
+          className={styles.chartBand}
+          data-kind="breakdown"
+          data-fill={!showList || undefined}
+        >
+          <BreakdownSkeleton fill={!showList} />
+        </div>
+        {showList && (
+          <div className={styles.section}>
+            <SpendingListSkeleton level="categories" />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function GroupingSwitch({
   value,
   onChange,
