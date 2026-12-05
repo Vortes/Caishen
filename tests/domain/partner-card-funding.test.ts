@@ -576,6 +576,9 @@ void test("what you spent on your partner's purchase is the same however it was 
   });
   const funded = spent(fundedGroceries());
 
+  // The glossary counts your share of a partner's purchase as personal
+  // spending, but Reflect leaves it out today.
+  assert.deepEqual(funded.reflect, []);
   assert.equal(funded.activity, -4_000);
   assert.deepEqual(funded.spentLastMonth, [4_000]);
   assert.deepEqual(spent(shortGroceries()), funded);

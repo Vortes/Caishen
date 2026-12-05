@@ -4,6 +4,7 @@ import { addMember, createBook, execute } from "../../src/domain/engine";
 import {
   classifyRegisterEntry,
   directEntryAccounts,
+  type EditCapability,
 } from "../../src/domain/register-entry";
 import { buildCommandCorpus } from "./fixtures/command-corpus";
 import { withPeople } from "../../src/domain/people";
@@ -25,20 +26,40 @@ void test("register entries name every transaction shape and its register edit c
     ...steps.flatMap(({ after }) => Object.values(after.budgets)),
     ...Object.values(refunded.budgets),
   ];
+  const editable = { ok: true, command: "transaction.upsert" } as const;
+  const engineWritten = {
+    ok: false,
+    reason: "This kind of transaction cannot be edited in the register",
+  } as const;
+  // A card credit entered from the bank inbox while pending stays editable
+  // until it posts.
+  const expected: Record<string, EditCapability> = {
+    adjustment: editable,
+    "card-payment": editable,
+    income: editable,
+    "loan-payment": editable,
+    purchase: editable,
+    refund: editable,
+    reimbursement: engineWritten,
+    "statement-credit pending": editable,
+    "statement-credit posted": engineWritten,
+    transfer: editable,
+  };
   const seen = new Set<string>();
-  {
-    for (const budget of budgets) {
-      for (const transaction of budget.transactions.filter(
-        (item) => !item.removed,
-      )) {
-        const entry = classifyRegisterEntry(budget, transaction);
-        assert.equal(entry.origin, "transaction");
-        if (entry.origin !== "transaction") continue;
-        seen.add(entry.shape.kind);
-        assert.equal(entry.shape.kind, transaction.kind);
-        if (entry.capabilities.edit.ok)
-          assert.equal(entry.capabilities.edit.command, "transaction.upsert");
-      }
+  for (const budget of budgets) {
+    for (const transaction of budget.transactions.filter(
+      (item) => !item.removed,
+    )) {
+      const entry = classifyRegisterEntry(budget, transaction);
+      assert.equal(entry.origin, "transaction");
+      if (entry.origin !== "transaction") continue;
+      assert.equal(entry.shape.kind, transaction.kind);
+      const key =
+        entry.shape.kind === "statement-credit"
+          ? `${entry.shape.kind} ${transaction.status}`
+          : entry.shape.kind;
+      seen.add(key);
+      assert.deepEqual(entry.capabilities.edit, expected[key], key);
     }
   }
   assert.deepEqual([...seen].sort(), [
@@ -49,7 +70,8 @@ void test("register entries name every transaction shape and its register edit c
     "purchase",
     "refund",
     "reimbursement",
-    "statement-credit",
+    "statement-credit pending",
+    "statement-credit posted",
     "transfer",
   ]);
 });

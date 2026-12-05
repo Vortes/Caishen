@@ -4,7 +4,6 @@ import {
   createBook,
   execute,
   projectBook,
-  bookSchema,
   type Command,
   type Book,
 } from "../../src/domain/engine";
@@ -157,14 +156,27 @@ void test("cash transfers conserve budget money and edit either side with one hi
       .amount,
     -5000,
   );
-  const redone = { book: undone.redo() };
-  assert.equal(
-    redone.book.budgets.owner!.transactions.find(
-      (item) => item.id === received.id,
-    )!.amount,
-    7501,
-  );
-  assert.doesNotThrow(() => bookSchema.parse(redone.book));
+  const redone = undone.redo();
+  const side = (id: string) => {
+    const transaction = redone.budgets.owner!.transactions.find(
+      (item) => item.id === id,
+    )!;
+    return {
+      amount: transaction.amount,
+      date: transaction.date,
+      revision: transaction.revision,
+    };
+  };
+  assert.deepEqual(side(sent.id), {
+    amount: -7501,
+    date: `${month}-11`,
+    revision: 2,
+  });
+  assert.deepEqual(side(received.id), {
+    amount: 7501,
+    date: `${month}-11`,
+    revision: 2,
+  });
 });
 
 void test("card payment edits preserve both IDs and consume reserve without new spending", () => {
@@ -385,7 +397,7 @@ void test("loan edits change confirmed principal and interest, and conversion re
 
 void test("self transfers, foreign accounts, and overdrawing confirmed loan principal are refused atomically", () => {
   const f = fixture();
-  const before = f.book;
+  const before = structuredClone(f.book);
   assert.throws(
     () => f.save({ transferAccountId: "checking" }),
     /different account/,
@@ -461,7 +473,7 @@ void test("rejection refuses approved selections, foreign IDs and agent decision
     reviewed: false,
   });
   const approved = f.save({ payee: "Reviewed", categoryId: "investing" });
-  const before = f.book;
+  const before = structuredClone(f.book);
   assert.throws(
     () =>
       f.run({
@@ -555,7 +567,7 @@ void test("bulk categorization updates both brokerage sides once and rolls back 
     -7000,
   );
   const internal = f.save({ transferAccountId: "savings" });
-  const before = f.book;
+  const before = structuredClone(f.book);
   assert.throws(
     () =>
       f.run({
