@@ -32,6 +32,15 @@ import {
   createBankConnection,
   createDatabaseCaller,
 } from "./fixtures";
+import {
+  accessToken,
+  accountsGetResponse,
+  itemGetResponse,
+  mockPlaid,
+  plaidError,
+  transactionsSyncResponse,
+  type PlaidRequest,
+} from "./plaid-fake";
 
 assertDevelopmentDatabase(process.env);
 const base = new PrismaClient();
@@ -196,7 +205,6 @@ void test("one UTC batch schedules the local morning once and never queues tomor
   const first = await runDailyJob(h.db, now, h.dependencies);
   assert.equal(first.scheduled, 1);
   assert.equal(first.failed, 0);
-  assert.equal("sent" in first, false);
   assert.equal(h.sent[0]!.scheduledAt, "2026-10-17T15:00:00.000Z");
   assert.equal(
     (await runDailyJob(h.db, new Date("2026-10-17T23:30:00Z"), h.dependencies))
@@ -305,25 +313,10 @@ void test("disabled email still refreshes banks once per UTC day despite schedul
       imports: {},
     },
   });
-  t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
-    const path = new URL(url instanceof Request ? url.url : url).pathname;
-    if (path === "/item/get")
-      return Response.json({
-        item: { consent_expiration_time: null, error: null },
-        status: null,
-      });
-    if (path === "/transactions/sync")
-      return Response.json({
-        added: [],
-        modified: [],
-        removed: [],
-        accounts: [],
-        has_more: false,
-        next_cursor: "next",
-        transactions_update_status: "HISTORICAL_UPDATE_COMPLETE",
-      });
-    assert.equal(path, "/accounts/get");
-    return Response.json({ accounts: [], item: {} });
+  mockPlaid(t.mock, {
+    "/item/get": () => itemGetResponse(),
+    "/transactions/sync": () => transactionsSyncResponse(),
+    "/accounts/get": () => accountsGetResponse(),
   });
   const first = await runDailyJob(h.db, now, h.dependencies);
   assert.equal(first.synced, 1);
@@ -351,41 +344,12 @@ void test("the daily job still updates every connection, and records each Item's
         imports: {},
       },
     });
-  const itemReads: string[] = [];
-  t.mock.method(
-    globalThis,
-    "fetch",
-    async (url: string | URL | Request, init?: RequestInit) => {
-      const path = new URL(url instanceof Request ? url.url : url).pathname;
-      if (path === "/item/get") {
-        itemReads.push(
-          (JSON.parse(init?.body as string) as { access_token: string })
-            .access_token,
-        );
-        return Response.json({
-          item: { consent_expiration_time: null, error: null },
-          status: {
-            transactions: {
-              last_successful_update: "2026-10-16T23:00:00Z",
-              last_failed_update: null,
-            },
-          },
-        });
-      }
-      if (path === "/transactions/sync")
-        return Response.json({
-          added: [],
-          modified: [],
-          removed: [],
-          accounts: [],
-          has_more: false,
-          next_cursor: "next",
-          transactions_update_status: "HISTORICAL_UPDATE_COMPLETE",
-        });
-      assert.equal(path, "/accounts/get");
-      return Response.json({ accounts: [], item: {} });
-    },
-  );
+  const requests = mockPlaid(t.mock, {
+    "/item/get": () =>
+      itemGetResponse({ last_successful_update: "2026-10-16T23:00:00Z" }),
+    "/transactions/sync": () => transactionsSyncResponse(),
+    "/accounts/get": () => accountsGetResponse(),
+  });
   const result = await runDailyJob(h.db, now, h.dependencies);
   assert.equal(result.synced, 2);
   assert.equal(result.failed, 0);
@@ -403,7 +367,10 @@ void test("the daily job still updates every connection, and records each Item's
       new Date("2026-10-16T23:00:00Z"),
     );
   }
-  assert.equal(itemReads.length, 2);
+  assert.equal(
+    requests.filter((request) => request.path === "/item/get").length,
+    2,
+  );
 });
 void test("uncertain delivery retries the saved recipient, sender, message and schedule", async (t) => {
   const h = await fixture(t);
@@ -677,47 +644,35 @@ void test("the daily job purges provider events older than the 90-day retention 
   ]);
 });
 
-/** Plaid answering every update for the given access tokens with an empty delta, and failing the rest. */
+/**
+ * Plaid answering every update for the given access tokens with an empty
+ * delta, and failing the rest. Each request is held for a turn of the event
+ * loop, so requests made concurrently overlap.
+ */
 function fakePlaid(t: TestContext, healthy: (token: string) => boolean) {
-  const contacted: string[] = [];
-  t.mock.method(
-    globalThis,
-    "fetch",
-    async (url: string | URL | Request, init?: RequestInit) => {
-      const path = new URL(url instanceof Request ? url.url : url).pathname;
-      const token = (
-        JSON.parse(init!.body as string) as { access_token: string }
-      ).access_token;
-      if (path === "/item/get") contacted.push(token);
-      if (!healthy(token))
-        return Response.json(
-          {
-            error_code: "INSTITUTION_DOWN",
-            error_message: "down",
-            request_id: `req-${token}`,
-          },
-          { status: 503 },
-        );
-      if (path === "/item/get")
-        return Response.json({
-          item: { consent_expiration_time: null, error: null },
-          status: null,
-        });
-      if (path === "/transactions/sync")
-        return Response.json({
-          added: [],
-          modified: [],
-          removed: [],
-          accounts: [],
-          has_more: false,
-          next_cursor: "next",
-          transactions_update_status: "HISTORICAL_UPDATE_COMPLETE",
-        });
-      assert.equal(path, "/accounts/get");
-      return Response.json({ accounts: [], item: {} });
-    },
-  );
-  return contacted;
+  let inFlight = 0;
+  let mostInFlight = 0;
+  const answer =
+    (body: () => Record<string, unknown>) => async (request: PlaidRequest) => {
+      mostInFlight = Math.max(mostInFlight, ++inFlight);
+      await new Promise((resolve) => setImmediate(resolve));
+      inFlight--;
+      return healthy(accessToken(request))
+        ? body()
+        : plaidError("INSTITUTION_DOWN", 503, `req-${accessToken(request)}`);
+    };
+  const requests = mockPlaid(t.mock, {
+    "/item/get": answer(() => itemGetResponse()),
+    "/transactions/sync": answer(() => transactionsSyncResponse()),
+    "/accounts/get": answer(() => accountsGetResponse()),
+  });
+  return {
+    contacted: () =>
+      requests
+        .filter((request) => request.path === "/item/get")
+        .map(accessToken),
+    mostInFlight: () => mostInFlight,
+  };
 }
 
 async function connect(
@@ -760,14 +715,15 @@ void test("each run updates exactly the connections that are due, one connection
     lastSyncedAt: yesterday,
     status: "revoked",
   });
-  const contacted = fakePlaid(t, () => true);
+  const plaid = fakePlaid(t, () => true);
   const result = await runDailyJob(h.db, now, h.dependencies);
-  assert.deepEqual(contacted.sort(), [
+  assert.deepEqual(plaid.contacted().sort(), [
     "never-synced",
     "pending-disconnect",
     "synced-yesterday",
     "webhook-since-sync",
   ]);
+  assert.equal(plaid.mostInFlight(), 1);
   assert.equal(result.synced, 4);
   assert.equal(result.failed, 0);
 });

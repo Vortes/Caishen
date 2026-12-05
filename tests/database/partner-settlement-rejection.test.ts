@@ -21,6 +21,13 @@ import { settleFromImports } from "../../src/server/services/partner-settlements
 import { replaceRows } from "../../src/server/storage/rows";
 import { encryptBankToken } from "../../src/server/token-crypto";
 import { withPeople } from "../../src/domain/people";
+import {
+  accountsGetResponse,
+  itemGetResponse,
+  mockPlaid,
+  plaidAccount,
+  transactionsSyncResponse,
+} from "./plaid-fake";
 
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
@@ -137,44 +144,22 @@ void test("rejecting a settlement returns both imports to review and later syncs
       (await bankInbox(db, anna)).map((item) => [item.payee, item.amount]),
       [["Venmo to Alan", -5_000]],
     );
-    mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
-      const path = new URL(input instanceof Request ? input.url : input)
-        .pathname;
-      const accounts = [
-        {
-          account_id: "provider-checking",
-          name: "Checking",
-          official_name: null,
-          mask: "1234",
-          type: "depository",
-          subtype: "checking",
-          balances: {
-            current: 1000,
-            available: 1000,
-            iso_currency_code: "USD",
-            unofficial_currency_code: null,
-          },
-        },
-      ];
-      return Response.json(
-        path === "/transactions/sync"
-          ? {
-              added: [],
-              modified: [],
-              removed: [],
-              accounts,
-              next_cursor: "next",
-              has_more: false,
-              transactions_update_status: "HISTORICAL_UPDATE_COMPLETE",
-            }
-          : {
-              accounts,
-              item: { institution_id: "test", institution_name: "Test" },
-            },
-      );
+    const accounts = [
+      plaidAccount({
+        account_id: "provider-checking",
+        mask: "1234",
+        balances: { current: 1000, available: 1000 },
+      }),
+    ];
+    mockPlaid(mock, {
+      "/item/get": () => itemGetResponse(),
+      "/transactions/sync": () => transactionsSyncResponse({ accounts }),
+      "/accounts/get": () => accountsGetResponse(accounts),
     });
     for (const userId of [alan, anna]) {
-      await syncBanks(db, userId);
+      assert.deepEqual((await syncBanks(db, userId)).outcomes, [
+        { connectionId: `connection-${userId}`, kind: "synced" },
+      ]);
       const state = await caller(userId).budget.state({ month: "2026-10" });
       assert.ok(state.view);
       assert.equal(

@@ -112,12 +112,15 @@ void test("the development banks expose linked accounts, attention states and an
 
 void test("demo banks stay offline during updates and can disconnect without Plaid", async (t) => {
   const { db, userId, api, month } = seedFixture(t);
-  t.mock.method(globalThis, "fetch", () =>
-    assert.fail("demo banks must not contact external services"),
-  );
+  const requests: unknown[] = [];
+  t.mock.method(globalThis, "fetch", (input: unknown) => {
+    requests.push(input);
+    throw new Error("demo banks must not contact external services");
+  });
   await seedDevelopmentDatabase(db, { userId });
   const before = await api.budget.state({ month });
   const updated = await api.budget.sync();
+  assert.deepEqual(requests, []);
   assert.equal(updated.imported, 0);
   assert.equal(updated.updated, 0);
   const state = await api.budget.state({ month });
