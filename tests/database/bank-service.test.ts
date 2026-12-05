@@ -327,11 +327,15 @@ const importFact = (id: string, pending = false) =>
   normalizePlaidTransaction({
     transaction_id: id,
     account_id: "provider-checking",
+    pending_transaction_id: null,
     pending,
     amount: 20,
     iso_currency_code: "USD",
+    unofficial_currency_code: null,
     date: "2026-10-20",
+    authorized_date: null,
     name: "Coffee shop",
+    merchant_name: null,
   });
 
 async function linkedHarness() {
@@ -415,11 +419,15 @@ void test("account revocation preserves existing inbox activity, blocks new impo
   const raw = (id: string, amount: unknown = 30) => ({
     transaction_id: id,
     account_id: "provider-checking",
+    pending_transaction_id: null,
     pending: false,
     amount,
     iso_currency_code: "USD",
+    unofficial_currency_code: null,
     date: "2026-10-21",
+    authorized_date: null,
     name: "New purchase",
+    merchant_name: null,
   });
   mockPlaid(async (url) => {
     if (requestUrl(url).pathname === "/accounts/get")
@@ -576,11 +584,15 @@ for (const mode of [
               {
                 transaction_id: later ? "new-purchase" : "replacement-history",
                 account_id: "replacement-checking",
+                pending_transaction_id: null,
                 pending: false,
                 amount: later ? 2 : 5,
                 iso_currency_code: "USD",
+                unofficial_currency_code: null,
                 date: later ? today : "2026-10-10",
+                authorized_date: null,
                 name: later ? "New purchase" : "Recorded purchase",
+                merchant_name: null,
               },
             ],
             modified: [],
@@ -863,6 +875,60 @@ async function duplicatedCards() {
   };
 }
 
+/** An Amex card as a live /accounts/get reports it. */
+const liveCard = (
+  accountId: string,
+  name: string,
+  mask: string,
+  current: number,
+  currency = "USD",
+) => ({
+  account_id: accountId,
+  name,
+  official_name: null,
+  mask,
+  type: "credit",
+  subtype: "credit card",
+  balances: {
+    current,
+    available: null,
+    iso_currency_code: currency,
+    unofficial_currency_code: null,
+  },
+});
+
+const amex = { institution_id: "ins-amex", institution_name: "Amex" };
+
+// The replacement Item, live, as duplicatedCards saved it.
+const replacementLive = {
+  item: amex,
+  accounts: [
+    liveCard("new-gold", "Gold", "1001", 435.08),
+    liveCard("new-platinum", "Platinum", "1007", 237.21),
+  ],
+};
+
+/**
+ * Plaid answering a duplicate repair: /accounts/get with `accounts` and
+ * /item/remove with success. Returns each request's path and access token.
+ */
+function mockRepairPlaid(accounts: unknown) {
+  const requests: [string, string][] = [];
+  mockPlaid(async (url, init) => {
+    const path = requestUrl(url).pathname;
+    requests.push([
+      path,
+      (JSON.parse(init!.body as string) as { access_token: string })
+        .access_token,
+    ]);
+    if (path === "/accounts/get") return Response.json(accounts);
+    if (path === "/item/remove")
+      return Response.json({ request_id: "remove-request" });
+    throw new Error("Unexpected provider request");
+  });
+  return requests;
+}
+
 async function sameConnectionDuplicateCards() {
   const h = await duplicatedCards();
   const original = bankAccountDetails((await h.saved()).imports).accounts[0]!;
@@ -915,36 +981,22 @@ async function sameConnectionDuplicateCards() {
       keepProviderAccountId: "old-gold",
       removeProviderAccountId: "new-gold",
     },
-    providerAccounts: [original, duplicate],
   };
 }
+
+// The same-connection Item, live: the original Gold and its duplicate.
+const sameConnectionLive = {
+  item: amex,
+  accounts: [
+    liveCard("old-gold", "Gold", "1001", 435.08),
+    liveCard("new-gold", "Gold", "1001", 435.08),
+  ],
+};
 
 void test("same-connection repair retires only the unused duplicate and preserves imports and kept history", async () => {
   const h = await sameConnectionDuplicateCards();
   const before = await h.state();
-  const paths: string[] = [];
-  mockPlaid(async (url) => {
-    paths.push(requestUrl(url).pathname);
-    if (requestUrl(url).pathname !== "/accounts/get")
-      throw new Error("Same-Item repair must never revoke the Item");
-    return Response.json({
-      item: { institution_id: "ins-amex", institution_name: "Amex" },
-      accounts: h.providerAccounts.map((account) => ({
-        account_id: account.accountId,
-        name: account.name,
-        official_name: account.officialName,
-        mask: account.mask,
-        type: account.type,
-        subtype: account.subtype,
-        balances: {
-          current: account.currentBalance,
-          available: account.availableBalance,
-          iso_currency_code: account.currency,
-          unofficial_currency_code: null,
-        },
-      })),
-    });
-  });
+  const requests = mockRepairPlaid(sameConnectionLive);
   const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
   assert.deepEqual(plan.accounts[0], {
     name: "Gold",
@@ -1012,34 +1064,12 @@ void test("same-connection repair retires only the unused duplicate and preserve
     providerRows.filter((row) => row.link && !row.link.unlinkedAt).length,
     1,
   );
-  assert.deepEqual(paths, ["/accounts/get"]);
+  assert.deepEqual(requests, [["/accounts/get", "private-access-token"]]);
 });
 
 void test("same-connection repair requires the current provider preview and retries one operation only once", async () => {
   const h = await sameConnectionDuplicateCards();
-  const paths: string[] = [];
-  mockPlaid(async (url) => {
-    paths.push(requestUrl(url).pathname);
-    if (requestUrl(url).pathname !== "/accounts/get")
-      throw new Error("Unexpected provider request");
-    return Response.json({
-      item: { institution_id: "ins-amex", institution_name: "Amex" },
-      accounts: h.providerAccounts.map((account) => ({
-        account_id: account.accountId,
-        name: account.name,
-        official_name: account.officialName,
-        mask: account.mask,
-        type: account.type,
-        subtype: account.subtype,
-        balances: {
-          current: account.currentBalance,
-          available: account.availableBalance,
-          iso_currency_code: account.currency,
-          unofficial_currency_code: null,
-        },
-      })),
-    });
-  });
+  const requests = mockRepairPlaid(sameConnectionLive);
   const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
   await db.bankAccount.update({
     where: {
@@ -1061,14 +1091,14 @@ void test("same-connection repair requires the current provider preview and retr
     /plan changed/i,
   );
   assert.deepEqual(await h.state(), before);
-  assert.deepEqual(paths, []);
+  assert.deepEqual(requests, []);
   const fresh = await banks.previewDuplicateBankRepair(db, alice, h.selection);
   input.expectedPlanHash = fresh.hash;
   const result = await banks.repairDuplicateBankAccounts(db, alice, input);
   const retry = await banks.repairDuplicateBankAccounts(db, alice, input);
   assert.equal(retry.revision, result.revision);
   assert.equal((await h.state()).revision, result.revision);
-  assert.deepEqual(paths, ["/accounts/get"]);
+  assert.deepEqual(requests, [["/accounts/get", "private-access-token"]]);
 });
 
 void test("same-connection repair refuses transaction, reconciliation, assignment, and reviewed-import activity on the removed account", async () => {
@@ -1178,23 +1208,7 @@ void test("same-connection repair refuses provider changes while its live check 
       },
       data: { name: "Changed during live check" },
     });
-    return Response.json({
-      item: { institution_id: "ins-amex", institution_name: "Amex" },
-      accounts: h.providerAccounts.map((account) => ({
-        account_id: account.accountId,
-        name: account.name,
-        official_name: account.officialName,
-        mask: account.mask,
-        type: account.type,
-        subtype: account.subtype,
-        balances: {
-          current: account.currentBalance,
-          available: account.availableBalance,
-          iso_currency_code: account.currency,
-          unofficial_currency_code: null,
-        },
-      })),
-    });
+    return Response.json(sameConnectionLive);
   });
   await assert.rejects(
     banks.repairDuplicateBankAccounts(db, alice, {
@@ -1202,7 +1216,7 @@ void test("same-connection repair refuses provider changes while its live check 
       operationId: randomUUID(),
       expectedPlanHash: plan.hash,
     }),
-    /changed.*preview/i,
+    /A bank connection changed/,
   );
   const after = await h.state();
   assert.equal(after.revision, before.revision);
@@ -1217,36 +1231,12 @@ void test("same-connection repair refuses provider changes while its live check 
 void test("repairing untouched duplicate cards keeps the original accounts and the newly discovered Platinum", async () => {
   const h = await duplicatedCards();
   const before = (await h.state()).view!.budget;
-  const paths: string[] = [];
-  mockPlaid(async (url: string | URL | Request) => {
-    paths.push(requestUrl(url).pathname);
-    if (requestUrl(url).pathname === "/accounts/get")
-      return Response.json({
-        item: { institution_id: "ins-amex", institution_name: "Amex" },
-        accounts: bankAccountDetails(h.replacement.imports).accounts.map(
-          (account) => ({
-            account_id: account.accountId,
-            official_name: account.officialName,
-            name: account.name,
-            mask: account.mask,
-            type: account.type,
-            subtype: account.subtype,
-            balances: {
-              current: account.currentBalance,
-              available: account.availableBalance,
-              iso_currency_code: account.currency,
-              unofficial_currency_code: null,
-            },
-          }),
-        ),
-      });
-    return Response.json({ removed: true });
-  });
+  const requests = mockRepairPlaid(replacementLive);
   const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
   assert.equal(plan.accounts.length, 1);
   assert.equal(plan.accounts[0]!.keepAccountId, "original-gold");
   assert.equal(plan.accounts[0]!.removeAccountId, "duplicate-gold");
-  assert.deepEqual(paths, []);
+  assert.deepEqual(requests, []);
   const input = {
     ...h.selection,
     operationId: randomUUID(),
@@ -1277,8 +1267,67 @@ void test("repairing untouched duplicate cards keeps the original accounts and t
     "new-gold": { accountId: "original-gold", startDate: "2026-10-01" },
     "new-platinum": { accountId: "personal-platinum", startDate: "2026-10-01" },
   });
-  assert.deepEqual(paths, ["/accounts/get", "/item/remove"]);
+  assert.deepEqual(requests, [
+    ["/accounts/get", "replacement-access"],
+    ["/item/remove", "private-access-token"],
+  ]);
 });
+
+for (const [change, live] of [
+  [
+    "a different balance",
+    {
+      item: amex,
+      accounts: [
+        liveCard("new-gold", "Gold", "1001", 400),
+        liveCard("new-platinum", "Platinum", "1007", 237.21),
+      ],
+    },
+  ],
+  [
+    "a different currency",
+    {
+      item: amex,
+      accounts: [
+        liveCard("new-gold", "Gold", "1001", 435.08, "CAD"),
+        liveCard("new-platinum", "Platinum", "1007", 237.21),
+      ],
+    },
+  ],
+  [
+    "a missing account",
+    {
+      item: amex,
+      accounts: [liveCard("new-platinum", "Platinum", "1007", 237.21)],
+    },
+  ],
+  [
+    "a different institution",
+    {
+      item: { institution_id: "ins-chase", institution_name: "Chase" },
+      accounts: [
+        liveCard("new-gold", "Gold", "1001", 435.08),
+        liveCard("new-platinum", "Platinum", "1007", 237.21),
+      ],
+    },
+  ],
+] as const)
+  void test(`duplicate repair keeps both connections when the replacement now reports ${change}`, async () => {
+    const h = await duplicatedCards();
+    const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
+    const before = await h.state();
+    const requests = mockRepairPlaid(live);
+    await assert.rejects(
+      banks.repairDuplicateBankAccounts(db, alice, {
+        ...h.selection,
+        operationId: randomUUID(),
+        expectedPlanHash: plan.hash,
+      }),
+      /replacement bank accounts changed\. Sync and preview the repair again/,
+    );
+    assert.deepEqual(requests, [["/accounts/get", "replacement-access"]]);
+    assert.deepEqual(await h.state(), before);
+  });
 
 void test("duplicate repair refuses a replacement without a matching balance and history snapshot", async () => {
   const h = await duplicatedCards();
@@ -1306,13 +1355,17 @@ void test("duplicate repair refuses a replacement without a matching balance and
 void test("duplicate repair keeps the old connection when the replacement cannot be reached", async () => {
   const h = await duplicatedCards();
   const before = await h.state();
-  const paths: string[] = [];
-  mockPlaid(async (url: string | URL | Request) => {
+  const requests: [string, string][] = [];
+  mockPlaid(async (url, init) => {
     const path = requestUrl(url).pathname;
-    paths.push(path);
+    requests.push([
+      path,
+      (JSON.parse(init!.body as string) as { access_token: string })
+        .access_token,
+    ]);
     return path === "/accounts/get"
       ? Response.json({ error_code: "INSTITUTION_DOWN" }, { status: 503 })
-      : Response.json({ removed: true });
+      : Response.json({ request_id: "remove-request" });
   });
   const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
   await assert.rejects(
@@ -1322,7 +1375,7 @@ void test("duplicate repair keeps the old connection when the replacement cannot
       expectedPlanHash: plan.hash,
     }),
   );
-  assert.deepEqual(paths, ["/accounts/get"]);
+  assert.deepEqual(requests, [["/accounts/get", "replacement-access"]]);
   assert.deepEqual(await h.state(), before);
 });
 
@@ -1835,8 +1888,15 @@ void test("the register can edit pending bank activity without clearing it or ch
   assert.equal(saved.categoryId, "dining");
   assert.equal(saved.status, "pending");
   assert.equal(saved.providerId, "pending-edit");
-  assert.equal(h.record.current.amountCents, 2000);
-  assert.equal(h.record.current.name, "Coffee shop");
+  const stored = (
+    await loadRows(db, (await readHouseholdRevision(db, alice))!.workspaceId)
+  ).find(
+    (row) => row.table === "bankImport" && row.data?.logicalId === h.record.id,
+  )!.data as { record: typeof h.record };
+  assert.equal(stored.record.current.amountCents, 2000);
+  assert.equal(stored.record.current.name, "Coffee shop");
+  assert.equal(stored.record.current.date, "2026-10-20");
+  assert.equal(stored.record.current.pending, true);
   assert.deepEqual(await bankInbox(h.db, alice), []);
 });
 
@@ -1943,8 +2003,11 @@ void test("an edited pending import posts to the same transaction and keeps the 
             pending: false,
             amount: 24,
             iso_currency_code: "USD",
+            unofficial_currency_code: null,
             date: "2026-10-20",
+            authorized_date: null,
             name: "Coffee shop final",
+            merchant_name: null,
           },
         ],
         modified: [],
@@ -2009,8 +2072,13 @@ void test("entering a pending bank transfer approves both sides without marking 
   const pair = transactions.filter(
     ({ linkedId }) => linkedId === purchase.linkedId,
   );
-  assert.equal(pair.length, 2);
-  assert.equal(pair[0]!.amount + pair[1]!.amount, 0);
+  assert.deepEqual(
+    pair.map(({ accountId, amount }) => [accountId, amount]).sort(),
+    [
+      ["cash", -2375],
+      ["savings", 2375],
+    ],
+  );
   assert.equal(
     pair.every((item) => item.status === "pending" && item.reviewed),
     true,
@@ -2150,7 +2218,9 @@ void test("first-connect inbox excludes unrecorded tombstones while preserving o
   );
   assert.equal(inbox[0]!.eligibility, "opening_snapshot_changed");
   assert.equal(
-    updated.records.length,
+    (
+      await loadRows(db, (await readHouseholdRevision(db, alice))!.workspaceId)
+    ).filter((row) => row.table === "bankImport" && row.data?.record).length,
     3,
     "technical history remains inspectable",
   );
@@ -2376,8 +2446,11 @@ for (const delivery of [
                   pending: false,
                   amount: 20,
                   iso_currency_code: "USD",
+                  unofficial_currency_code: null,
                   date: "2026-10-20",
+                  authorized_date: null,
                   name: "Coffee shop",
+                  merchant_name: null,
                 },
               ],
           modified: [],
@@ -2870,11 +2943,15 @@ async function persistentHarness(persistentAccountId?: string) {
                 {
                   transaction_id: "new-purchase",
                   account_id: "provider-checking-reissued",
+                  pending_transaction_id: null,
                   pending: false,
                   amount: 2,
                   iso_currency_code: "USD",
+                  unofficial_currency_code: null,
                   date: today,
+                  authorized_date: null,
                   name: "New purchase",
+                  merchant_name: null,
                 },
               ]
             : [],
@@ -3690,7 +3767,9 @@ const plaidTransaction = (overrides: Record<string, unknown> = {}) => ({
   iso_currency_code: "USD",
   unofficial_currency_code: null,
   date: "2026-10-20",
+  authorized_date: null,
   name: "Coffee shop",
+  merchant_name: null,
   ...overrides,
 });
 
@@ -3771,12 +3850,16 @@ void test("a non-USD transaction is quarantined for review while the rest of the
   assert.equal(requests.at(-1)!.cursor, "after-eur");
 });
 
-void test("malformed sync records are quarantined or skipped without blocking the cursor", async () => {
+void test("malformed sync records are quarantined or skipped without blocking the cursor", async (t) => {
   const h = await harness();
   await h.setMappings({
     "provider-checking": { accountId: "cash", startDate: "2026-10-01" },
   });
   mock.method(console, "warn", () => undefined);
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: new Date("2026-11-05T19:00:00.000Z"),
+  });
   const requests = syncPages([
     {
       added: [
@@ -3815,13 +3898,60 @@ void test("malformed sync records are quarantined or skipped without blocking th
   );
   assert.equal(
     quarantined.find((item) => item.logicalId.includes("bad-date"))!.date,
-    new Date().toISOString().slice(0, 10),
+    "2026-11-05",
   );
   assert.deepEqual(counts(await syncBanks(h.db, alice)), {
     imported: 0,
     updated: 0,
   });
   assert.equal(requests.at(-1)!.cursor, "after-malformed");
+});
+
+void test("a posted purchase authorized near a pending one at the same merchant is held for match review", async () => {
+  const h = await linkedHarness();
+  syncPages([
+    {
+      added: [
+        plaidTransaction({
+          transaction_id: "deli-pending",
+          pending: true,
+          amount: 12.5,
+          date: "2026-10-20",
+          authorized_date: "2026-10-20",
+          name: "CORNER DELI 0412",
+          merchant_name: "Corner Deli",
+        }),
+      ],
+      next_cursor: "pending",
+    },
+    {
+      added: [
+        // Posted nine days after the pending charge, authorized one day after.
+        plaidTransaction({
+          transaction_id: "deli-posted",
+          amount: 12.5,
+          date: "2026-10-29",
+          authorized_date: "2026-10-21",
+          name: "CORNER DELI SAN FRANCISCO",
+          merchant_name: "Corner Deli",
+        }),
+      ],
+      next_cursor: "posted",
+    },
+  ]);
+  await syncBanks(h.db, alice);
+  await syncBanks(h.db, alice);
+  assert.deepEqual(
+    (await bankInbox(h.db, alice)).map((item) => [
+      item.payee,
+      item.date,
+      item.needsMatchReview,
+    ]),
+    [
+      ["Corner Deli", "2026-10-20", false],
+      ["Corner Deli", "2026-10-29", true],
+    ],
+  );
 });
 
 void test("a quarantined transaction leaves review once the bank fixes, removes, or the user dismisses it", async () => {
@@ -7032,29 +7162,7 @@ void test("duplicate repair preserves older provider chains when it removes thei
     where: { id: ancestor.id },
     data: { status: "retired", supersededById: middleRetired.id },
   });
-  mockPlaid(async (url) =>
-    requestUrl(url).pathname === "/accounts/get"
-      ? Response.json({
-          item: { institution_id: "ins-amex", institution_name: "Amex" },
-          accounts: bankAccountDetails(h.replacement.imports).accounts.map(
-            (account) => ({
-              account_id: account.accountId,
-              name: account.name,
-              official_name: account.officialName,
-              mask: account.mask,
-              type: account.type,
-              subtype: account.subtype,
-              balances: {
-                current: account.currentBalance,
-                available: account.availableBalance,
-                iso_currency_code: account.currency,
-                unofficial_currency_code: null,
-              },
-            }),
-          ),
-        })
-      : Response.json({ removed: true }),
-  );
+  const requests = mockRepairPlaid(replacementLive);
   const selection = {
     retiredConnectionId: middle.id,
     replacementConnectionId: h.replacement.id,
@@ -7065,6 +7173,10 @@ void test("duplicate repair preserves older provider chains when it removes thei
     operationId: randomUUID(),
     expectedPlanHash: plan.hash,
   });
+  assert.deepEqual(requests, [
+    ["/accounts/get", "replacement-access"],
+    ["/item/remove", "intermediate-access"],
+  ]);
   const target = await db.bankAccount.findFirstOrThrow({
     where: { connectionId: h.replacement.id, providerAccountId: "new-gold" },
   });
@@ -7173,11 +7285,15 @@ void test("two overlapping updates of one connection commit once; the later is d
           {
             transaction_id: "overlap-coffee",
             account_id: "provider-checking",
+            pending_transaction_id: null,
             pending: false,
             amount: 4.5,
             iso_currency_code: "USD",
+            unofficial_currency_code: null,
             date: "2026-10-20",
+            authorized_date: null,
             name: "Coffee",
+            merchant_name: null,
           },
         ],
         modified: [],

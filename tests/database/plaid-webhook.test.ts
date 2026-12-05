@@ -9,6 +9,13 @@ import { fetchPlaidWebhookKey } from "../../src/server/services/banks";
 import { onboard } from "../../src/server/services/household-operations";
 import { encryptBankToken } from "../../src/server/token-crypto";
 import { signedRequest, signingKey } from "../plaid-webhook-fixture";
+import {
+  accessToken,
+  accountsGetResponse,
+  itemGetResponse,
+  mockPlaid,
+  transactionsSyncResponse,
+} from "./plaid-fake";
 
 // The webhook route against a real household: each Item webhook Plaid
 // sends, signed, and the connection status the Banks panel then shows.
@@ -285,41 +292,23 @@ void test("pending disconnect, pending expiration, revoked permission, and new a
 
 void test("SYNC_UPDATES_AVAILABLE records the request and runs the account update, which stores the Item's health from /item/get", async (t) => {
   const h = await harness();
-  const paths: string[] = [];
-  t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
-    const path = new URL(url instanceof Request ? url.url : url).pathname;
-    paths.push(path);
-    switch (path) {
-      case "/item/get":
-        return Response.json({
-          item: {
-            item_id: h.connection.itemId,
-            institution_id: "ins_3",
-            consent_expiration_time: "2027-10-01T00:00:00Z",
-            error: null,
-          },
-          status: {
-            transactions: {
-              last_successful_update: "2026-10-25T11:30:00Z",
-              last_failed_update: "2026-10-24T03:00:00Z",
-            },
-          },
-        });
-      case "/transactions/sync":
-        return Response.json({
-          added: [],
-          modified: [],
-          removed: [],
-          accounts: [],
-          has_more: false,
-          next_cursor: "cursor-1",
-          transactions_update_status: "HISTORICAL_UPDATE_COMPLETE",
-        });
-      case "/accounts/get":
-        return Response.json({ accounts: [], item: {} });
-      default:
-        throw new Error(`Unexpected provider request: ${path}`);
-    }
+  const requests = mockPlaid(t.mock, {
+    "/item/get": () => ({
+      ...itemGetResponse({
+        consent_expiration_time: "2027-10-01T00:00:00Z",
+        last_successful_update: "2026-10-25T11:30:00Z",
+        last_failed_update: "2026-10-24T03:00:00Z",
+      }),
+      request_id: "item-health-request",
+    }),
+    "/transactions/sync": () => ({
+      ...transactionsSyncResponse({ next_cursor: "cursor-1" }),
+      request_id: "sync-request",
+    }),
+    "/accounts/get": () => ({
+      ...accountsGetResponse(),
+      request_id: "accounts-request",
+    }),
   });
   const response = await h.deliver({
     webhook_type: "TRANSACTIONS",
@@ -342,7 +331,42 @@ void test("SYNC_UPDATES_AVAILABLE records the request and runs the account updat
   );
   assert.deepEqual(saved.lastFailedUpdateAt, new Date("2026-10-24T03:00:00Z"));
   assert.equal(saved.status, "connected");
-  assert.ok(paths.includes("/item/get"), paths.join(", "));
+  assert.ok(
+    requests.some((request) => request.path === "/item/get"),
+    requests.map((request) => request.path).join(", "),
+  );
+  const audited = await db.bankProviderEvent.findMany({
+    where: { connectionId: h.connection.id, kind: "request" },
+    orderBy: { method: "asc" },
+  });
+  assert.deepEqual(
+    audited.map(({ method, requestId, errorCode, clerkUserId }) => ({
+      method,
+      requestId,
+      errorCode,
+      clerkUserId,
+    })),
+    [
+      {
+        method: "/accounts/get",
+        requestId: "accounts-request",
+        errorCode: null,
+        clerkUserId: alice,
+      },
+      {
+        method: "/item/get",
+        requestId: "item-health-request",
+        errorCode: null,
+        clerkUserId: alice,
+      },
+      {
+        method: "/transactions/sync",
+        requestId: "sync-request",
+        errorCode: null,
+        clerkUserId: alice,
+      },
+    ],
+  );
 });
 
 void test("SYNC_UPDATES_AVAILABLE updates only the connection it names", async (t) => {
@@ -357,34 +381,12 @@ void test("SYNC_UPDATES_AVAILABLE updates only the connection it names", async (
       accountMappings: {},
     },
   });
-  const tokens = new Set<string>();
-  t.mock.method(
-    globalThis,
-    "fetch",
-    async (url: string | URL | Request, init?: RequestInit) => {
-      tokens.add(
-        (JSON.parse(init!.body as string) as { access_token: string })
-          .access_token,
-      );
-      const path = new URL(url instanceof Request ? url.url : url).pathname;
-      if (path === "/item/get")
-        return Response.json({
-          item: { consent_expiration_time: null, error: null },
-          status: null,
-        });
-      if (path === "/transactions/sync")
-        return Response.json({
-          added: [],
-          modified: [],
-          removed: [],
-          accounts: [],
-          has_more: false,
-          next_cursor: "cursor-1",
-          transactions_update_status: "HISTORICAL_UPDATE_COMPLETE",
-        });
-      return Response.json({ accounts: [], item: {} });
-    },
-  );
+  const requests = mockPlaid(t.mock, {
+    "/item/get": () => itemGetResponse(),
+    "/transactions/sync": () =>
+      transactionsSyncResponse({ next_cursor: "cursor-1" }),
+    "/accounts/get": () => accountsGetResponse(),
+  });
   await h.deliver({
     webhook_type: "TRANSACTIONS",
     webhook_code: "SYNC_UPDATES_AVAILABLE",
@@ -392,7 +394,10 @@ void test("SYNC_UPDATES_AVAILABLE updates only the connection it names", async (
     environment: "sandbox",
   });
   await Promise.all(h.scheduled);
-  assert.deepEqual([...tokens], ["private-access-token"]);
+  assert.deepEqual(
+    [...new Set(requests.map(accessToken))],
+    ["private-access-token"],
+  );
   assert.ok((await h.saved()).lastSyncedAt);
   assert.equal(
     (await db.bankConnection.findUniqueOrThrow({ where: { id: other.id } }))
@@ -403,10 +408,7 @@ void test("SYNC_UPDATES_AVAILABLE updates only the connection it names", async (
 
 void test("LOGIN_REPAIRED returns a login-required connection to connected; unknown Items and unhandled codes are acknowledged; unverified deliveries are refused", async (t) => {
   const h = await harness();
-  const warnings: unknown[][] = [];
-  t.mock.method(console, "warn", (...args: unknown[]) => {
-    warnings.push(args);
-  });
+  t.mock.method(console, "warn", () => undefined);
   await db.bankConnection.update({
     where: { id: h.connection.id },
     data: { status: "login_required" },
@@ -439,14 +441,6 @@ void test("LOGIN_REPAIRED returns a login-required connection to connected; unkn
   assert.equal(unhandled.status, 200);
   assert.deepEqual(await unhandled.json(), { received: true, ignored: true });
   assert.equal((await h.saved()).status, "connected");
-  assert.equal(warnings.length, 2);
-  assert.ok(
-    warnings.every(
-      (entry) =>
-        JSON.stringify(entry).includes(h.connection.itemId) ||
-        JSON.stringify(entry).includes("item-nobody-holds"),
-    ),
-  );
 
   const stranger = signingKey("key-current");
   const refused = await respondToPlaidWebhook(

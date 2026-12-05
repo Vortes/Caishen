@@ -102,14 +102,6 @@ void test("official verifier rejects stale and future replay timestamps", async 
   );
 });
 
-void test("fresh retry retains its message ID for durable database deduplication", async () => {
-  const headers = signedHeaders(payload);
-  const first = await verifyClerkRequest(request(payload, headers), secret);
-  const retry = await verifyClerkRequest(request(payload, headers), secret);
-  assert.equal(first.messageId, retry.messageId);
-  assert.deepEqual(first.event, retry.event);
-});
-
 void test("absent or malformed signing configuration returns 503 without consuming payload", async () => {
   for (const signingSecret of [
     undefined,

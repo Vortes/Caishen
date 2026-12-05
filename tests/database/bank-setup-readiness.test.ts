@@ -10,6 +10,14 @@ import { assertDevelopmentDatabase } from "../../src/server/dev/development-data
 import { bankSetupDate } from "../../src/server/services/bank-account-setup";
 import { encryptBankToken } from "../../src/server/token-crypto";
 import { createBankConnection, createHousehold } from "./fixtures";
+import {
+  accountsGetResponse,
+  itemGetResponse,
+  mockPlaid,
+  plaidAccount,
+  plaidTransaction,
+  transactionsSyncResponse,
+} from "./plaid-fake";
 
 assertDevelopmentDatabase(process.env);
 
@@ -34,20 +42,14 @@ function providerAccount(
   subtype = "credit card",
   current: number | null = 0,
 ) {
-  return {
+  return plaidAccount({
     account_id: accountId,
     name: accountId === "empty-card" ? "Amex EveryDay" : "Discover loan",
-    official_name: null,
     mask: "1004",
     type,
     subtype,
-    balances: {
-      current,
-      available: null,
-      iso_currency_code: "USD",
-      unofficial_currency_code: null,
-    },
-  };
+    balances: { current, available: null },
+  });
 }
 
 async function connection(t: TestContext) {
@@ -95,38 +97,19 @@ async function connection(t: TestContext) {
   };
 }
 
-// A healthy Item, as /item/get reports it during every account update.
-const itemResponse = () => ({
-  item: { consent_expiration_time: null, error: null },
-  status: {
-    transactions: { last_successful_update: null, last_failed_update: null },
-  },
-});
-
 function plaid(
   accounts: ReturnType<typeof providerAccount>[],
   sync: Record<string, unknown> = {},
 ) {
-  mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
-    const path = new URL(input instanceof Request ? input.url : input).pathname;
-    if (path === "/item/get") return Response.json(itemResponse());
-    if (path === "/accounts/get")
-      return Response.json({
-        accounts,
-        item: { institution_id: "fixture-bank", institution_name: "Bank" },
-      });
-    if (path === "/transactions/sync")
-      return Response.json({
-        accounts: [],
-        added: [],
-        modified: [],
-        removed: [],
-        next_cursor: "completed-history",
-        has_more: false,
-        transactions_update_status: "HISTORICAL_UPDATE_COMPLETE",
-        ...sync,
-      });
-    throw new Error(`Unexpected provider request: ${path}`);
+  mockPlaid(mock, {
+    "/item/get": () => itemGetResponse(),
+    "/accounts/get": () =>
+      accountsGetResponse(accounts, {
+        institution_id: "fixture-bank",
+        institution_name: "Bank",
+      }),
+    "/transactions/sync": () =>
+      transactionsSyncResponse({ next_cursor: "completed-history", ...sync }),
   });
 }
 
@@ -164,15 +147,13 @@ void test("an unchanged Business Platinum stays ready when another card advances
     accounts: [platinum, gold],
     next_cursor: "initial-history",
     added: [
-      {
+      plaidTransaction({
         transaction_id: "platinum-purchase",
         account_id: "business-platinum",
-        pending: false,
         date: h.today,
         name: "Business purchase",
         amount: 20,
-        iso_currency_code: "USD",
-      },
+      }),
     ],
   };
   plaid([platinum, gold], page);
@@ -186,15 +167,13 @@ void test("an unchanged Business Platinum stays ready when another card advances
   page.accounts = [gold];
   page.next_cursor = "gold-update";
   page.added = [
-    {
+    plaidTransaction({
       transaction_id: "gold-purchase",
       account_id: "gold",
-      pending: false,
       date: h.today,
       name: "Gold purchase",
       amount: 12.78,
-      iso_currency_code: "USD",
-    },
+    }),
   ];
   await h.caller.budget.sync();
   const refreshed = await h.state();
@@ -227,50 +206,32 @@ void test("an unchanged Business Platinum stays ready when another card advances
 void test("a card with stored history recovers lost readiness only from a matching full-history cursor", async (t) => {
   const h = await connection(t);
   const platinum = providerAccount("business-platinum");
-  const purchase = {
+  const purchase = plaidTransaction({
     transaction_id: "platinum-purchase",
     account_id: "business-platinum",
-    pending: false,
     date: h.today,
     name: "Business purchase",
     amount: 20,
-    iso_currency_code: "USD",
-  };
+  });
   let reconnecting = false;
   let historyCursor = "initial-history";
   let incrementalCursor = "initial-history";
-  mock.method(
-    globalThis,
-    "fetch",
-    async (input: string | URL | Request, init?: RequestInit) => {
-      const path = new URL(input instanceof Request ? input.url : input)
-        .pathname;
-      if (path === "/item/get") return Response.json(itemResponse());
-      if (path === "/accounts/get")
-        return Response.json({
-          accounts: [platinum],
-          item: {
-            institution_id: "amex",
-            institution_name: "American Express",
-          },
-        });
-      if (path !== "/transactions/sync")
-        throw new Error(`Unexpected provider request: ${path}`);
-      const body = init?.body;
-      assert.ok(typeof body === "string");
-      const request = JSON.parse(body) as { cursor?: string };
-      const fullHistory = !request.cursor;
-      return Response.json({
+  mockPlaid(mock, {
+    "/item/get": () => itemGetResponse(),
+    "/accounts/get": () =>
+      accountsGetResponse([platinum], {
+        institution_id: "amex",
+        institution_name: "American Express",
+      }),
+    "/transactions/sync": ({ body }) => {
+      const fullHistory = !body.cursor;
+      return transactionsSyncResponse({
         accounts: !reconnecting || fullHistory ? [platinum] : [],
         added: !reconnecting || fullHistory ? [purchase] : [],
-        modified: [],
-        removed: [],
         next_cursor: fullHistory ? historyCursor : incrementalCursor,
-        has_more: false,
-        transactions_update_status: "HISTORICAL_UPDATE_COMPLETE",
       });
     },
-  );
+  });
   await h.caller.budget.sync();
   await h.caller.budget.plaidReconnect({ connectionId: h.connectionId });
   reconnecting = true;
@@ -482,15 +443,13 @@ void test("new loan activity asks for confirmed principal and interest without b
   });
   page.next_cursor = "new-loan-activity";
   page.added = [
-    {
+    plaidTransaction({
       transaction_id: "loan-payment",
       account_id: "loan",
-      pending: false,
       date: h.today,
       name: "Loan payment",
       amount: -150,
-      iso_currency_code: "USD",
-    },
+    }),
   ];
   await h.caller.budget.sync();
   const saved = await h.state();

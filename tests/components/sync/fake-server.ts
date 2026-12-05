@@ -1,7 +1,9 @@
+import { TRPCError } from "@trpc/server";
 import {
   applyChangeSet,
   composeChangeSets,
   changeSetVisibleTo,
+  changesOnlyBudgetOf,
   executeRevert,
   rowsIn,
   stampChangeSet,
@@ -9,6 +11,8 @@ import {
 } from "~/domain/change-sets";
 import { canonicalJson } from "~/domain/canonical-json";
 import { rejectImportChange } from "~/domain/bank-import-rejection";
+import { MINIMUM_CLIENT_FORMAT } from "~/domain/client-format";
+import { prepareUserCommand } from "~/domain/user-command";
 import {
   AccountingError,
   addMember,
@@ -22,7 +26,6 @@ import {
 } from "~/domain/engine";
 import {
   bookToRows,
-  rowKeyParts,
   rowKey,
   type WireRow,
   diffRows,
@@ -52,14 +55,12 @@ type Operation = {
   changeSet: ChangeSet;
 };
 
-// Budget tables owned by one partner. Anything else is shared, and a command
-// that writes it can't be rebased onto a newer revision.
-const sharedTables = new Set([
-  "member",
-  "partnerEntry",
-  "partnerSettlement",
-  "partnerRequest",
-]);
+// The format number a browser's build starts with, as sync.pull reads it
+// (src/server/services/pull.ts).
+function clientFormat(build: string) {
+  const format = Number(/^(\d+):/.exec(build)?.[1]);
+  return Number.isSafeInteger(format) ? format : 0;
+}
 
 type WithoutId<T> = T extends unknown ? Omit<T, "id"> : never;
 
@@ -76,8 +77,8 @@ export class FakeServer {
   readonly executed: { actorId: string; input: ExecuteInput }[] = [];
   /** Runs as each command arrives, before the server applies it. */
   onExecute?: (input: ExecuteInput) => void;
-  /** Answers staleClient to any other build. */
-  requiredBuild?: string;
+  /** Pulls from a browser of an older format are answered staleClient. */
+  minimumFormat = MINIMUM_CLIENT_FORMAT;
   readonly pulls: { viewerId: string; input: PullInput }[] = [];
   /** Runs as each pull page is asked for, before the server reads it. */
   onPull?: (input: PullInput) => void;
@@ -210,44 +211,118 @@ export class FakeServer {
 
   /** A change made elsewhere: the partner, or another tab or device. */
   act(actorId: string, command: LedgerCommand): ChangeSet {
-    return this.write(actorId, command, this.revision).changeSet;
+    this.run(actorId, command, this.revision);
+    return this.operations.get(command.id)!.changeSet;
   }
 
   execute(actorId: string, input: ExecuteInput): ExecuteResult {
     this.executed.push({ actorId, input });
     this.onExecute?.(input);
-    const command = input.command;
+    return this.run(actorId, input.command, input.baseRevision);
+  }
+
+  // The server's executeCommand (src/server/services/household.ts).
+  private run(
+    actorId: string,
+    submitted: LedgerCommand,
+    baseRevision: number,
+  ): ExecuteResult {
+    const parsed = ledgerCommandSchema.safeParse(submitted);
+    // As tRPC turns away input that doesn't match budget.execute's schema.
+    if (!parsed.success)
+      throw new TRPCError({ code: "BAD_REQUEST", cause: parsed.error });
+    const command = parsed.data;
+    const budget = this.book().budgets[actorId];
+    if (this.withoutBudget.has(actorId) || !budget)
+      throw new SyncError("rejected", "Create your personal budget first.");
+    const hash = canonicalJson(submitted);
+    // A retry finds the household moved on, by the operation itself.
+    const stale = baseRevision !== this.revision;
     const previous = this.operations.get(command.id);
-    if (previous) {
-      if (previous.hash !== canonicalJson(command))
-        throw new SyncError(
-          "rejected",
-          "This operation ID has already been used with different details.",
-          this.revision,
-        );
-      return {
-        revision: previous.revision,
-        changeSet: this.keepsChangeSets
-          ? changeSetVisibleTo(previous.changeSet, actorId)
-          : null,
-        rebased: false,
-      };
+    if (stale && previous) return this.earlier(previous, actorId, hash);
+    if (baseRevision > this.revision)
+      throw new SyncError(
+        "conflict",
+        "Your budget changed. Refresh before saving.",
+        this.revision,
+      );
+    let changeSet: ChangeSet;
+    try {
+      if (command.type === "revert") {
+        const target = this.operations.get(command.targetOperationId);
+        if (target?.actorId !== actorId)
+          throw new AccountingError("Undo access denied");
+        if (!this.keepsChangeSets)
+          throw new AccountingError("This is too long ago to undo");
+        changeSet = executeRevert(
+          this.rows,
+          command,
+          target.changeSet,
+        ).changeSet;
+      } else
+        changeSet = executeWithChanges(
+          this.book(),
+          actorId,
+          prepareUserCommand(budget, command),
+          "user",
+          submitted,
+        ).changeSet;
+    } catch (error) {
+      if (!(error instanceof AccountingError) && !isZodError(error))
+        throw error;
+      throw new SyncError(
+        command.type === "revert" ? "revertRefused" : "rejected",
+        error instanceof AccountingError
+          ? error.message
+          : "Check the entered values.",
+        this.revision,
+      );
     }
-    const written = this.write(actorId, command, input.baseRevision);
+    if (stale && !changesOnlyBudgetOf(changeSet, actorId))
+      throw new SyncError(
+        "conflict",
+        "Your partner changed this budget at the same time. Review it and try again.",
+        this.revision,
+      );
+    // The operation id is already recorded, so the write is refused.
+    if (previous) return this.earlier(previous, actorId, hash);
+    const written = this.commit(actorId, hash, changeSet);
     return {
       revision: written.revision,
       changeSet: changeSetVisibleTo(written.changeSet, actorId),
-      rebased: input.baseRevision !== written.revision - 1,
+      rebased: written.revision !== baseRevision + 1,
+    };
+  }
+
+  // The answer to an operation id already recorded.
+  private earlier(
+    previous: Operation,
+    actorId: string,
+    hash: string,
+  ): ExecuteResult {
+    if (previous.actorId !== actorId || previous.hash !== hash)
+      throw new SyncError(
+        "rejected",
+        "This operation ID has already been used with different details.",
+        previous.revision,
+      );
+    return {
+      revision: previous.revision,
+      changeSet: this.keepsChangeSets
+        ? changeSetVisibleTo(previous.changeSet, actorId)
+        : null,
+      rebased: false,
     };
   }
 
   // Like the server, a pull's later pages read the rows as they are now,
   // leaving out rows changed after the pull's revision: those come with
-  // the next pull. The cursor is the last row sent, by table and id.
+  // the next pull. The cursor is the pull's revision and starting point,
+  // and the last row sent, by table and id.
   pull(viewerId: string, input: PullInput): PullResult {
     this.pulls.push({ viewerId, input });
     this.onPull?.(input);
-    if (this.requiredBuild && input.clientBuild !== this.requiredBuild)
+    if (clientFormat(input.clientBuild) < this.minimumFormat)
       throw new SyncError(
         "staleClient",
         "Reload Caishen to get the latest version.",
@@ -255,10 +330,19 @@ export class FakeServer {
     if (this.withoutBudget.has(viewerId))
       throw new SyncError("noBudget", "Create your personal budget first.");
     const cursor = input.cursor?.split("\n");
+    const reset =
+      !cursor &&
+      input.since !== null &&
+      (input.since > this.revision || input.since < this.oldestDelta);
     const revision = cursor ? Number(cursor[0]) : this.revision;
-    const after = cursor?.[1];
-    const reset = input.since !== null && input.since < this.oldestDelta;
-    const since = reset ? null : input.since;
+    const since = cursor
+      ? cursor[1] === ""
+        ? null
+        : Number(cursor[1])
+      : reset
+        ? null
+        : input.since;
+    const after = cursor?.[2];
     const key = (row: { table: string; id: string }) =>
       `${row.table} ${row.id}`;
     const changed = rowsIn(this.rows)
@@ -273,58 +357,21 @@ export class FakeServer {
       rows,
       nextCursor:
         rows.length < changed.length
-          ? `${revision}\n${key(rows.at(-1)!)}`
+          ? `${revision}\n${since ?? ""}\n${key(rows.at(-1)!)}`
           : undefined,
       reset,
-      confirmedOperationIds: input.cursor
-        ? []
-        : [...this.operations]
-            .filter(
-              ([, op]) =>
-                op.actorId === viewerId &&
-                op.revision <= revision &&
-                op.revision > (since ?? -1),
-            )
-            .map(([id]) => id),
+      confirmedOperationIds:
+        cursor || since === null
+          ? []
+          : [...this.operations]
+              .filter(
+                ([, op]) =>
+                  op.actorId === viewerId &&
+                  op.revision <= revision &&
+                  op.revision > since,
+              )
+              .map(([id]) => id),
     };
-  }
-
-  private write(actorId: string, input: LedgerCommand, baseRevision: number) {
-    const command = ledgerCommandSchema.parse(input);
-    let changeSet: ChangeSet;
-    try {
-      if (command.type === "revert") {
-        const target = this.operations.get(command.targetOperationId);
-        if (target?.actorId !== actorId)
-          throw new AccountingError("Undo access denied");
-        changeSet = executeRevert(
-          this.rows,
-          command,
-          target.changeSet,
-        ).changeSet;
-      } else
-        changeSet = executeWithChanges(this.book(), actorId, command).changeSet;
-    } catch (error) {
-      if (!(error instanceof AccountingError)) throw error;
-      throw new SyncError(
-        command.type === "revert" ? "revertRefused" : "rejected",
-        error.message,
-        this.revision,
-      );
-    }
-    if (
-      baseRevision < this.revision &&
-      changeSet.after.some(
-        (row) =>
-          sharedTables.has(row.table) || rowKeyParts(row.id)[0] !== actorId,
-      )
-    )
-      throw new SyncError(
-        "conflict",
-        "Your partner changed this budget at the same time. Review it and try again.",
-        this.revision,
-      );
-    return this.commit(actorId, canonicalJson(input), changeSet);
   }
 
   private commit(actorId: string, hash: string, changeSet: ChangeSet) {
@@ -340,6 +387,9 @@ export class FakeServer {
     return { revision: this.revision, changeSet: stamped };
   }
 }
+
+const isZodError = (error: unknown) =>
+  error instanceof Error && error.name === "ZodError";
 
 type Delivery = { release: () => void; fail: () => void };
 

@@ -227,6 +227,10 @@ void test("personal projections match the reference replay", () => {
       >;
       assert.equal(projection.readyToAssign, calculated.readyToAssign);
       assert.equal(projection.cash, calculated.cash);
+      assert.deepStrictEqual(
+        projection.categories.map((category) => category.id).sort(),
+        [...calculated.categories.keys()].sort(),
+      );
       for (const category of projection.categories)
         assert.deepStrictEqual(
           {

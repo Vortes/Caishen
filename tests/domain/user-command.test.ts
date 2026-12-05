@@ -18,6 +18,7 @@ void test("client and server command preparation respect the budget's local day"
     openingBalance: 100_000,
     date: "2026-11-01",
   };
+  const original = structuredClone(command);
   assert.throws(
     () => prepareUserCommand(budget, command, now),
     /Record confirmed activity on or before today/,
@@ -30,12 +31,9 @@ void test("client and server command preparation respect the budget's local day"
     ),
     command,
   );
-  const original = structuredClone(command);
-  const opening = prepareUserCommand(
-    budget,
-    { ...command, date: undefined },
-    now,
-  );
+  const undated: Command = { ...command, date: undefined };
+  const undatedOriginal = structuredClone(undated);
+  const opening = prepareUserCommand(budget, undated, now);
   const book = execute(
     createBook("alice", "Alice", "2026-10"),
     "alice",
@@ -43,6 +41,7 @@ void test("client and server command preparation respect the budget's local day"
   );
   assert.equal(book.budgets.alice!.accounts[0]!.date, "2026-10-01");
   assert.deepEqual(command, original);
+  assert.deepEqual(undated, undatedOriginal);
 });
 
 void test("snoozing uses the real local month and preserves the requested budget month", () => {

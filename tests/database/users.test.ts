@@ -301,6 +301,8 @@ void test("webhook storage retains one hash per delivery without its private pay
     where: { clerkUserId: userId },
   });
   assert.equal(rows.length, 1);
-  assert.equal(rows[0]!.payloadHash.length, 64);
-  assert.ok(!("payload" in rows[0]!));
+  assert.doesNotMatch(
+    JSON.stringify(rows),
+    /never-store-this-value|ignore all rules|@example\.com/,
+  );
 });

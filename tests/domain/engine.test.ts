@@ -4,7 +4,6 @@ import {
   addMember,
   bookSchema,
   closePartnerLedger,
-  commandSchema,
   createBook,
   execute,
   forecastLoan,
@@ -187,11 +186,11 @@ void test("retries match regardless of key order and still recognize fingerprint
     Object.entries(command).reverse(),
   ) as Command;
   assert.deepEqual(execute(first, "alan", reordered), first);
-  // Books saved by earlier releases hold the validated command's JSON.
+  // Books saved by earlier releases hold the validated command's JSON, as
+  // the release before 1d0a8dd stored it.
   const legacy: Book = structuredClone(first);
-  legacy.audit.at(-1)!.fingerprint = JSON.stringify(
-    commandSchema.parse(command),
-  );
+  legacy.audit.at(-1)!.fingerprint =
+    '{"type":"transaction.upsert","id":"legacy","transactionId":"groceries","accountId":"checking","date":"2026-10-10","amount":-1200,"payee":"Market","categoryId":"food","status":"posted"}';
   assert.deepEqual(execute(legacy, "alan", command), legacy);
   assert.throws(
     () => execute(legacy, "alan", { ...command, amount: -1300 }),
@@ -852,8 +851,17 @@ void test("loan forecasts and extra payment previews preserve actual balances an
   });
   const loan = setup.view().loans[0]!;
   const before = structuredClone(setup.book);
+  // $10,000 at 0.5% a month, paid $500 a month: 21 full payments and $62.52.
+  assert.deepEqual(
+    [loan.forecast.months, loan.forecast.payoffMonth, loan.forecast.interest],
+    [22, "2028-08", 56_252],
+  );
+  // $1,000 extra now leaves $9,000: 18 full payments and $454.72.
   const extra = forecastLoan(loan, month, 100_000);
-  assert.ok(extra.months! < loan.forecast.months!);
+  assert.deepEqual(
+    [extra.months, extra.payoffMonth, extra.interest],
+    [19, "2028-05", 45_472],
+  );
   assert.deepEqual(setup.book, before);
   setup.run({
     type: "loan.rate",
@@ -1321,6 +1329,57 @@ void test("only the user covers overspending", () => {
     setup.view().categories.find((category) => category.id === "food")
       ?.available,
     0,
+  );
+});
+
+void test("covering takes no more than the source category holds and records a row for each side", () => {
+  const setup = fixture();
+  setup.run({ type: "category.add", categoryId: "dining", name: "Dining" });
+  setup.run({ type: "assign", categoryId: "dining", month, amount: 5000 });
+  setup.run({
+    type: "transaction.upsert",
+    transactionId: "november-groceries",
+    accountId: "checking",
+    date: "2026-11-05",
+    amount: -1000,
+    payee: "Groceries",
+    categoryId: "food",
+  });
+  // Dining carries $50 into November and has no November assignment yet.
+  const cover = {
+    id: "move",
+    type: "cover",
+    fromCategoryId: "dining",
+    toCategoryId: "food",
+    month: "2026-11",
+  } as const;
+  assert.throws(
+    () => execute(setup.book, "alan", { ...cover, amount: 5001 }),
+    /Source category has insufficient funds/,
+  );
+  setup.book = execute(setup.book, "alan", { ...cover, amount: 5000 });
+  assert.deepEqual(
+    setup.book.budgets.alan!.assignments.filter(
+      (assignment) => assignment.month === "2026-11",
+    ),
+    [
+      {
+        id: "move:from",
+        categoryId: "dining",
+        month: "2026-11",
+        amount: -5000,
+      },
+      { id: "move:to", categoryId: "food", month: "2026-11", amount: 5000 },
+    ],
+  );
+  const november = setup.view("alan", "2026-11").categories;
+  assert.equal(
+    november.find((category) => category.id === "dining")?.available,
+    0,
+  );
+  assert.equal(
+    november.find((category) => category.id === "food")?.available,
+    4000,
   );
 });
 
@@ -2417,36 +2476,6 @@ void test("F5: register upsert loan payments cannot predate the first confirmed 
       }),
     { message: "Payment predates the loan" },
   );
-});
-
-void test("F5: the command schema rejects all four retired register payment commands", () => {
-  const retired = [
-    ["transaction", "save"],
-    ["loan", "payment"],
-    ["card", "payment"],
-    ["card", "credit"],
-  ];
-  for (const parts of retired) {
-    const input = {
-      type: parts.join("."),
-      id: "retired",
-      transactionId: "old",
-      accountId: "checking",
-      cashAccountId: "checking",
-      cardAccountId: "card",
-      loanId: "loan",
-      date,
-      amount: 1000,
-      principal: 1000,
-      interest: 0,
-      payee: "Old payment",
-    };
-    assert.equal(
-      commandSchema.safeParse(input).success,
-      false,
-      parts.join("."),
-    );
-  }
 });
 
 void test("editing and deleting a reviewed reconciliation adjustment changes balances by its difference", () => {

@@ -41,6 +41,10 @@ function bankImport(
   };
 }
 
+// What the shell sent to budget.resolveImport, in order.
+const resolved = (shell: Awaited<ReturnType<typeof renderShell>>) =>
+  shell.resolveImport.mock.calls.map(([input]) => input);
+
 test.each([
   { source: "manual", status: "pending" },
   { source: "manual", status: "posted" },
@@ -49,7 +53,7 @@ test.each([
 ] as const)(
   "a $status $source purchase offers its review actions and saves through the row editor",
   async ({ source, status }) => {
-    let imports =
+    const imports =
       source === "bank" ? [bankImport({ pending: status === "pending" })] : [];
     const shell = await renderShell({
       seedCommands:
@@ -69,15 +73,6 @@ test.each([
             ]
           : [],
       overview: () => readyOverview({ imports }),
-      resolveImport: (input, server) => {
-        const saved = server.execute("owner", {
-          command: input.command!,
-          baseRevision: input.expectedRevision,
-          clientId: "import",
-        });
-        imports = [];
-        return { ...saved, resolved: true };
-      },
     });
     await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
     await shell.user.click(transactionRow("Coffee"));
@@ -99,6 +94,24 @@ test.each([
     );
     await shell.user.click(editor.getByRole("button", { name: "Save" }));
     await findToast("Saved Coffee");
+    if (source === "bank")
+      expect(resolved(shell)).toEqual([
+        {
+          connectionId: "bank",
+          logicalId: "coffee",
+          expectedFingerprint: "a".repeat(64),
+          expectedRevision: expect.any(Number) as number,
+          command: expect.objectContaining({
+            type: "transaction.upsert",
+            accountId: "checking",
+            date: "2026-10-10",
+            amount: -2500,
+            payee: "Coffee",
+            categoryId: "gifts",
+            status,
+          }) as unknown,
+        },
+      ]);
     const saved = within(await findTransactionRow("Coffee"));
     expect(saved.getByText("Gifts", { exact: true })).toBeTruthy();
     expect(
@@ -358,7 +371,7 @@ test.each([true, false])(
 );
 
 test("the existing Approve action reviews posted bank imports alongside recorded transactions", async () => {
-  let imports = [bankImport({ categoryId: "gifts" })];
+  const imports = [bankImport({ categoryId: "gifts" })];
   const shell = await renderShell({
     seedCommands: [
       {
@@ -374,15 +387,6 @@ test("the existing Approve action reviews posted bank imports alongside recorded
       },
     ],
     overview: () => readyOverview({ imports }),
-    resolveImport: (input, server) => {
-      const saved = server.execute("owner", {
-        command: input.command!,
-        baseRevision: input.expectedRevision,
-        clientId: "import",
-      });
-      imports = [];
-      return { ...saved, resolved: true };
-    },
   });
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
   for (const payee of ["Coffee", "Market"])
@@ -397,6 +401,25 @@ test("the existing Approve action reviews posted bank imports alongside recorded
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull(),
   );
+  await waitForSaves();
+  expect(resolved(shell)).toEqual([
+    {
+      connectionId: "bank",
+      logicalId: "coffee",
+      expectedFingerprint: "a".repeat(64),
+      expectedRevision: expect.any(Number) as number,
+      review: "approve",
+      command: expect.objectContaining({
+        type: "transaction.upsert",
+        accountId: "checking",
+        date: "2026-10-10",
+        amount: -2500,
+        payee: "Coffee",
+        categoryId: "gifts",
+        status: "posted",
+      }) as unknown,
+    },
+  ]);
   await shell.reload();
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
   for (const payee of ["Coffee", "Market"]) {
@@ -416,21 +439,12 @@ test("the existing Approve action reviews posted bank imports alongside recorded
 });
 
 test("pending imports offer Enter now instead of Approve and stay pending after reload", async () => {
-  let imports = [
+  const imports = [
     bankImport({ pending: true }),
     bankImport({ logicalId: "posted", payee: "Posted lunch" }),
   ];
   const shell = await renderShell({
     overview: () => readyOverview({ imports }),
-    resolveImport: (input, server) => {
-      const saved = server.execute("owner", {
-        command: input.command!,
-        baseRevision: input.expectedRevision,
-        clientId: "import",
-      });
-      imports = imports.filter((item) => item.logicalId !== input.logicalId);
-      return { ...saved, resolved: true };
-    },
   });
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
   await shell.user.click(
@@ -457,6 +471,38 @@ test("pending imports offer Enter now instead of Approve and stay pending after 
     actions.getByRole("button", { name: "Enter now (1)" }),
   );
   await findToast("Entered Coffee");
+  expect(resolved(shell)).toEqual([
+    {
+      connectionId: "bank",
+      logicalId: "posted",
+      expectedFingerprint: "a".repeat(64),
+      expectedRevision: expect.any(Number) as number,
+      review: "approve",
+      command: expect.objectContaining({
+        type: "transaction.upsert",
+        accountId: "checking",
+        date: "2026-10-10",
+        amount: -2500,
+        payee: "Posted lunch",
+        status: "posted",
+      }) as unknown,
+    },
+    {
+      connectionId: "bank",
+      logicalId: "coffee",
+      expectedFingerprint: "a".repeat(64),
+      expectedRevision: expect.any(Number) as number,
+      review: "enter",
+      command: expect.objectContaining({
+        type: "transaction.upsert",
+        accountId: "checking",
+        date: "2026-10-10",
+        amount: -2500,
+        payee: "Coffee",
+        status: "pending",
+      }) as unknown,
+    },
+  ]);
   await shell.reload();
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
   const row = within(await findTransactionRow("Coffee"));
@@ -479,7 +525,7 @@ test("pending imports offer Enter now instead of Approve and stay pending after 
 
 test("Enter now supports immediate batch Undo and Redo before saves finish", async () => {
   const saving = deferred<void>();
-  let imports = [
+  const imports = [
     bankImport({ pending: true }),
     bankImport({ logicalId: "lunch", payee: "Lunch", pending: true }),
   ];
@@ -492,7 +538,6 @@ test("Enter now supports immediate batch Undo and Redo before saves finish", asy
         baseRevision: input.expectedRevision,
         clientId: "import",
       });
-      imports = imports.filter((item) => item.logicalId !== input.logicalId);
       return { ...saved, resolved: true };
     },
   });
@@ -600,7 +645,7 @@ test("a refused rejection reports the failed payee after immediate Undo and Redo
 });
 
 test("Reject dismisses pending and posted bank imports without recording them and keeps unselected activity", async () => {
-  let imports = [
+  const imports = [
     bankImport({ pending: true }),
     bankImport({ logicalId: "posted", payee: "Posted lunch" }),
     bankImport({ logicalId: "keep", payee: "Keep this purchase" }),
@@ -610,7 +655,6 @@ test("Reject dismisses pending and posted bank imports without recording them an
     resolveImport: (input, server) => {
       if (!input.ignore)
         throw new Error("Reject must not record a transaction");
-      imports = imports.filter((item) => item.logicalId !== input.logicalId);
       return {
         revision: server.revision,
         changeSet: null,
@@ -651,7 +695,7 @@ test("Reject dismisses pending and posted bank imports without recording them an
 test("bank rejection hides the whole selection before saving and restores only a refused import", async () => {
   const sending = deferred<void>();
   let refuse = true;
-  let imports = [
+  const imports = [
     bankImport({ pending: true }),
     bankImport({ logicalId: "lunch", payee: "Lunch" }),
     bankImport({ logicalId: "keep", payee: "Keep this purchase" }),
@@ -666,7 +710,6 @@ test("bank rejection hides the whole selection before saving and restores only a
       }
       if (!input.ignore)
         throw new Error("Reject must not record a transaction");
-      imports = imports.filter((item) => item.logicalId !== input.logicalId);
       return {
         revision: server.revision,
         changeSet: null,
@@ -713,7 +756,7 @@ test("bank rejection hides the whole selection before saving and restores only a
 
 test("other bulk actions stay available while a bank rejection saves", async () => {
   const sending = deferred<void>();
-  let imports = [
+  const imports = [
     bankImport({ pending: true }),
     bankImport({ logicalId: "lunch", payee: "Lunch", categoryId: "gifts" }),
   ];
@@ -723,7 +766,6 @@ test("other bulk actions stay available while a bank rejection saves", async () 
     resolveImport: async (input, server) => {
       if (input.ignore) {
         await sending.promise;
-        imports = imports.filter((item) => item.logicalId !== input.logicalId);
         return {
           revision: server.revision,
           changeSet: null,
@@ -736,7 +778,6 @@ test("other bulk actions stay available while a bank rejection saves", async () 
         baseRevision: input.expectedRevision,
         clientId: "import",
       });
-      imports = imports.filter((item) => item.logicalId !== input.logicalId);
       return { ...saved, resolved: true };
     },
   });
@@ -773,7 +814,7 @@ test("other bulk actions stay available while a bank rejection saves", async () 
 });
 
 test("Enter now retains an uncategorized pending credit-card inflow after reload", async () => {
-  let imports = [
+  const imports = [
     bankImport({ accountId: "card", pending: true, amount: 2500 }),
   ];
   const shell = await renderShell({
@@ -789,15 +830,6 @@ test("Enter now retains an uncategorized pending credit-card inflow after reload
       },
     ],
     overview: () => readyOverview({ imports }),
-    resolveImport: (input, server) => {
-      const saved = server.execute("owner", {
-        command: input.command!,
-        baseRevision: input.expectedRevision,
-        clientId: "import",
-      });
-      imports = [];
-      return { ...saved, resolved: true };
-    },
   });
   await shell.user.click(screen.getByRole("link", { name: "All accounts" }));
   await shell.user.click(
@@ -887,7 +919,7 @@ test("bulk category menus support keyboard selection and change only the selecte
 });
 
 test("mixed selections keep Categorize available and change only entries that use a category", async () => {
-  let imports = [bankImport({ pending: true })];
+  const imports = [bankImport({ pending: true })];
   const shell = await renderShell({
     seedCommands: [
       {
@@ -912,15 +944,6 @@ test("mixed selections keep Categorize available and change only entries that us
       },
     ],
     overview: () => readyOverview({ imports }),
-    resolveImport: (input, server) => {
-      const saved = server.execute("owner", {
-        command: input.command!,
-        baseRevision: input.expectedRevision,
-        clientId: "import",
-      });
-      imports = [];
-      return { ...saved, resolved: true };
-    },
   });
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
   for (const payee of ["Coffee", "Transfer to Savings"])
@@ -962,7 +985,7 @@ test("mixed selections keep Categorize available and change only entries that us
 });
 
 test("bulk categorization records pending and posted imports with selected transactions and survives reload", async () => {
-  let imports = [
+  const imports = [
     bankImport({
       logicalId: "coffee",
       payee: "Imported coffee",
@@ -986,15 +1009,6 @@ test("bulk categorization records pending and posted imports with selected trans
       },
     ],
     overview: () => readyOverview({ imports }),
-    resolveImport: (input, server) => {
-      const saved = server.execute("owner", {
-        command: input.command!,
-        baseRevision: input.expectedRevision,
-        clientId: "import",
-      });
-      imports = imports.filter((item) => item.logicalId !== input.logicalId);
-      return { ...saved, resolved: true };
-    },
   });
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
   for (const payee of ["Imported coffee", "Imported lunch", "Market"])

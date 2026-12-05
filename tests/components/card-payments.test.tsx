@@ -26,17 +26,12 @@ test("the payment row omits the pay-in-full shortfall label", async () => {
   const row = await screen.findByRole("button", {
     name: /^Chase Sapphire payment/,
   });
-  expect(
-    within(row).queryByText("$5,412.48 more needed to pay in full"),
-  ).toBeNull();
+  // $5,522.90 owed less the $110.42 set aside.
+  expect(row.textContent).not.toContain("$5,412.48");
 });
 
 test.each([
-  {
-    description: "without a target",
-    target: undefined,
-    fundingLabel: "Underfunded. $5,412.48 more needed to pay in full",
-  },
+  { description: "without a target", target: undefined },
   {
     description: "with a target",
     target: {
@@ -51,17 +46,16 @@ test.each([
         snoozedMonths: [],
       },
     },
-    fundingLabel: "Funded",
   },
-] satisfies { description: string; target?: Command; fundingLabel: string }[])(
+] satisfies { description: string; target?: Command }[])(
   "payment rows $description have no funding progress graphic",
-  async ({ target, fundingLabel }) => {
+  async ({ target }) => {
     const seedCommands = target ? [card, reserve, target] : [card, reserve];
     await renderShell({ seedCommands });
     const row = await screen.findByRole("button", {
       name: /^Chase Sapphire payment/,
     });
-    expect(within(row).queryByRole("img", { name: fundingLabel })).toBeNull();
+    expect(within(row).queryAllByRole("img")).toEqual([]);
   },
 );
 

@@ -7,7 +7,6 @@ import {
   MenuItem,
   MenuRadioGroup,
   MenuRadioItem,
-  MenuSeparator,
   MenuSub,
 } from "~/components/ui/menu";
 import { SurfaceProvider } from "~/components/ui/surface";
@@ -96,44 +95,30 @@ test("an item that prevents the default keeps the menu open and shows the error 
   );
 });
 
-function BehaviorMenu() {
-  const [behavior, setBehavior] = useState("refill");
-  return (
-    <Menu label="When the target is met" trigger={<button>Behavior</button>}>
-      <MenuRadioGroup value={behavior} onValueChange={setBehavior}>
-        <MenuRadioItem value="refill" title="Refill up to" />
-        <MenuRadioItem
-          value="another"
-          title="Set aside another"
-          detail="Use for: savings"
-        />
-      </MenuRadioGroup>
-    </Menu>
-  );
-}
-
-test("a radio item marks the current choice", async () => {
+test("a radio item reports the value the app gave it", async () => {
   const user = userEvent.setup();
+  const choose = vi.fn();
   render(
     <SurfaceProvider container={themedRoot()}>
-      <BehaviorMenu />
+      <Menu label="When the target is met" trigger={<button>Behavior</button>}>
+        <MenuRadioGroup value="refill" onValueChange={choose}>
+          <MenuRadioItem value="refill" title="Refill up to" />
+          <MenuRadioItem
+            value="another"
+            title="Set aside another"
+            detail="Use for: savings"
+          />
+        </MenuRadioGroup>
+      </Menu>
     </SurfaceProvider>,
   );
 
   await user.click(screen.getByRole("button", { name: "Behavior" }));
-  expect(
-    screen
-      .getAllByRole("menuitemradio", { checked: true })
-      .map((item) => item.textContent),
-  ).toEqual(["Refill up to"]);
   await user.click(
     screen.getByRole("menuitemradio", { name: /Set aside another/ }),
   );
-  await user.click(screen.getByRole("button", { name: "Behavior" }));
 
-  expect(
-    screen.getByRole("menuitemradio", { checked: true }).textContent,
-  ).toContain("Set aside another");
+  expect(choose).toHaveBeenCalledExactlyOnceWith("another");
 });
 
 test("a submenu opens from its item", async () => {
@@ -167,34 +152,24 @@ test("a submenu opens from its item", async () => {
   ).toBeNull();
 });
 
-test("arrow keys move the highlight, past a separator and a disabled item", async () => {
+test("a disabled item is exposed as disabled and choosing it does nothing", async () => {
   const user = userEvent.setup();
+  const recover = vi.fn();
   render(
     <SurfaceProvider container={themedRoot()}>
       <Menu label="Chase options" trigger={<button>Options</button>}>
-        <MenuItem title="Add 2 accounts" onSelect={() => undefined} />
-        <MenuItem
-          title="Choose shared accounts"
-          disabled
-          onSelect={() => undefined}
-        />
-        <MenuSeparator />
-        <MenuItem title="Disconnect…" onSelect={() => undefined} />
+        <MenuItem title="Choose shared accounts" disabled onSelect={recover} />
       </Menu>
     </SurfaceProvider>,
   );
 
-  screen.getByRole("button", { name: "Options" }).focus();
-  await user.keyboard("{Enter}");
-  expect(document.activeElement).toBe(
-    screen.getByRole("menuitem", { name: "Add 2 accounts" }),
-  );
-  await user.keyboard("{ArrowDown}");
-  expect(document.activeElement).toBe(
-    screen.getByRole("menuitem", { name: "Disconnect…" }),
-  );
-  await user.keyboard("{ArrowUp}");
-  expect(document.activeElement).toBe(
-    screen.getByRole("menuitem", { name: "Add 2 accounts" }),
-  );
+  await user.click(screen.getByRole("button", { name: "Options" }));
+  const item = screen.getByRole("menuitem", {
+    name: "Choose shared accounts",
+  });
+  expect(item.getAttribute("aria-disabled")).toBe("true");
+  await user.click(item);
+
+  expect(recover).not.toHaveBeenCalled();
+  expect(screen.getByRole("menu", { name: "Chase options" })).toBeTruthy();
 });

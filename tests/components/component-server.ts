@@ -85,7 +85,9 @@ export function componentFetch(
       plaidLinkReview: mutation("budget.plaidLinkReview"),
       plaidExchange: mutation("budget.plaidExchange"),
       plaidReconnect: mutation("budget.plaidReconnect"),
+      plaidLinkExit: mutation("budget.plaidLinkExit"),
       sync: mutation("budget.sync"),
+      invitation: query("budget.invitation"),
       cancelInvitation: mutation("budget.cancelInvitation"),
     }),
     sync: t.router({

@@ -16,6 +16,7 @@ import {
 import { rowsIn, toRowSet } from "~/domain/change-sets";
 import { projectBook, type Command } from "~/domain/engine";
 import { rowsToPersonalLedger, type WireRow } from "~/domain/rows";
+import { clientBuild } from "~/components/sync/trpc-transport";
 import { FakeConnection, FakeServer, household } from "./fake-server";
 
 const month = "2026-10";
@@ -36,7 +37,7 @@ function tab(server: FakeServer, userId = "alex") {
   const client = openBudgetClient({
     userId,
     transport: connection,
-    clientBuild: "test",
+    clientBuild,
   });
   clients.push(client);
   return { client, connection, store: client.store };

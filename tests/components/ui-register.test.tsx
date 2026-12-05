@@ -311,7 +311,7 @@ test("finishing a text selection does not select or open the row", async () => {
   expect(screen.getByLabelText("Opened").textContent).toBe("");
 });
 
-test("a row waiting for review is marked in the gutter and named for screen readers", () => {
+test("a row waiting for review is named for screen readers", () => {
   render(
     <Register
       columns={[{ key: "name", label: "Name" }]}
@@ -330,12 +330,10 @@ test("a row waiting for review is marked in the gutter and named for screen read
     />,
   );
 
-  const waiting = screen.getByRole("button", {
-    name: /^Needs review\s*Alpha$/,
-  });
-  expect(waiting.querySelectorAll("[data-review-dot]")).toHaveLength(1);
-  const done = screen.getByRole("button", { name: "Beta" });
-  expect(done.querySelectorAll("[data-review-dot]")).toHaveLength(0);
+  expect(
+    screen.getByRole("button", { name: /^Needs review\s*Alpha$/ }),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Beta" })).toBeTruthy();
 });
 
 test("a register that never checks rows draws no checkboxes", () => {

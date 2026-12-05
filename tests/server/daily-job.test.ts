@@ -5,6 +5,9 @@ const originalSkipValidation = process.env.SKIP_ENV_VALIDATION;
 process.env.SKIP_ENV_VALIDATION = "1";
 const { db } = await import("../../src/server/db");
 const { GET } = await import("../../src/app/api/jobs/daily/route");
+const { respondToDailyJob } =
+  await import("../../src/server/daily-job-endpoint");
+const { Prisma } = await import("../../src/generated/prisma");
 if (originalSkipValidation === undefined)
   delete process.env.SKIP_ENV_VALIDATION;
 else process.env.SKIP_ENV_VALIDATION = originalSkipValidation;
@@ -37,11 +40,68 @@ function request(authorization?: string) {
   });
 }
 
-void test("hosted jobs reject missing configuration and credentials before reading budgets", async () => {
-  const members = mock.fn(() => {
+const operations = [
+  "findUnique",
+  "findUniqueOrThrow",
+  "findFirst",
+  "findFirstOrThrow",
+  "findMany",
+  "create",
+  "createMany",
+  "createManyAndReturn",
+  "update",
+  "updateMany",
+  "updateManyAndReturn",
+  "upsert",
+  "delete",
+  "deleteMany",
+  "count",
+  "aggregate",
+  "groupBy",
+];
+const clientMethods = [
+  "$transaction",
+  "$queryRaw",
+  "$queryRawUnsafe",
+  "$executeRaw",
+  "$executeRawUnsafe",
+];
+
+/**
+ * Replaces every model operation and raw query on the shared client with one
+ * that records its name and throws, and returns the record and a restore.
+ */
+function forbidDatabase() {
+  const touched: string[] = [];
+  const restores: (() => void)[] = [];
+  const sentinel = (name: string) => () => {
+    touched.push(name);
     throw new Error("The database must not be queried before authorization.");
-  });
-  Object.assign(db.workspaceMember, { findMany: members });
+  };
+  const targets: [string, Record<string, unknown>, string[]][] = [
+    ["db", db as unknown as Record<string, unknown>, clientMethods],
+    ...Prisma.dmmf.datamodel.models.map(
+      ({ name }): [string, Record<string, unknown>, string[]] => [
+        name,
+        (db as unknown as Record<string, Record<string, unknown>>)[
+          name[0]!.toLowerCase() + name.slice(1)
+        ]!,
+        operations,
+      ],
+    ),
+  ];
+  for (const [name, target, methods] of targets)
+    for (const method of methods) {
+      const original = target[method];
+      Object.assign(target, { [method]: sentinel(`${name}.${method}`) });
+      restores.push(() => Object.assign(target, { [method]: original }));
+    }
+  return { touched, restore: () => restores.forEach((restore) => restore()) };
+}
+
+void test("hosted jobs reject missing configuration and credentials before reading budgets", async (t) => {
+  const database = forbidDatabase();
+  t.after(database.restore);
   for (const invalidSecret of [undefined, "too-short"]) {
     if (invalidSecret === undefined) delete process.env.CRON_SECRET;
     else process.env.CRON_SECRET = invalidSecret;
@@ -54,7 +114,7 @@ void test("hosted jobs reject missing configuration and credentials before readi
     const response = await GET(request(authorization));
     assert.equal(response.status, 401);
   }
-  assert.equal(members.mock.callCount(), 0);
+  assert.deepEqual(database.touched, []);
 });
 
 void test("authorized hosted jobs return their result without caching", async () => {
@@ -77,24 +137,15 @@ void test("authorized hosted jobs return their result without caching", async ()
   assert.equal(result.failed, 0);
 });
 
-void test("daily work that completes with failures reports them in a successful invocation", async () => {
+void test("one member's failed daily review does not stop the next member's", async () => {
   process.env.CRON_SECRET = secret;
-  const now = new Date();
-  const members = mock.fn(async () => [
-    {
-      clerkUserId: "user_fixture",
-      workspaceId: "workspace_fixture",
-      createdAt: now,
-      workspace: {
-        id: "workspace_fixture",
-        revision: 0,
-        book: {},
-        createdAt: now,
-        updatedAt: now,
-      },
-    },
-  ]);
-  Object.assign(db.workspaceMember, { findMany: members });
+  const createdAt = new Date("2026-10-01T00:00:00Z");
+  Object.assign(db.workspaceMember, {
+    findMany: async () => [
+      { clerkUserId: "user_a", workspaceId: "workspace_a", createdAt },
+      { clerkUserId: "user_b", workspaceId: "workspace_b", createdAt },
+    ],
+  });
   Object.assign(db.bankConnection, { findMany: async () => [] });
   Object.assign(db.dailyDelivery, { findMany: async () => [] });
   Object.assign(db.bankProviderEvent, {
@@ -103,10 +154,24 @@ void test("daily work that completes with failures reports them in a successful 
   Object.assign(db.partnerInvite, {
     deleteMany: async () => ({ count: 0 }),
   });
-  const response = await GET(request(`Bearer ${secret}`));
+  const readBudget = mock.fn(async (_client: unknown, userId: string) => {
+    if (userId === "user_a") throw new Error("budget-fixture-error");
+    return null;
+  });
+  const response = await respondToDailyJob(request(`Bearer ${secret}`), {
+    db,
+    now: () => new Date("2026-10-17T00:00:00Z"),
+    overrides: { readBudget },
+    pingUrl: "",
+  });
   assert.equal(response.status, 200);
+  assert.deepEqual(
+    readBudget.mock.calls.map((call) => call.arguments[1]),
+    ["user_a", "user_b"],
+  );
+  assert.ok(readBudget.mock.calls.every((call) => call.arguments[0] === db));
   const result = (await response.json()) as Record<string, unknown>;
-  assert.equal(result.processed, 1);
+  assert.equal(result.processed, 2);
   assert.equal(result.failed, 1);
 });
 

@@ -114,6 +114,9 @@ async function openBanks(
       })),
   );
   const exchange = vi.fn(options.exchange ?? (() => ({ id: "chase" })));
+  const exit = vi.fn<
+    (input: RouterInputs["budget"]["plaidLinkExit"]) => undefined
+  >(() => undefined);
   const sync = vi.fn(options.sync ?? synced);
   const shell = await renderShell({
     overview: () =>
@@ -131,11 +134,12 @@ async function openBanks(
       }),
       exchange,
       reconnect: options.reconnect,
+      exit,
     },
     sync,
   });
   await shell.user.click(screen.getByRole("button", { name: "Banks" }));
-  return { ...shell, create, token, exchange, sync };
+  return { ...shell, create, token, exchange, exit, sync };
 }
 
 async function connectBank(shell: Awaited<ReturnType<typeof openBanks>>) {
@@ -159,12 +163,22 @@ test("a bank connection that can't start says why in a toast", async () => {
   expect(shell.create).not.toHaveBeenCalled();
 });
 
-test("leaving Plaid with a bank error says why in a toast", async () => {
+test("leaving Plaid with a bank error says why in a toast and records the exit", async () => {
+  const exited = {
+    institution: { name: "Chase", institution_id: "ins-chase" },
+    status: "institution_not_responding",
+    link_session_id: "link-session",
+    request_id: "req-exit",
+  };
   const shell = await openBanks({
     plaid: (link) =>
       link.onExit(
-        { error_code: "INSTITUTION_DOWN", display_message: "Chase is down." },
-        {},
+        {
+          error_code: "INSTITUTION_DOWN",
+          error_message: "this institution is not currently responding",
+          display_message: "Chase is down.",
+        },
+        exited,
       ),
   });
   await connectBank(shell);
@@ -172,6 +186,47 @@ test("leaving Plaid with a bank error says why in a toast", async () => {
   expect(toast.getAttribute("role")).toBe("alert");
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(shell.exchange).not.toHaveBeenCalled();
+  await waitFor(() =>
+    expect(shell.exit.mock.calls).toEqual([
+      [
+        {
+          institutionId: "ins-chase",
+          errorCode: "INSTITUTION_DOWN",
+          requestId: "req-exit",
+        },
+      ],
+    ]),
+  );
+});
+
+test("closing Plaid without an error records the exit quietly and can start again", async () => {
+  const closed = {
+    institution: null,
+    status: "institution_not_found",
+    link_session_id: "link-session",
+    request_id: "req-close",
+  };
+  const shell = await openBanks({
+    plaid: (link) => link.onExit(null, closed),
+  });
+  await connectBank(shell);
+  await waitFor(() =>
+    expect(shell.exit.mock.calls).toEqual([
+      [{ institutionId: null, errorCode: null, requestId: "req-close" }],
+    ]),
+  );
+  expect(
+    within(screen.getByRole("region", { name: "Notifications" })).queryByRole(
+      "alert",
+    ),
+  ).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  await shell.user.click(screen.getByRole("button", { name: "Banks" }));
+  await connectBank(shell);
+  await waitFor(() => expect(shell.exit).toHaveBeenCalledTimes(2));
+  expect(shell.token).toHaveBeenCalledTimes(2);
+  expect(shell.create).toHaveBeenCalledTimes(2);
 });
 
 test("a bank connection started away from Caishen's bank address offers that address instead of a toast", async () => {

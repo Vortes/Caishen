@@ -87,9 +87,20 @@ test("a waiting bank import from a remembered payee shows and saves its remember
   );
   await shell.user.click(editor().getByRole("button", { name: "Save" }));
   await waitFor(() => expect(shell.resolveImport).toHaveBeenCalledTimes(1));
-  expect(shell.resolveImport.mock.calls[0]![0]).toMatchObject({
+  expect(shell.resolveImport.mock.calls[0]![0]).toEqual({
+    connectionId: "bank",
     logicalId: "held-trader-joes",
-    command: { payee: "Trader Joe's", categoryId: "gifts", amount: -3150 },
+    expectedFingerprint:
+      "held-trader-joes000000000000000000000000000000000000000000000000",
+    expectedRevision: expect.any(Number) as number,
+    command: expect.objectContaining({
+      type: "transaction.upsert",
+      accountId: "checking",
+      date: "2026-10-12",
+      payee: "Trader Joe's",
+      categoryId: "gifts",
+      amount: -3150,
+    }) as unknown,
   });
 });
 

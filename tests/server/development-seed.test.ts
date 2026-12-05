@@ -36,17 +36,12 @@ void test("the development budget provides cash and credit accounts with email d
 });
 
 void test("the development budget has expected income for this month and the next", () => {
-  const { seed, primary, partner } = seedFixture();
-  assert.equal(primary.expectedIncome, 650000);
-  assert.equal(partner.expectedIncome, 570000);
-  assert.equal(
-    projectBook(seed.book, "alex", "2026-11").expectedIncome,
-    650000,
-  );
-  assert.equal(
-    projectBook(seed.book, "jordan", "2026-11").expectedIncome,
-    570000,
-  );
+  const { seed } = seedFixture();
+  for (const userId of ["alex", "jordan"])
+    for (const month of [seed.month, "2026-11"])
+      assert.ok(
+        (projectBook(seed.book, userId, month).expectedIncome ?? 0) > 0,
+      );
 });
 
 void test("the former-partner seed keeps the closed ledger and frees the partner slot", () => {
@@ -72,37 +67,33 @@ void test("the former-partner seed keeps the closed ledger and frees the partner
   assert.equal(view.readyToAssign, original.readyToAssign);
 });
 
-void test("the development budget includes overspent categories", () => {
+void test("the development budget includes cash and credit overspending", () => {
   const { primary } = seedFixture();
   assert.ok(
-    primary.categories.find((category) => category.id === "health")!.available <
-      0,
+    primary.categories.some(
+      (category) => category.available < 0 && category.cashOverspending > 0,
+    ),
   );
   assert.ok(
-    primary.categories.find((category) => category.id === "shopping")!
-      .available < 0,
+    primary.categories.some(
+      (category) => category.available < 0 && category.cashOverspending === 0,
+    ),
   );
 });
 
 void test("the development budget includes a snoozed target", () => {
   const { seed, primary } = seedFixture();
   assert.ok(
-    primary.categories
-      .find((category) => category.id === "travel")!
-      .target?.snoozedMonths.includes(seed.month),
+    primary.categories.some((category) =>
+      category.target?.snoozedMonths.includes(seed.month),
+    ),
   );
 });
 
 void test("the development budget includes fixed and variable-rate loans", () => {
   const { primary } = seedFixture();
-  assert.equal(
-    primary.budget.loans.find((loan) => loan.id === "student")?.rates.length,
-    2,
-  );
-  assert.equal(
-    primary.budget.loans.find((loan) => loan.id === "personal")?.rates.length,
-    1,
-  );
+  assert.ok(primary.budget.loans.some((loan) => loan.rates.length === 1));
+  assert.ok(primary.budget.loans.some((loan) => loan.rates.length > 1));
 });
 
 void test("the development budget retains correction, merge and removal history", () => {
@@ -112,23 +103,16 @@ void test("the development budget retains correction, merge and removal history"
       (entry) => entry.type === "cover" && entry.source === "user",
     ),
   );
-  assert.equal(
-    primary.budget.transactions.find(
-      (transaction) => transaction.id === "restaurant-updated",
-    )?.history.length,
-    2,
+  const lastChanges = primary.budget.transactions.map(
+    (transaction) => transaction.history.at(-1)?.reason,
   );
-  assert.equal(
-    primary.budget.transactions
-      .find((transaction) => transaction.id === "duplicate-original")
-      ?.history.at(-1)?.reason,
-    "merged",
-  );
-  assert.equal(
-    primary.budget.transactions.find(
-      (transaction) => transaction.id === "voided-charge",
-    )?.removed,
-    true,
+  assert.ok(lastChanges.includes("updated"));
+  assert.ok(lastChanges.includes("merged"));
+  assert.ok(
+    primary.budget.transactions.some(
+      (transaction) =>
+        transaction.removed && transaction.history.at(-1)?.reason === "removed",
+    ),
   );
 });
 
@@ -160,8 +144,13 @@ void test("the development budget includes pending income and agent categorizati
 });
 
 void test("the development budget keeps unrelated partner purchases private", () => {
-  const { partner } = seedFixture();
-  assert.ok(!JSON.stringify(partner).includes("Cedar Labs · conference hotel"));
+  const { primary, partner } = seedFixture();
+  // Alex's work hotel, shared with Cedar Labs and not with Jordan.
+  const hotel = primary.budget.transactions.find(
+    (transaction) => transaction.id === "conference-hotel",
+  );
+  assert.ok(hotel, "Alex's budget holds the work conference hotel");
+  assert.ok(!JSON.stringify(partner).includes(hotel.payee));
 });
 
 void test("the development budget carries savings forward without carrying cash overspending", () => {

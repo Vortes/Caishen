@@ -1,6 +1,9 @@
-// The engine's month replay as it was before rows were indexed: every
-// month filters the full transaction and assignment lists, and every assignment re-replays each later month. Kept
-// only as the reference the equivalence tests compare the engine against.
+// A hand-maintained, naive implementation of the engine's month replay that
+// checks the engine's indexing: every month filters the full transaction and
+// assignment lists, and every assignment re-replays each later month. It is
+// not a frozen snapshot and is no authority on budgeting rules; it follows
+// them. A budgeting rule change must first be pinned by a hand-derived
+// literal scenario test, and only then does this file follow it.
 import { z } from "zod";
 import {
   AccountingError,
@@ -15,7 +18,6 @@ import {
   isPersonalLedger,
   type AccountingState,
 } from "../../../src/domain/shared-ledger";
-import { transferCounterparts } from "../../../src/domain/transfers";
 
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const fail = (message: string): never => {
@@ -188,7 +190,15 @@ export function referenceMaterialize(
         account.kind === "credit" &&
         transaction.amount > 0
       ) {
-        const other = transferCounterparts(budget, transaction)[0];
+        const other = transaction.linkedId
+          ? budget.transactions.find(
+              (item) =>
+                !item.removed &&
+                item.id !== transaction.id &&
+                (item.kind === "transfer" || item.kind === "card-payment") &&
+                item.linkedId === transaction.linkedId,
+            )
+          : undefined;
         if (other && getAccount(budget, other.accountId).kind === "credit")
           debtTransfers.push({
             from: account.id,

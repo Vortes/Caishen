@@ -10,6 +10,7 @@ import {
   renderShell,
   budgetFixture,
   transactionRow,
+  waitForSaves,
 } from "./shell-harness";
 
 // The owner's budget with one person, Mom.
@@ -157,9 +158,17 @@ test("a person picked before the amount keeps the full share as the amount chang
   ).toContain("$20.00");
   await shell.user.click(within(form).getByRole("button", { name: "Save" }));
   expect(screen.queryByRole("form", { name: "New transaction" })).toBeNull();
+  await waitForSaves();
+  await shell.reload();
   await shell.user.click(screen.getByRole("link", { name: /^Mom/ }));
   expect(screen.getByRole("heading", { name: "Mom" })).toBeTruthy();
-  expect(screen.getAllByText("$20.00").length).toBeGreaterThan(0);
+  const owed = within(
+    within(screen.getByRole("group", { name: "Mom ledger" })).getByRole(
+      "button",
+      { name: /Noodles Plus/ },
+    ),
+  );
+  expect(owed.getByLabelText("$20.00 more owed to you")).toBeTruthy();
 });
 
 test("a half share stays half as the amount is retyped", async () => {
@@ -284,8 +293,16 @@ test("a full share saves from the register and reducing it asks for a personal c
   await shell.user.click(screen.getByRole("option", { name: /Gifts/ }));
   await shell.user.click(within(form).getByRole("button", { name: "Save" }));
   expect(screen.queryByRole("form", { name: "Edit transaction" })).toBeNull();
+  await waitForSaves();
+  await shell.reload();
+  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
   expect(
     within(transactionRow("Noodles Plus")).getByText("Gifts"),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", {
+      name: "Mom’s share of Noodles Plus: $7.00. Change",
+    }),
   ).toBeTruthy();
 });
 
@@ -380,6 +397,25 @@ test("a refund owed in full to a person reopens with its person and saves withou
   ).toHaveProperty("value", "Mom");
   await shell.user.click(within(form).getByRole("button", { name: "Save" }));
   expect(screen.queryByRole("form", { name: "Edit transaction" })).toBeNull();
+  await waitForSaves();
+  const { command } = shell.execute.mock.calls.at(-1)![0];
+  expect(command).toMatchObject({
+    type: "transaction.upsert",
+    transactionId: "refund",
+    accountId: "card",
+    amount: 1_154,
+    counterpartyShare: { accountId: personAccountId("mom"), amount: 1_154 },
+    categoryId: undefined,
+  });
+  await shell.reload();
+  await shell.user.click(
+    within(
+      screen.getByRole("navigation", { name: "Budget navigation" }),
+    ).getByRole("link", { name: /^Card/ }),
+  );
+  expect(
+    within(transactionRow("Noodles refund")).getByText("Mom"),
+  ).toBeTruthy();
 });
 
 test("writing off a person's full share opens the editor to categorize the new personal cost", async () => {
@@ -412,7 +448,13 @@ test("writing off a person's full share opens the editor to categorize the new p
   await shell.user.click(screen.getByRole("option", { name: /Gifts/ }));
   await shell.user.click(within(form).getByRole("button", { name: "Save" }));
   expect(screen.queryByRole("form", { name: "Edit transaction" })).toBeNull();
+  await waitForSaves();
+  await shell.reload();
+  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
   expect(
     within(transactionRow("Noodles Plus")).getByText("Gifts"),
   ).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: /Mom’s share of Noodles Plus/ }),
+  ).toBeNull();
 });
