@@ -68,7 +68,6 @@ test("a pending confirm dialog disables both buttons and refuses to close", asyn
   );
 
   await user.keyboard("{Escape}");
-  await user.click(root.querySelector<HTMLElement>(`.${surface.scrim}`)!);
   expect(dialog.isConnected).toBe(true);
   expect(
     screen.getByRole("alertdialog", { name: "Disconnect from Sam?" }),

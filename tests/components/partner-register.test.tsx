@@ -111,8 +111,10 @@ test("an opened shared entry edits its amount and your category, in the row", as
   expect(form.getByText("Groceries", { exact: true })).toBeTruthy();
   const amount = form.getByRole("textbox", { name: "Your share" });
   expect(amount).toHaveProperty("value", "30.00");
-  expect(screen.queryByRole("button", { name: "Split evenly" })).toBeNull();
-  expect(screen.queryByText("History")).toBeNull();
+  // Nothing else to act on: the share is the only amount you set.
+  expect(
+    form.getAllByRole("button").map((button) => button.textContent),
+  ).toEqual(["Cancel", "Save"]);
 
   await shell.user.clear(amount);
   await shell.user.type(amount, "20");

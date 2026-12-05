@@ -110,18 +110,23 @@ test("reconciling says it locks the cleared transactions, not every posted one",
   await shell.user.click(
     screen.getByRole("button", { name: "No, enter bank balance" }),
   );
+  // The $1,000.00 Starting Balance less the cleared $10.00.
   await shell.user.type(
     screen.getByLabelText("Current balance at your bank"),
-    summary("Cleared")!.replace("$", ""),
+    "990.00",
   );
   await shell.user.click(screen.getByRole("button", { name: "Next" }));
   const result = await screen.findByRole("form", { name: "Reconcile result" });
   expect(result.textContent).toContain("They match.");
-  const locked = Number(/locks (\d+) cleared/.exec(result.textContent)![1]);
+  expect(result.textContent).toContain("locks 2 cleared transactions");
 
   await shell.user.click(screen.getByRole("button", { name: "Finish" }));
   await findToast("Reconciled Checking");
-  expect(await screen.findAllByLabelText("Reconciled")).toHaveLength(locked);
+  expect(await screen.findAllByLabelText("Reconciled")).toHaveLength(2);
+  for (const payee of ["Starting Balance", "Corner Grocer"])
+    expect(
+      within(transactionRow(payee)).getByLabelText("Reconciled"),
+    ).toBeTruthy();
   expect(
     within(transactionRow("Bakery")).getByLabelText("Uncleared"),
   ).toBeTruthy();

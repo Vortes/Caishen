@@ -18,12 +18,15 @@ import {
 import { withPeople } from "../../src/domain/people";
 import type { ChangeSet, WireRow } from "../../src/domain/rows";
 import { PrismaClient } from "../../src/generated/prisma";
+import { CLIENT_FORMAT } from "../../src/domain/client-format";
+import { personAccountId } from "../../src/domain/engine";
 import {
   ObservedRevision,
   revisionResponseMeta,
 } from "../../src/server/api/revision-header";
 import { appRouter, type AppRouter } from "../../src/server/api/root";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
+import { pruneOperations } from "../../src/server/storage/rows";
 import { appLinks } from "../../src/trpc/links";
 import { componentFetch } from "../components/component-server";
 import { FakeServer } from "../components/sync/fake-server";
@@ -47,6 +50,8 @@ test.after(async () => {
 
 type People = { alex: string; jordan: string; newcomer: string };
 type Browsers = Record<keyof People, SyncTransport>;
+/** The browsers, and a way to make the server forget old change sets. */
+type Servers = { browsers: Browsers; forget: () => Promise<void> };
 
 // Alex and Jordan's household, each with a checking account and Rent.
 function household({ alex, jordan }: People): Book {
@@ -79,22 +84,27 @@ const browser = (fetch: typeof globalThis.fetch) =>
     }),
   );
 
-function fakeBrowsers(people: People): Browsers {
+function fakeBrowsers(people: People): Servers {
   const server = new FakeServer(household(people));
-  server.requiredBuild = build;
   server.withoutBudget.add(people.newcomer);
   const browsers = {} as Browsers;
   for (const [name, userId] of Object.entries(people))
     browsers[name as keyof People] = browser(componentFetch(server, userId));
-  return browsers;
+  return {
+    browsers,
+    forget: async () => {
+      server.keepsChangeSets = false;
+    },
+  };
 }
 
-async function realBrowsers(people: People): Promise<Browsers> {
+async function realBrowsers(people: People): Promise<Servers> {
   users.push(...Object.values(people));
   await db.user.createMany({
     data: Object.values(people).map((clerkUserId) => ({ clerkUserId })),
   });
-  workspaces.push(await createHousehold(db, household(people)));
+  const workspaceId = await createHousehold(db, household(people));
+  workspaces.push(workspaceId);
   const browsers = {} as Browsers;
   for (const [name, userId] of Object.entries(people))
     browsers[name as keyof People] = browser(async (address, init) => {
@@ -112,7 +122,12 @@ async function realBrowsers(people: People): Promise<Browsers> {
         responseMeta: revisionResponseMeta,
       });
     });
-  return browsers;
+  return {
+    browsers,
+    forget: async () => {
+      await pruneOperations(db, new Date(Date.now() + 60_000), workspaceId);
+    },
+  };
 }
 
 /**
@@ -120,17 +135,32 @@ async function realBrowsers(people: People): Promise<Browsers> {
  * of what the server answered. Revisions count from the first pull's, since
  * the two servers start their households at different revisions.
  */
-async function conversation(browsers: Browsers) {
+async function conversation({ browsers, forget }: Servers, people: People) {
   const { alex, jordan, newcomer } = browsers;
+  const began = new Date().toISOString();
   let start = 0;
   const relative = (revision: number | undefined) =>
     revision === undefined ? undefined : revision - start;
+  // The servers stamp what they record with their own clock.
+  const stamped = (value: unknown): unknown =>
+    typeof value === "string" &&
+    /^\d{4}-\d\d-\d\dT/.test(value) &&
+    value >= began
+      ? "the server's time"
+      : Array.isArray(value)
+        ? value.map(stamped)
+        : value && typeof value === "object"
+          ? Object.fromEntries(
+              Object.entries(value).map(([key, item]) => [key, stamped(item)]),
+            )
+          : value;
   const rows = (list: WireRow[]) =>
     list
       // A row that didn't exist before a change is sent at revision 0.
       .map((row) => ({
         ...row,
         revision: row.revision === 0 ? 0 : relative(row.revision),
+        data: stamped(row.data),
       }))
       .sort((a, b) => (`${a.table} ${a.id}` < `${b.table} ${b.id}` ? -1 : 1));
   const changes = (changeSet: ChangeSet | null) =>
@@ -140,10 +170,14 @@ async function conversation(browsers: Browsers) {
       before: rows(changeSet.before),
       after: rows(changeSet.after),
     };
-  const pulled = async (who: SyncTransport, since: number | null) => {
+  const pulled = async (
+    who: SyncTransport,
+    since: number | null,
+    clientBuild = build,
+  ) => {
     const page = await who.pull({
       since: since === null ? null : since + start,
-      clientBuild: build,
+      clientBuild,
     });
     return {
       ...page,
@@ -255,6 +289,80 @@ async function conversation(browsers: Browsers) {
   said["a browser too old to read the rows pulls"] = await alex
     .pull({ since: null, clientBuild: "1:old" })
     .catch(refused);
+  said["a browser of this format from another build pulls"] = await pulled(
+    alex,
+    3,
+    `${CLIENT_FORMAT}:another-build`,
+  ).catch(refused);
+  said["Jordan sends Alex's operation as her own"] = await sent(
+    jordan,
+    assign("alex-rent", 1_000),
+    3,
+  );
+  said["a command from a revision the server hasn't reached"] = await sent(
+    alex,
+    assign("alex-ahead", 500),
+    9,
+  );
+  said["a command the server can't read"] = await sent(
+    alex,
+    { ...assign("alex-unreadable", 500), amount: "lots" } as never,
+    3,
+  );
+  said["someone without a budget saves"] = await sent(
+    newcomer,
+    assign("newcomer-rent", 500),
+    3,
+  );
+  const purchase = (
+    id: string,
+    date: string,
+    counterpartyShare?: { accountId: string; amount: number },
+  ): LedgerCommand => ({
+    type: "transaction.upsert",
+    id,
+    transactionId: id,
+    accountId: "checking",
+    date,
+    amount: -6_000,
+    payee: "Market",
+    categoryId: "rent",
+    recordedAt: "2026-10-05T12:00:00.000Z",
+    ...(counterpartyShare ? { counterpartyShare } : {}),
+  });
+  said["Alex records a purchase, and the server records when"] = await sent(
+    alex,
+    purchase("alex-market", "2026-10-05"),
+    3,
+  );
+  said["a purchase dated after today is refused"] = await sent(
+    alex,
+    purchase("alex-future", "2099-01-01"),
+    4,
+  );
+  said["Jordan's purchase shared with Alex, from an older revision"] =
+    await sent(
+      jordan,
+      purchase("jordan-dinner", "2026-10-06", {
+        accountId: personAccountId(`linked-${people.alex}`),
+        amount: 3_000,
+      }),
+      3,
+    );
+  said["Alex pulls everything again"] = await pulled(alex, null);
+  said["a browser ahead of the server pulls"] = await pulled(alex, 50);
+  await forget();
+  said["once the server forgets change sets, a retry answers without one"] =
+    await sent(alex, assign("alex-rent", 1_000), 0);
+  said["an undo of a change the server forgot is refused"] = await sent(
+    alex,
+    {
+      type: "revert",
+      id: "alex-undoes-market",
+      targetOperationId: "alex-market",
+    },
+    5,
+  );
   // As JSON, so a field left out and a field sent as undefined are the same
   // answer.
   return JSON.parse(JSON.stringify(said)) as Record<string, unknown>;
@@ -267,8 +375,8 @@ void test("the fake server the component tests use answers a browser exactly as 
     jordan: `contract-jordan-${run}`,
     newcomer: `contract-newcomer-${run}`,
   };
-  const real = await conversation(await realBrowsers(people));
-  const fake = await conversation(fakeBrowsers(people));
+  const real = await conversation(await realBrowsers(people), people);
+  const fake = await conversation(fakeBrowsers(people), people);
   for (const step of Object.keys(real))
     assert.deepStrictEqual(fake[step], real[step], step);
 
@@ -297,6 +405,19 @@ void test("the fake server the component tests use answers a browser exactly as 
       "Alex undoes his own": "answered",
       "someone without a budget pulls": "noBudget",
       "a browser too old to read the rows pulls": "staleClient",
+      "a browser of this format from another build pulls": "answered",
+      "Jordan sends Alex's operation as her own": "rejected",
+      "a command from a revision the server hasn't reached": "conflict",
+      "a command the server can't read": "rejected",
+      "someone without a budget saves": "rejected",
+      "Alex records a purchase, and the server records when": "answered",
+      "a purchase dated after today is refused": "rejected",
+      "Jordan's purchase shared with Alex, from an older revision": "answered",
+      "Alex pulls everything again": "answered",
+      "a browser ahead of the server pulls": "answered",
+      "once the server forgets change sets, a retry answers without one":
+        "answered",
+      "an undo of a change the server forgot is refused": "revertRefused",
     },
   );
 });

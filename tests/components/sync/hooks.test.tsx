@@ -8,6 +8,7 @@ import {
   useCommand,
 } from "~/components/sync/hooks";
 import type { BudgetSnapshot } from "~/components/sync/budget-store";
+import { clientBuild } from "~/components/sync/trpc-transport";
 import { FakeConnection, FakeServer, household } from "./fake-server";
 
 const pendingCount = (snapshot: BudgetSnapshot) => snapshot.pending.length;
@@ -18,7 +19,7 @@ test("components re-render once per change and share one projection per month", 
   const client = createBudgetClient({
     userId: "alex",
     transport: connection,
-    clientBuild: "test",
+    clientBuild,
   });
   await client.ready;
   const renders: string[] = [];

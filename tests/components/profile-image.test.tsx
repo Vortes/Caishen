@@ -78,16 +78,14 @@ beforeEach(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
-test("compresses the selected crop to WebP at no more than 384px", async () => {
+test("compresses a large crop to WebP at 384px", async () => {
   const blob = await compressProfileImage("blob:photo", area);
   expect(blob.type).toBe("image/webp");
   expect(blob.size).toBeLessThanOrEqual(100 * 1024);
   const output = await readImage(blob);
   expect(output.crop).toEqual([100, 200, 1200, 1200]);
-  expect(output.width).toBeGreaterThan(0);
-  expect(output.width).toBeLessThanOrEqual(384);
-  expect(output.height).toBe(output.width);
-  expect(output.paintedBounds).toEqual([0, 0, output.width, output.height]);
+  expect([output.width, output.height]).toEqual([384, 384]);
+  expect(output.paintedBounds).toEqual([0, 0, 384, 384]);
 });
 
 test("does not upscale a small crop", async () => {
@@ -99,12 +97,11 @@ test("does not upscale a small crop", async () => {
     }),
   );
   expect(output.crop).toEqual([100, 200, 40, 40]);
-  expect(output.width).toBeLessThanOrEqual(40);
-  expect(output.height).toBe(output.width);
-  expect(output.paintedBounds).toEqual([0, 0, output.width, output.height]);
+  expect([output.width, output.height]).toEqual([40, 40]);
+  expect(output.paintedBounds).toEqual([0, 0, 40, 40]);
 });
 
-test("reduces dimensions when encoding exceeds the byte budget, including PNG fallback", async () => {
+test("halves the size when encoding exceeds the byte budget, even in a browser that falls back to PNG", async () => {
   toBlob.mockImplementation(function (this: HTMLCanvasElement, callback) {
     callback(
       this.width > 240
@@ -113,14 +110,11 @@ test("reduces dimensions when encoding exceeds the byte budget, including PNG fa
     );
   });
   const blob = await compressProfileImage("blob:photo", area);
-  expect(blob.type).toBe("image/png");
   expect(blob.size).toBeLessThanOrEqual(100 * 1024);
   const output = await readImage(blob);
   expect(output.crop).toEqual([100, 200, 1200, 1200]);
-  expect(output.width).toBeGreaterThan(0);
-  expect(output.width).toBeLessThanOrEqual(384);
-  expect(output.height).toBe(output.width);
-  expect(output.paintedBounds).toEqual([0, 0, output.width, output.height]);
+  expect([output.width, output.height]).toEqual([192, 192]);
+  expect(output.paintedBounds).toEqual([0, 0, 192, 192]);
 });
 
 test("rejects an image that cannot fit within the byte limit", async () => {

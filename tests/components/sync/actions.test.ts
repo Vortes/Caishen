@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { createBudgetClient } from "~/components/sync/budget-client";
+import { clientBuild } from "~/components/sync/trpc-transport";
 import { FakeConnection, FakeServer, household } from "./fake-server";
 
 test("one action can be undone and redone repeatedly before its saves answer", async () => {
@@ -8,7 +9,7 @@ test("one action can be undone and redone repeatedly before its saves answer", a
   let sequence = 0;
   const client = createBudgetClient({
     userId: "alex",
-    clientBuild: "test",
+    clientBuild,
     transport: connection,
     newId: () => `travel-${++sequence}`,
   });

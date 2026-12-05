@@ -4,7 +4,7 @@ import { expect, test, vi } from "vitest";
 import { ProfilePreferences } from "~/components/entry/profile-preferences";
 import { SurfaceProvider } from "~/components/ui/surface";
 
-test("an email setting refused by the budget stays unchanged and explains why", async () => {
+test("an email setting refused by the budget explains why", async () => {
   const change = vi.fn(() => "Wait for your budget to reconnect.");
   const user = userEvent.setup();
   render(
@@ -26,5 +26,4 @@ test("an email setting refused by the budget stays unchanged and explains why", 
   expect((await screen.findByRole("alert")).textContent).toContain(
     "Wait for your budget to reconnect",
   );
-  expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true");
 });

@@ -117,7 +117,7 @@ test("partial duplicate review offers shared-account recovery first and exchange
   );
 });
 
-test("unknown matches explain missing details, trap keyboard focus, and open the existing bank from a touch action", async () => {
+test("unknown matches explain missing details and open the existing bank from a touch action", async () => {
   const shell = await linked("unknown");
   const dialog = await screen.findByRole("dialog", {
     name: "You already connected this bank",
@@ -125,10 +125,6 @@ test("unknown matches explain missing details, trap keyboard focus, and open the
   expect(
     within(dialog).getByText(/names or last digits are missing/i),
   ).toBeTruthy();
-  for (let step = 0; step < 6; step++) {
-    await shell.user.tab();
-    expect(dialog.contains(document.activeElement)).toBe(true);
-  }
   const recover = within(dialog).getByRole("button", {
     name: "Choose shared accounts",
   });

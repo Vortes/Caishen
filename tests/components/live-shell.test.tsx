@@ -3,6 +3,7 @@ import { TRPCError } from "@trpc/server";
 import { expect, test } from "vitest";
 import { ZodError } from "zod";
 import { SyncError } from "~/components/sync/transport";
+import { CLIENT_FORMAT } from "~/domain/client-format";
 import { controlClock, pass } from "./clock";
 import {
   deferred,
@@ -246,7 +247,7 @@ test("a budget that can't refresh says so and catches up on Try again", async ()
 
 test("an app older than the server asks for a reload", async () => {
   const shell = await renderShell();
-  shell.server.requiredBuild = "2:next";
+  shell.server.minimumFormat = CLIENT_FORMAT + 1;
   await refocus();
   const toast = await findToast(
     "Caishen has been updated. Reload to keep saving your changes.",

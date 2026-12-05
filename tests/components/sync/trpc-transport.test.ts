@@ -8,6 +8,7 @@ import {
   trpcTransport,
 } from "~/components/sync/trpc-transport";
 import { SyncError } from "~/components/sync/transport";
+import { MINIMUM_CLIENT_FORMAT } from "~/domain/client-format";
 import type { AppRouter } from "~/server/api/root";
 import { appLinks, serverRevisions } from "~/trpc/links";
 import { componentFetch, type Handlers } from "../component-server";
@@ -36,8 +37,21 @@ const food = (id: string, amount: number) => ({
   amount,
 });
 
-test("the browser's build names the format the server checks", () => {
-  expect(clientBuild).toMatch(/^12:./);
+test("the server reads this browser's build and turns away a build older than its minimum format", async () => {
+  const { transport, stop } = connect();
+  await expect(
+    transport.pull({ since: null, clientBuild }),
+  ).resolves.toMatchObject({ revision: 0 });
+
+  const stale = await transport
+    .pull({ since: null, clientBuild: `${MINIMUM_CLIENT_FORMAT - 1}:older` })
+    .catch((error: unknown) => error);
+  expect(stale).toBeInstanceOf(SyncError);
+  expect(stale).toMatchObject({
+    kind: "staleClient",
+    message: "Reload Caishen to get the latest version.",
+  });
+  stop();
 });
 
 test("executes and pulls over the sync contract, and every answer reports the household revision", async () => {
@@ -78,15 +92,12 @@ test("server refusals arrive with their kind and the revision they were decided 
   expect(refused).toBeInstanceOf(SyncError);
   expect(refused).toMatchObject({ kind: "rejected", revision: 0 });
 
-  server.requiredBuild = "2:next";
-  const stale = await transport
-    .pull({ since: 0, clientBuild })
+  server.act("jordan", food("j1", 500));
+  const conflict = await transport
+    .execute({ command: food("a2", 100), baseRevision: 5, clientId: "tab" })
     .catch((error: unknown) => error);
-  expect(stale).toBeInstanceOf(SyncError);
-  expect(stale).toMatchObject({
-    kind: "staleClient",
-    message: "Reload Caishen to get the latest version.",
-  });
+  expect(conflict).toBeInstanceOf(SyncError);
+  expect(conflict).toMatchObject({ kind: "conflict", revision: 1 });
   stop();
 });
 

@@ -11,18 +11,20 @@ import {
 } from "~/domain/rows";
 import { buildCommandCorpus } from "../../domain/fixtures/command-corpus";
 import { SyncError } from "~/components/sync/transport";
+import { clientBuild } from "~/components/sync/trpc-transport";
+import { CLIENT_FORMAT } from "~/domain/client-format";
 import { FakeConnection, FakeServer, household } from "./fake-server";
 
 const month = "2026-10";
 
-function setup({ build = "test" } = {}) {
+function setup() {
   const server = new FakeServer(household());
   const connection = new FakeConnection(server, "alex");
   let sequence = 0;
   const client = createBudgetClient({
     userId: "alex",
     transport: connection,
-    clientBuild: build,
+    clientBuild,
     clientId: "tab-1",
     newId: () => `undo-${++sequence}`,
   });
@@ -303,8 +305,8 @@ describe("BudgetStore", () => {
   });
 
   test("asks for a reload when the server needs a newer app", async () => {
-    const { client, store, server } = setup({ build: "old" });
-    server.requiredBuild = "new";
+    const { client, store, server } = setup();
+    server.minimumFormat = CLIENT_FORMAT + 1;
     await client.ready;
     expect(store.getSnapshot()).toMatchObject({
       status: "loading",
