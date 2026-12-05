@@ -2,7 +2,13 @@ import { defineConfig } from "@playwright/test";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import base from "./playwright.config";
-import { e2eEnvironment, outboxPath, shellPath } from "./tests/e2e/environment";
+import {
+  buildDir,
+  e2eEnvironment,
+  outboxPath,
+  serverCommand,
+  shellPath,
+} from "./tests/e2e/environment";
 import { clerkWebhookSecret } from "./tests/e2e/clerk-webhook-fixture";
 
 const environment = e2eEnvironment({
@@ -25,13 +31,13 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `npm run dev -- --hostname ${environment.hostname} --port ${environment.port}`,
+    command: serverCommand(environment),
     url: `${environment.baseURL}${shellPath}`,
     reuseExistingServer: false,
-    timeout: 120_000,
+    timeout: 300_000,
     env: {
       CLERK_WEBHOOK_SIGNING_SECRET: clerkWebhookSecret,
-      NEXT_DIST_DIR: ".next/cache/bank-e2e",
+      NEXT_DIST_DIR: buildDir,
       NODE_OPTIONS: `--import=${pathToFileURL(resolve("tests/e2e/bank-fetch-fixture.mjs")).href}`,
       CAISHEN_E2E_OUTBOX: resolve(outboxPath),
       RESEND_API_KEY: "e2e-resend-key",

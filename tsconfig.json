@@ -46,7 +46,7 @@
     "src/app/.well-known/**/*.ts",
     ".next/types/**/*.ts",
     "next-env.d.ts",
-    ".next-build/types/**/*.ts"
+    ".next/cache/e2e-build/types/**/*.ts"
   ],
   "exclude": [
     "node_modules",
