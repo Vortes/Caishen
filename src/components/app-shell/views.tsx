@@ -1345,13 +1345,15 @@ export function RegisterView({
       columns={columns}
       layout={{
         wide: accountColumn
-          ? "minmax(0, 0.8fr) 8.25rem minmax(0, 1.2fr) minmax(0, 1fr) 10.5rem minmax(0, 1fr) 6.5rem 6.5rem 16px"
-          : "8.25rem minmax(0, 1.3fr) minmax(0, 1fr) 10.5rem minmax(0, 1fr) 6.5rem 6.5rem 16px",
+          ? `minmax(0, 0.8fr) 8.25rem minmax(0, 1.2fr) ${categoryTrack} 10.5rem minmax(0, 1fr) 6.5rem 6.5rem 16px`
+          : `8.25rem minmax(0, 1.3fr) ${categoryTrack} 10.5rem minmax(0, 1fr) 6.5rem 6.5rem 16px`,
         // Without Memo, which the editor stacks under the row's fields.
+        // Category takes no floor here: at this width's low end the fixed
+        // tracks leave less room than its Tag needs, so it truncates.
         medium: accountColumn
           ? "minmax(0, 0.8fr) 8.25rem minmax(0, 1.2fr) minmax(0, 1fr) 10.5rem 6.5rem 6.5rem 16px"
           : "8.25rem minmax(0, 1.3fr) minmax(0, 1fr) 10.5rem 6.5rem 6.5rem 16px",
-        narrow: "minmax(0, 1.2fr) minmax(0, 1fr) auto 16px",
+        narrow: `minmax(0, 1.2fr) ${categoryTrack} auto 16px`,
         compact: "minmax(0, 1fr) auto 16px",
       }}
       rows={[...pending, ...entries]}
@@ -1415,6 +1417,10 @@ export function RegisterView({
     />
   );
 }
+
+// A register's Category track, which never narrows past a "Needs
+// category" Tag, so the one label asking the user to act reads whole.
+export const categoryTrack = "minmax(7.5rem, 1fr)";
 
 export function Empty({
   title,

@@ -29,6 +29,10 @@ order from Oct 16"). Seven tags in a row mark nothing.
 
 Keep it to 1–3 words. A sentence belongs in body text.
 
+A Tag never grows past its cell; squeezed, its label ends in an ellipsis.
+A register column that holds one gets a floor wide enough for it, like
+`categoryTrack` in `views.tsx`, wherever the layout has the room.
+
 A Tag names a state ("Signed out", "Not linked"), never an action. When the
 user can fix it from the same place, the action is a `Button` beside it;
 a Tag that reads "Reconnect" next to a Reconnect button says the same thing

@@ -1,11 +1,20 @@
+/* A Tag never grows past its cell: when a column is squeezed, its label
+   ends in an ellipsis instead of being clipped mid-letter. */
 .tag {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   height: var(--size-pill);
   padding: 0 8px;
   border-radius: 999px;
   font-size: var(--type-small);
   font-weight: 500;
+}
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tag[data-tone="neutral"] {
   background: var(--surface-selected);
