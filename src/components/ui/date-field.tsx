@@ -47,6 +47,16 @@ function formatDate(date: string) {
   return `${pad(month)}/${pad(day)}/${year}`;
 }
 
+// The short form a register row shows, "Nov 2".
+const shortDate = (date: string) => {
+  const { year, month, day } = parts(date);
+  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+};
+
 // A typed date. While typing only complete forms count, so the text isn't
 // rewritten mid-word; on blur a missing or two-digit year is filled in.
 function parseDate(text: string, today: string, finished: boolean) {
@@ -70,6 +80,10 @@ function parseDate(text: string, today: string, finished: boolean) {
 // yet crosses as typed. A short "10/3" or a two-digit year is filled out when
 // you leave the field; text it can't read stays, and its Field says why.
 // The calendar is a dialog, and Escape closes only it.
+//
+// compact is for a column as narrow as the short date a row shows: in a
+// well narrower than a full date it reads "Nov 2", and while the date is
+// typed or picked the well widens over what follows it.
 export function DateField({
   value,
   onChange,
@@ -85,6 +99,7 @@ export function DateField({
   inputRef,
   onPicked,
   onAdvance,
+  compact = false,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -108,6 +123,7 @@ export function DateField({
   // Tab out of the calendar's last stop; without it focus moves on from the
   // field as Tab would.
   onAdvance?: () => void;
+  compact?: boolean;
 }) {
   const field = useFieldControl();
   const { report } = field;
@@ -212,7 +228,17 @@ export function DateField({
           data-invalid={field.invalid ? "" : undefined}
           data-disabled={disabled ? "" : undefined}
           data-open={shown ? "" : undefined}
+          data-compact={compact ? "" : undefined}
         >
+          {compact && (
+            <span
+              className={styles.dateShort}
+              data-placeholder={value.trim() ? undefined : ""}
+              aria-hidden
+            >
+              {chosen ? shortDate(chosen) : value.trim() || "Date"}
+            </span>
+          )}
           <input
             ref={(element) => {
               input.current = element;

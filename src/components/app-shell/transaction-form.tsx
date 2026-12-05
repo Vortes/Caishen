@@ -249,6 +249,8 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
       onChange={(date) => entry.change({ date })}
       onPicked={() => advance("payee")}
       onAdvance={() => controls.current.payee?.focus({ preventScroll: true })}
+      // The register's Date column is only as wide as "Nov 22".
+      compact
     />
   );
   const payeeControl = (

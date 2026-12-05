@@ -56,6 +56,12 @@
 .entryRow [data-well][data-align="end"] {
   padding-right: 7px;
 }
+/* The Date column is only as wide as "Nov 22", so its message reads on
+   under the columns beside it. */
+.entryRow > .cell[data-column="date"] p {
+  width: max-content;
+  max-width: 16rem;
+}
 .cell {
   display: flex;
   flex-direction: column;

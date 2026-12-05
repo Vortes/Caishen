@@ -9,9 +9,11 @@ import { SurfaceProvider } from "~/components/ui/surface";
 function BalanceAsOf({
   initial = "",
   error,
+  compact,
 }: {
   initial?: string;
   error?: string;
+  compact?: boolean;
 }) {
   const [value, setValue] = useState(initial);
   return (
@@ -23,6 +25,7 @@ function BalanceAsOf({
           min="2026-01-01"
           max="2026-10-30"
           today="2026-10-30"
+          compact={compact}
         />
       </Field>
       <output role="status">{value}</output>
@@ -52,6 +55,22 @@ test("a month and day are filled out with this year when you leave the field", a
 
   expect((date as HTMLInputElement).value).toBe("10/03/2026");
   expect(screen.getByRole("status").textContent).toBe("2026-10-03");
+});
+
+test("a compact field reads as the short date and is typed as a full one", async () => {
+  const user = userEvent.setup();
+  render(<BalanceAsOf initial="2026-10-03" compact />);
+
+  expect(screen.getByText("Oct 3")).toBeTruthy();
+  const date = screen.getByRole("combobox", { name: "Balance as of" });
+  expect((date as HTMLInputElement).value).toBe("10/03/2026");
+
+  await user.clear(date);
+  await user.type(date, "10/21");
+  await user.tab();
+
+  expect(screen.getByText("Oct 21")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe("2026-10-21");
 });
 
 test("a two-digit year is filled out to the full year", async () => {
