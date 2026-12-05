@@ -1122,8 +1122,7 @@ export function RegisterView({
     </Empty>
   ) : undefined;
   // Every row, the headers, and the editor share one grid, so each field
-  // sits under the column it fills. All accounts leads with an Account
-  // column, since that's what a new entry picks first.
+  // sits under the column it fills.
   const accountColumn = !accountId;
   const cells = (item: Transaction): RegisterCells => {
     const mark = clearedState(item);
@@ -1271,86 +1270,13 @@ export function RegisterView({
       ),
     };
   };
-  const columns: RegisterColumn[] = [
-    ...(accountColumn
-      ? [{ key: "account", label: "Account", optional: true }]
-      : []),
-    { key: "date", label: "Date", optional: true },
-    { key: "payee", label: "Payee" },
-    { key: "category", label: "Category" },
-    { key: "share", label: "Share" },
-    { key: "memo", label: "Memo", roomy: true },
-    {
-      key: "outflow",
-      numeric: true,
-      label: (
-        <span
-          className={grid.numeric}
-          data-column="outflow"
-          data-wide
-          aria-hidden
-        >
-          Outflow
-        </span>
-      ),
-    },
-    {
-      key: "inflow",
-      numeric: true,
-      label: (
-        <span
-          className={grid.numeric}
-          data-column="inflow"
-          data-wide
-          aria-hidden
-        >
-          Inflow
-        </span>
-      ),
-    },
-    {
-      key: "amount",
-      numeric: true,
-      label: (
-        <span className={grid.numeric} data-narrow aria-hidden>
-          Amount
-        </span>
-      ),
-    },
-    {
-      key: "status",
-      label: (
-        <span
-          className={grid.statusCell}
-          data-column="status"
-          title="Cleared"
-          aria-hidden
-        >
-          <CopyrightIcon size={14} />
-        </span>
-      ),
-    },
-  ];
   return (
     <Register
       ref={register}
       aria-label="Transactions"
       data-accounts={accountColumn || undefined}
-      columns={columns}
-      // Date, Share and the amounts are as wide as a row shows them, so
-      // the text columns keep the rest; the editor's date widens over Payee
-      // while it's being typed.
-      layout={{
-        wide: accountColumn
-          ? `minmax(0, 0.8fr) 3.75rem minmax(0, 1.2fr) ${categoryTrack} 7.5rem minmax(0, 1fr) 5.75rem 5.75rem 16px`
-          : `3.75rem minmax(0, 1.3fr) ${categoryTrack} 7.5rem minmax(0, 1fr) 5.75rem 5.75rem 16px`,
-        // Without Memo, which the editor stacks under the row's fields.
-        medium: accountColumn
-          ? `minmax(0, 0.8fr) 3.75rem minmax(0, 1.2fr) ${categoryTrack} 7.5rem 5.75rem 5.75rem 16px`
-          : `3.75rem minmax(0, 1.3fr) ${categoryTrack} 7.5rem 5.75rem 5.75rem 16px`,
-        narrow: `minmax(0, 1.2fr) ${categoryTrack} auto 16px`,
-        compact: "minmax(0, 1fr) auto 16px",
-      }}
+      columns={registerColumns(accountColumn)}
+      layout={registerLayout(accountColumn)}
       rows={[...pending, ...entries]}
       cells={cells}
       checkable={(row) => row.actions.select}
@@ -1416,6 +1342,89 @@ export function RegisterView({
 // A register's Category track, which never narrows past a "Needs
 // category" Tag, so the one label asking the user to act reads whole.
 export const categoryTrack = "minmax(7.5rem, 1fr)";
+
+// The register's columns, shared by its rows and the loading skeleton. All
+// accounts leads with an Account column, since that's what a new entry picks
+// first.
+export function registerColumns(accountColumn: boolean): RegisterColumn[] {
+  return [
+    ...(accountColumn
+      ? [{ key: "account", label: "Account", optional: true }]
+      : []),
+    { key: "date", label: "Date", optional: true },
+    { key: "payee", label: "Payee" },
+    { key: "category", label: "Category" },
+    { key: "share", label: "Share" },
+    { key: "memo", label: "Memo", roomy: true },
+    {
+      key: "outflow",
+      numeric: true,
+      label: (
+        <span
+          className={grid.numeric}
+          data-column="outflow"
+          data-wide
+          aria-hidden
+        >
+          Outflow
+        </span>
+      ),
+    },
+    {
+      key: "inflow",
+      numeric: true,
+      label: (
+        <span
+          className={grid.numeric}
+          data-column="inflow"
+          data-wide
+          aria-hidden
+        >
+          Inflow
+        </span>
+      ),
+    },
+    {
+      key: "amount",
+      numeric: true,
+      label: (
+        <span className={grid.numeric} data-narrow aria-hidden>
+          Amount
+        </span>
+      ),
+    },
+    {
+      key: "status",
+      label: (
+        <span
+          className={grid.statusCell}
+          data-column="status"
+          title="Cleared"
+          aria-hidden
+        >
+          <CopyrightIcon size={14} />
+        </span>
+      ),
+    },
+  ];
+}
+
+// Date, Share and the amounts are as wide as a row shows them, so the text
+// columns keep the rest; the editor's date widens over Payee while it's being
+// typed.
+export function registerLayout(accountColumn: boolean) {
+  return {
+    wide: accountColumn
+      ? `minmax(0, 0.8fr) 3.75rem minmax(0, 1.2fr) ${categoryTrack} 7.5rem minmax(0, 1fr) 5.75rem 5.75rem 16px`
+      : `3.75rem minmax(0, 1.3fr) ${categoryTrack} 7.5rem minmax(0, 1fr) 5.75rem 5.75rem 16px`,
+    // Without Memo, which the editor stacks under the row's fields.
+    medium: accountColumn
+      ? `minmax(0, 0.8fr) 3.75rem minmax(0, 1.2fr) ${categoryTrack} 7.5rem 5.75rem 5.75rem 16px`
+      : `3.75rem minmax(0, 1.3fr) ${categoryTrack} 7.5rem 5.75rem 5.75rem 16px`,
+    narrow: `minmax(0, 1.2fr) ${categoryTrack} auto 16px`,
+    compact: "minmax(0, 1fr) auto 16px",
+  };
+}
 
 export function Empty({
   title,
