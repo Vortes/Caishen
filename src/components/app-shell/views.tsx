@@ -1008,7 +1008,7 @@ export function RegisterView({
   onJump: (transaction: NonNullable<Transaction["counterpart"]>) => void;
   back: Way | null;
 }) {
-  const { transactions, accounts, month } = useShellData();
+  const { transactions, accounts } = useShellData();
   const entry = useTransactionEntry();
   const { session } = entry;
   const register = useRef<HTMLDivElement>(null);
@@ -1020,21 +1020,17 @@ export function RegisterView({
   const accountName = (id: string | null) => accountNames.get(id ?? "");
   const connection = accounts.find((item) => item.id === accountId)?.connection;
   const search = query.trim();
-  // All accounts follows the month picker, like the plan. One account's
-  // register, search, and the review inbox span every month.
+  // A register spans every month; To review and search only narrow it.
   const rows = useMemo(
     () =>
       transactions.filter(
         (item) =>
           (!accountId || item.accountId === accountId) &&
           (!reviewOnly || item.needsReview) &&
-          (search
-            ? matches(item, search, accountNames.get(item.accountId ?? ""))
-            : reviewOnly ||
-              Boolean(accountId) ||
-              item.date.startsWith(month.key)),
+          (!search ||
+            matches(item, search, accountNames.get(item.accountId ?? ""))),
       ),
-    [transactions, accountId, reviewOnly, search, month.key, accountNames],
+    [transactions, accountId, reviewOnly, search, accountNames],
   );
   const [pendingOpen, setPendingOpen] = useState(true);
   const pending = rows.filter((item) => item.pendingImport);
@@ -1096,7 +1092,7 @@ export function RegisterView({
     onCheck,
   });
   // In the register the editor takes its transaction's row. A new one, or one
-  // this month or filter hides, opens at the top.
+  // this filter hides, opens at the top.
   const editingId = session?.rowId;
   // A repayment opens in place too, as a note on what it is; it closes when
   // the selection moves on.
@@ -1111,15 +1107,13 @@ export function RegisterView({
     <Empty title="Everything here is reviewed." icon={CheckIcon} done>
       New bank imports will show up as they arrive.
     </Empty>
-  ) : accountId ? (
+  ) : (
     <Empty title="No transactions yet.">
       {connection
         ? `New transactions from ${connection.institution} show up here as they import.`
-        : "Add one to start tracking this account."}
-    </Empty>
-  ) : (
-    <Empty title={`No transactions in ${month.label}.`}>
-      Pick another month to see its transactions.
+        : accountId
+          ? "Add one to start tracking this account."
+          : "Add one, or connect a bank, to start tracking your money."}
     </Empty>
   );
   const noMatch = search ? (

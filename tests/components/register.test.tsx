@@ -110,7 +110,7 @@ test("a card's Starting Balance has no category, can be edited and deleted, and 
   expect(await findRow("Corrected balance")).toBeTruthy();
 });
 
-test("Starting Balances follow account and search filters, including zero balances from earlier months", async () => {
+test("All accounts lists Starting Balances from every month, including zero balances, and search narrows them", async () => {
   let book = createBook("owner", "Opening balances", "2026-09");
   book = execute(book, "owner", {
     type: "account.add",
@@ -138,10 +138,10 @@ test("Starting Balances follow account and search filters, including zero balanc
     }),
   ).toBeTruthy();
   expect(
-    screen.queryByRole("button", {
+    screen.getByRole("button", {
       name: /Starting Balance.*Category not needed/,
     }),
-  ).toBeNull();
+  ).toBeTruthy();
   const search = screen.getByPlaceholderText("Search all accounts");
   await shell.user.type(search, "Travel card");
   const opening = screen.getByRole("button", {
@@ -172,7 +172,7 @@ test("Starting Balances follow account and search filters, including zero balanc
   ).toBeNull();
 });
 
-test("an account's register shows every month and today's balances, and leaving it returns to the plan's month", async () => {
+test("every register shows every month and today's balances, and leaving it returns to the plan's month", async () => {
   const shell = await renderShell({
     seedCommands: [
       purchase(),
@@ -194,11 +194,14 @@ test("an account's register shows every month and today's balances, and leaving 
   ).toBe("$975.00");
 
   await shell.user.click(screen.getByRole("link", { name: "All accounts" }));
+  expect(await findRow("Market")).toBeTruthy();
+  expect(await findRow("Coffee")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /choose a month/ })).toBeNull();
+
+  await shell.user.click(screen.getByRole("link", { name: "Plan" }));
   expect(
     screen.getByRole("button", { name: /November 2026, choose a month/ }),
   ).toBeTruthy();
-  expect(await findRow("Coffee")).toBeTruthy();
-  expect(screen.queryByText("Market", { exact: true })).toBeNull();
 });
 
 test.each(["pending", "posted"] as const)(

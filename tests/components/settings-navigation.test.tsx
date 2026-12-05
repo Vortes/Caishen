@@ -145,9 +145,8 @@ test("sidebar addresses survive reloading and browser history keeps the selected
     await shell.reload();
     await screen.findByRole("heading", { name: title, level: 1 });
     expect(screen.getByRole("link", { name, current: "page" })).toBeTruthy();
-    // Reflect switches reports instead, and one account's register shows
-    // every month.
-    if (title !== "Reflect" && title !== "Checking")
+    // Reflect switches reports instead, and a register shows every month.
+    if (title === "Plan" || title === "Loans")
       expect(
         screen.getByRole("button", { name: /November 2026, choose a month/ }),
       ).toBeTruthy();
@@ -215,7 +214,7 @@ test("settings keeps the return screen and month when reloaded", async () => {
   );
   await shell.user.click(back);
   await screen.findByRole("heading", { name: "Checking" });
-  await shell.user.click(screen.getByRole("link", { name: "All accounts" }));
+  await shell.user.click(screen.getByRole("link", { name: "Plan" }));
   expect(
     screen.getByRole("button", { name: /November 2026, choose a month/ }),
   ).toBeTruthy();

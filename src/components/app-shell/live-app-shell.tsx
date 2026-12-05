@@ -95,7 +95,7 @@ export function LiveAppShell() {
     settingsReturnHref(search).split("?")[1],
   );
   const requestedMonth = search.get("month") ?? returnSearch.get("month");
-  // The address keeps the plan's month on an account's register, which
+  // The address keeps the plan's month on a register, which
   // shows today's, so leaving it returns to that month.
   const month =
     !showsEveryMonth(screenAt(pathname)) &&
