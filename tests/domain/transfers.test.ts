@@ -151,14 +151,8 @@ void test("cash transfers conserve budget money and edit either side with one hi
   assert.equal(f.transaction(sent.id).date, `${month}-11`);
   assert.equal(f.transaction(sent.id).revision, 2);
   const undone = undo(original, f.book, "undo-transfer");
-  assert.equal(
-    undone.book.budgets.owner!.transactions.find((item) => item.id === sent.id)!
-      .amount,
-    -5000,
-  );
-  const redone = undone.redo();
-  const side = (id: string) => {
-    const transaction = redone.budgets.owner!.transactions.find(
+  const side = (book: Book, id: string) => {
+    const transaction = book.budgets.owner!.transactions.find(
       (item) => item.id === id,
     )!;
     return {
@@ -167,12 +161,23 @@ void test("cash transfers conserve budget money and edit either side with one hi
       revision: transaction.revision,
     };
   };
-  assert.deepEqual(side(sent.id), {
+  assert.deepEqual(side(undone.book, sent.id), {
+    amount: -5000,
+    date: `${month}-10`,
+    revision: 1,
+  });
+  assert.deepEqual(side(undone.book, received.id), {
+    amount: 5000,
+    date: `${month}-10`,
+    revision: 1,
+  });
+  const redone = undone.redo();
+  assert.deepEqual(side(redone, sent.id), {
     amount: -7501,
     date: `${month}-11`,
     revision: 2,
   });
-  assert.deepEqual(side(received.id), {
+  assert.deepEqual(side(redone, received.id), {
     amount: 7501,
     date: `${month}-11`,
     revision: 2,
