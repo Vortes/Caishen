@@ -163,6 +163,21 @@ void test("stored standing rules still read and are left out of every budget", (
   );
 });
 
+void test("assignments fold to one per month and category, summing their amounts", () => {
+  const assignments = [
+    { id: "first", categoryId: "food", month: "2026-10", amount: 100 },
+    { id: "rent", categoryId: "rent", month: "2026-10", amount: 500 },
+    { id: "second", categoryId: "food", month: "2026-10", amount: 250 },
+    { id: "november", categoryId: "food", month: "2026-11", amount: 75 },
+  ];
+  assert.deepStrictEqual(foldAssignments(assignments), [
+    { id: "first", categoryId: "food", month: "2026-10", amount: 350 },
+    { id: "rent", categoryId: "rent", month: "2026-10", amount: 500 },
+    { id: "november", categoryId: "food", month: "2026-11", amount: 75 },
+  ]);
+  assert.equal(assignments[0]!.amount, 100);
+});
+
 void test("row ids join key parts unambiguously", () => {
   for (const parts of [
     ["alex", "card:visa"],
