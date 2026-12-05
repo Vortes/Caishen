@@ -5,6 +5,7 @@ import { env } from "~/env";
 import { appRouter } from "~/server/api/root";
 import { revisionResponseMeta } from "~/server/api/revision-header";
 import { createTRPCContext } from "~/server/api/trpc";
+import { SyncRefusal } from "~/server/services/sync-refusal";
 
 /**
  * This wraps the `createTRPCContext` helper and provides the required context for the tRPC API when
@@ -26,6 +27,8 @@ const handler = (req: NextRequest) =>
     onError:
       env.NODE_ENV === "development"
         ? ({ path, error }) => {
+            // The browser acts on a sync refusal, so it isn't a failure.
+            if (error.cause instanceof SyncRefusal) return;
             console.error(
               `❌ tRPC failed on ${path ?? "<no-path>"}: ${error.message}`,
             );
