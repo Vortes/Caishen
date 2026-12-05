@@ -1216,7 +1216,7 @@ void test("same-connection repair refuses provider changes while its live check 
       operationId: randomUUID(),
       expectedPlanHash: plan.hash,
     }),
-    /changed.*preview/i,
+    /A bank connection changed/,
   );
   const after = await h.state();
   assert.equal(after.revision, before.revision);
