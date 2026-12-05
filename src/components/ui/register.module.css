@@ -198,7 +198,8 @@
    so its fields stay level with the text they replace. */
 .register .columnHeader + .rowWrap,
 .register .columnHeader + .row,
-.register .columnHeader + form {
+.register .columnHeader + form,
+.register .columnHeader + .windowStart {
   margin-top: var(--space-inset);
 }
 .register .columnHeader::after,

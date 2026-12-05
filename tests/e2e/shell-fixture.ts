@@ -40,6 +40,9 @@ type BudgetOptions = {
   }[];
   purchase?: { payee: string; amount: number; reviewed?: boolean };
   uncategorizedPurchases?: { payee: string; amount: number }[];
+  // Reviewed Groceries purchases with known ids, all on the budget's date, so
+  // the register lists them by id, highest first.
+  purchases?: { transactionId: string; payee: string; amount: number }[];
 };
 export type TestBudget = {
   userId: string;
@@ -257,6 +260,19 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
                 id: randomUUID(),
                 transactionId: randomUUID(),
                 accountId: "checking",
+                date: budget.date,
+                payee: purchase.payee,
+                amount: -purchase.amount,
+                status: "posted",
+                reviewed: true,
+              });
+            for (const purchase of options.purchases ?? [])
+              commands.push({
+                type: "transaction.upsert",
+                id: randomUUID(),
+                transactionId: purchase.transactionId,
+                accountId: "checking",
+                categoryId: "groceries",
                 date: budget.date,
                 payee: purchase.payee,
                 amount: -purchase.amount,

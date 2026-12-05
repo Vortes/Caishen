@@ -1,5 +1,10 @@
 "use client";
 
+import {
+  defaultRangeExtractor,
+  measureElement,
+  useVirtualizer,
+} from "@tanstack/react-virtual";
 import { ChevronDownIcon } from "lucide-react";
 import {
   Fragment,
@@ -7,7 +12,9 @@ import {
   isValidElement,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
+  useState,
   type CSSProperties,
   type ReactNode,
   type Ref,
@@ -80,6 +87,13 @@ export type RegisterProps<Row extends { id: string }> = Attributes & {
   };
 };
 
+// Past this many rows, like YNAB's register, only the rows near the viewport
+// are in the page. Spacers stand in for the rest, so the scrollbar still spans
+// the whole history.
+const WINDOWED_AFTER = 200;
+// --size-row-lg, taken for a row until it is measured.
+const ROW_HEIGHT = 44;
+
 // Grid tracks include the empty part of right-aligned cells and the gaps
 // between fields. Only the caller knows which columns it can open.
 function columnAt(
@@ -147,6 +161,44 @@ export function Register<Row extends { id: string }>({
   const selected = selectable.filter((row) => checked.includes(row.id));
   const root = useRef<HTMLDivElement>(null);
   useImperativeHandle(ref, () => root.current!);
+  const windowed = ordinary.length > WINDOWED_AFTER;
+  // Where the windowed rows begin in the scrolling panel, which also holds
+  // the header, the pending group, and anything above the register.
+  const rowsStart = useRef<HTMLDivElement>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+  useLayoutEffect(() => {
+    const start = rowsStart.current;
+    const panel = start?.closest("main");
+    if (!start || !panel) return;
+    const margin =
+      start.getBoundingClientRect().top -
+      panel.getBoundingClientRect().top +
+      panel.scrollTop;
+    if (Math.abs(margin - scrollMargin) > 1) setScrollMargin(margin);
+    // The rows start lower as the pending group opens or an editor docks.
+  }, [scrollMargin, rows, sections, editingId]);
+  const windowRows = useVirtualizer({
+    enabled: windowed,
+    count: windowed ? ordinary.length : 0,
+    getScrollElement: () => root.current?.closest("main") ?? null,
+    getItemKey: (index) => ordinary[index]?.id ?? index,
+    estimateSize: () => ROW_HEIGHT,
+    // A row that hasn't laid out yet keeps the estimate.
+    measureElement: (element, entry, instance) =>
+      measureElement(element, entry, instance) || ROW_HEIGHT,
+    overscan: 12,
+    scrollMargin,
+    // The selected row keeps focus and the edited row keeps its draft, so
+    // both stay in the page wherever the window has scrolled.
+    rangeExtractor: (range) => {
+      const indexes = defaultRangeExtractor(range);
+      for (const id of [selectedId, editingId]) {
+        const index = id ? ordinary.findIndex((row) => row.id === id) : -1;
+        if (index >= 0 && !indexes.includes(index)) indexes.push(index);
+      }
+      return indexes.sort((a, b) => a - b);
+    },
+  });
   const previousEditing = useRef(editingId);
   useEffect(() => {
     const id = previousEditing.current;
@@ -158,14 +210,32 @@ export function Register<Row extends { id: string }>({
         )
         ?.focus({ preventScroll: true });
   }, [editingId]);
+  // A windowed register has no rows in the page until it knows its scrolling
+  // panel, so a row selected from the address, a jump, shows up a render
+  // later. That one scrolls to the middle, as a jump does.
+  const waitingFor = useRef<string | null>(null);
+  const selectedIndex =
+    windowed && selectedId
+      ? ordinary.findIndex((row) => row.id === selectedId)
+      : -1;
+  const selectedInWindow = windowRows
+    .getVirtualItems()
+    .some((item) => item.index === selectedIndex);
   useEffect(() => {
     if (!selectedId) return;
     const row = root.current?.querySelector<HTMLButtonElement>(
       `[data-register-row="${CSS.escape(selectedId)}"]`,
     );
-    row?.scrollIntoView({ block: "nearest" });
-    row?.focus({ preventScroll: true });
-  }, [selectedId]);
+    if (!row) {
+      waitingFor.current = selectedId;
+      return;
+    }
+    row.scrollIntoView({
+      block: waitingFor.current === selectedId ? "center" : "nearest",
+    });
+    waitingFor.current = null;
+    row.focus({ preventScroll: true });
+  }, [selectedId, selectedInWindow]);
   const selection = useRowSelection(checked);
   const anchor = useRef<string | null>(null);
   const checkTo = (id: string) => {
@@ -178,7 +248,7 @@ export function Register<Row extends { id: string }>({
     );
     anchor.current = id;
   };
-  const renderRow = (row: Row) => {
+  const renderRow = (row: Row, index?: number) => {
     if (editingId === row.id)
       return <Fragment key={row.id}>{renderEditor?.(row)}</Fragment>;
     const cell = cells(row);
@@ -187,6 +257,8 @@ export function Register<Row extends { id: string }>({
     return (
       <div
         key={row.id}
+        ref={index === undefined ? undefined : windowRows.measureElement}
+        data-index={index}
         className={`${styles.rowWrap} ${checkable ? selectionStyles.row : ""}`}
         {...(checkable ? selection.rowProps(row.id) : {})}
         onMouseDown={(event) => {
@@ -251,6 +323,30 @@ export function Register<Row extends { id: string }>({
         </button>
         {cell.controls}
       </div>
+    );
+  };
+  // Spacers hold the place of the rows outside the window, before, between,
+  // and after the ones in the page.
+  const renderWindow = () => {
+    const items = windowRows.getVirtualItems();
+    const spacer = (key: string, height: number) =>
+      height > 0 && <div key={key} aria-hidden style={{ height }} />;
+    let end = scrollMargin;
+    return (
+      <>
+        <div ref={rowsStart} className={styles.windowStart} aria-hidden />
+        {items.map((item) => {
+          const gap = spacer(`gap-${item.key}`, item.start - end);
+          end = item.end;
+          return (
+            <Fragment key={item.key}>
+              {gap}
+              {renderRow(ordinary[item.index]!, item.index)}
+            </Fragment>
+          );
+        })}
+        {spacer("end", scrollMargin + windowRows.getTotalSize() - end)}
+      </>
     );
   };
   const docked = Boolean(
@@ -325,6 +421,30 @@ export function Register<Row extends { id: string }>({
           onCheck([id], !checked.includes(id));
           return;
         }
+        if (
+          windowed &&
+          (event.key === "ArrowDown" || event.key === "ArrowUp")
+        ) {
+          // The next row may be outside the window, so move by the rows
+          // themselves; selecting it brings it into the page and view.
+          event.preventDefault();
+          const focused = event.target.dataset.registerRow;
+          const order = visible.filter((row) => row.id !== editingId);
+          const at = order.findIndex((row) => row.id === focused);
+          const next =
+            order[
+              at === -1
+                ? 0
+                : Math.min(
+                    order.length - 1,
+                    Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)),
+                  )
+            ];
+          if (!next || next.id === selectedId) return;
+          anchor.current = next.id;
+          onSelect(next.id);
+          return;
+        }
         moveSelection(event);
       }}
     >
@@ -394,7 +514,7 @@ export function Register<Row extends { id: string }>({
               .map(renderRow)}
           </div>
         ))}
-      {ordinary.map(renderRow)}
+      {windowed ? renderWindow() : ordinary.map((row) => renderRow(row))}
       {actionBar}
     </div>
   );
