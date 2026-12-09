@@ -298,6 +298,16 @@ export const commandSchema = z.discriminatedUnion("type", [
     payee: z.string().trim().min(1).max(240).optional(),
     providerId: identifier.optional(),
   }),
+  // Says who paid an inflow already recorded: a person paying you back
+  // into cash or straight onto a card, or, with null, nobody, which makes a
+  // repayment a plain inflow again.
+  z.object({
+    type: z.literal("transaction.repayment"),
+    id: identifier,
+    transactionId: identifier,
+    counterpartyAccountId: identifier.nullable(),
+    recordedAt: z.string().datetime().optional(),
+  }),
   // A person who owes you or whom you owe, with their own account and
   // paired envelope.
   z.object({
@@ -1009,7 +1019,7 @@ export function budgetReferenceIssues(
         !hasPairedEnvelope(counterparty.id) ||
         transaction.kind !== "reimbursement" ||
         transaction.amount <= 0 ||
-        source?.kind !== "cash" ||
+        (source?.kind !== "cash" && source?.kind !== "credit") ||
         transaction.categoryId ||
         transaction.lines ||
         transaction.counterpartyShare
@@ -3913,6 +3923,59 @@ function applyCommand(
       receipt.reviewed = source === "user";
       receipt.history[0]!.actorId = actorId;
       receipt.history[0]!.at = command.recordedAt;
+      break;
+    }
+    case "transaction.repayment": {
+      const transaction = getTransaction(budget, command.transactionId);
+      const entry = classifyRegisterEntry(budget, transaction);
+      if (!entry.capabilities.repay.ok) fail(entry.capabilities.repay.reason);
+      const from = command.counterpartyAccountId;
+      if (!from && !transaction.linkedCounterpartyAccountId)
+        fail("This inflow isn't a repayment");
+      if (from) {
+        const counterparty = getAccount(budget, from);
+        if (!isCounterparty(counterparty)) fail("Choose who paid you back");
+        if (isFormerPartner(counterparty)) fail(frozenLedgerMessage);
+        if (isLinkedPerson(counterparty))
+          fail(
+            "Payments between partners come from both partners' bank imports, matched into one settlement",
+          );
+        // What they owed when it arrived, before this payment counted.
+        const outstanding = safe(
+          sum(
+            counterpartyRegisterEntries(budget, {
+              accountId: counterparty.id,
+              cutoff: transaction.date,
+            }).map((item) => item.amount),
+          ) +
+            (transaction.linkedCounterpartyAccountId === counterparty.id
+              ? transaction.amount
+              : 0),
+        );
+        if (transaction.amount > outstanding)
+          fail(`${counterparty.name} owed less than this when it arrived`);
+      }
+      changes.transaction(budget, transaction);
+      if (from) {
+        transaction.kind = "reimbursement";
+        transaction.linkedCounterpartyAccountId = from;
+      } else {
+        transaction.kind =
+          entry.account.kind === "credit" ? "statement-credit" : "income";
+        delete transaction.linkedCounterpartyAccountId;
+      }
+      transaction.reviewed = approvalAfterCategorize(source, transaction);
+      transaction.history.push({
+        revision: ++transaction.revision,
+        amount: transaction.amount,
+        date: transaction.date,
+        payee: transaction.payee,
+        status: transaction.status,
+        operationId: command.id,
+        reason: "categorized",
+        actorId,
+        ...(command.recordedAt ? { at: command.recordedAt } : {}),
+      });
       break;
     }
     case "partner.request": {

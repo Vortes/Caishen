@@ -4,8 +4,11 @@ import { addMember, execute, personAccountId } from "~/domain/engine";
 import { withPeople } from "~/domain/people";
 import {
   budgetFixture,
+  findToast,
+  findTransactionRow,
   readyOverview,
   renderShell,
+  transactionRow,
   waitForSaves,
 } from "./shell-harness";
 
@@ -485,4 +488,75 @@ test("People settings refuse to write an invitation to your own email", async ()
   await user.clear(email);
   await user.type(email, "partner@example.com");
   expect(screen.queryByText("That’s your own email. Enter theirs.")).toBeNull();
+});
+
+// Mom owes $20 for dinner, and the bank brought in her $20 payment to the
+// Sapphire card as a statement credit.
+const momPaidTheCard = () => {
+  let book = execute(momOwes(), "owner", {
+    type: "account.add",
+    id: "add-card",
+    accountId: "sapphire",
+    name: "Sapphire",
+    kind: "credit",
+    date: "2026-10-01",
+    openingBalance: 0,
+  });
+  book = execute(book, "owner", {
+    type: "transaction.upsert",
+    id: "payment",
+    transactionId: "payment",
+    accountId: "sapphire",
+    date: "2026-10-07",
+    payee: "Payment Thank You",
+    amount: 2_000,
+    recordedAt: "2026-10-07T12:00:00Z",
+  });
+  return book;
+};
+
+test("a card payment Mom made becomes her repayment from the action bar, and back", async () => {
+  const { user, reload } = await renderShell({ book: momPaidTheCard() });
+  const paidBackBy = async () => {
+    await user.click(sidebar().getByRole("link", { name: /^Sapphire/ }));
+    await user.click(transactionRow("Payment Thank You"));
+    await user.click(
+      within(
+        screen.getByRole("toolbar", { name: "Selected transactions" }),
+      ).getByRole("button", { name: "Paid back by" }),
+    );
+    return within(screen.getByRole("menu", { name: "Who paid it" }));
+  };
+
+  await user.click(
+    (await paidBackBy()).getByRole("menuitem", { name: /^Mom/ }),
+  );
+  await findToast("Recorded $20.00 from Mom");
+  expect(
+    within(await findTransactionRow("Payment Thank You")).getByText(
+      "Transfer: Mom",
+    ),
+  ).toBeTruthy();
+  await waitForSaves();
+  await reload();
+  // Even now, Mom folds under the settled people.
+  await user.click(sidebar().getByRole("button", { name: /^Show settled/ }));
+  await user.click(sidebar().getByRole("link", { name: /^Mom/ }));
+  expect(
+    screen.getByText("You and Mom are even").nextElementSibling?.textContent,
+  ).toBe("$0.00");
+
+  await user.click(
+    (await paidBackBy()).getByRole("menuitem", { name: /^Not a repayment/ }),
+  );
+  await findToast("$20.00 is a statement credit again");
+  expect(
+    within(await findTransactionRow("Payment Thank You")).getByText(
+      "Statement credit",
+    ),
+  ).toBeTruthy();
+  await user.click(sidebar().getByRole("link", { name: /^Mom/ }));
+  expect(screen.getByText("Mom owes you").nextElementSibling?.textContent).toBe(
+    "$20.00",
+  );
 });

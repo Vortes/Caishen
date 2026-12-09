@@ -69,6 +69,8 @@ export type Capabilities = {
   share: { mode: "edit" } | { mode: "none" };
   record: Capability;
   link: Capability;
+  // Saying who paid an inflow: a person paying you back, or nobody.
+  repay: Capability;
 };
 // The intrinsic structure of a transaction: what it is, before any rule about
 // what the register may do with it. Every capability below is derived from
@@ -298,6 +300,25 @@ function transactionCapabilities(
     return { mode: "edit" };
   };
 
+  // A plain inflow, or a repayment that isn't one side of a settlement: the
+  // bank posted it, so only who paid is left to say.
+  const repay = (): string | null => {
+    if (removed) return removed;
+    if (account.kind !== "cash" && account.kind !== "credit")
+      return "Repayments go into a cash account or onto a card";
+    if (item.partnerSettlementId)
+      return "A settlement is confirmed or rejected, not reassigned";
+    if (
+      shape.kind !== "income" &&
+      shape.kind !== "statement-credit" &&
+      shape.kind !== "reimbursement"
+    )
+      return "Only money coming in can be a repayment";
+    if (item.status !== "posted")
+      return "A repayment is recorded once it posts";
+    return null;
+  };
+
   return {
     edit: edit(),
     approve: capability(approve()),
@@ -313,6 +334,7 @@ function transactionCapabilities(
     share: share(),
     record: unavailable,
     link: unavailable,
+    repay: capability(repay()),
   };
 }
 
@@ -369,6 +391,7 @@ export function classifyRegisterEntry(
             : unavailable,
         record,
         link: capability(bankImportActionIssue(budget, item, "link")),
+        repay: capability("Record this bank activity first"),
         share:
           record.ok &&
           (account?.kind === "cash" || account?.kind === "credit") &&
