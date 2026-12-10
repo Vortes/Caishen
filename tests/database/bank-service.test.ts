@@ -2161,6 +2161,116 @@ void test("pending edits retain bank status and reject account changes or duplic
   );
 });
 
+void test("entering two identical pending bank transactions records both, since each has its own bank identity", async () => {
+  const h = await linkedHarness();
+  const records = applyTransactionSync(
+    [],
+    {
+      added: [
+        importFact("first-transfer", true),
+        importFact("second-transfer", true),
+      ],
+      modified: [],
+      removed: [],
+    },
+    h.connection.id,
+  ).records;
+  await h.setImports({ records, resolved: {}, errors: {}, reviews: {} });
+  for (const [index, record] of records.entries())
+    await resolveImport(h.db, alice, {
+      connectionId: h.connection.id,
+      logicalId: record.id,
+      expectedFingerprint: bankImportFingerprint(record),
+      expectedRevision: await h.revision(),
+      ignore: false,
+      review: "enter",
+      command: {
+        type: "transaction.upsert",
+        id: `enter-${index}`,
+        transactionId: `transfer-${index}`,
+        accountId: "cash",
+        date: "2026-10-20",
+        amount: -2000,
+        payee: "Coffee shop",
+        categoryId: "dining",
+        status: "pending",
+      },
+    });
+  assert.deepEqual(
+    (await h.state())
+      .view!.budget.transactions.filter(({ providerId }) => providerId)
+      .map(({ id, amount, providerId }) => [id, amount, providerId])
+      .sort(),
+    [
+      ["transfer-0", -2000, "first-transfer"],
+      ["transfer-1", -2000, "second-transfer"],
+    ],
+  );
+});
+
+void test("a hand-entered record already linked to one bank transaction does not block entering its identical twin", async () => {
+  const h = await pendingImport();
+  const [first, second] = applyTransactionSync(
+    [],
+    {
+      added: [importFact("linked-purchase"), importFact("twin-purchase")],
+      modified: [],
+      removed: [],
+    },
+    h.connection.id,
+  ).records;
+  await h.setImports({
+    records: [first!, second!],
+    resolved: {},
+    errors: {},
+    reviews: {},
+  });
+  await h.setBook(
+    execute(await h.book(), alice, {
+      ...h.input.command,
+      id: "by-hand",
+      transactionId: "by-hand",
+      amount: -2000,
+      date: "2026-10-20",
+      payee: "Coffee shop",
+      status: "posted",
+    }),
+  );
+  await resolveImport(h.db, alice, {
+    connectionId: h.connection.id,
+    logicalId: first!.id,
+    expectedRevision: await h.revision(),
+    ignore: false,
+    existingTransactionId: "by-hand",
+  });
+  await resolveImport(h.db, alice, {
+    connectionId: h.connection.id,
+    logicalId: second!.id,
+    expectedFingerprint: bankImportFingerprint(second!),
+    expectedRevision: await h.revision(),
+    ignore: false,
+    command: {
+      ...h.input.command,
+      id: "enter-twin",
+      transactionId: "twin",
+      amount: -2000,
+      date: "2026-10-20",
+      payee: "Coffee shop",
+      status: "posted",
+    },
+  });
+  assert.deepEqual(
+    (await h.state())
+      .view!.budget.transactions.filter(({ amount }) => amount === -2000)
+      .map(({ id, providerId }) => [id, providerId ?? null])
+      .sort(),
+    [
+      ["by-hand", null],
+      ["twin", "twin-purchase"],
+    ],
+  );
+});
+
 void test("first-connect inbox excludes unrecorded tombstones while preserving opening-balance discrepancies", async () => {
   const h = await harness();
   const initial = applyTransactionSync(
