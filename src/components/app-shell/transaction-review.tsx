@@ -19,6 +19,7 @@ import barStyles from "~/components/ui/action-bar.module.css";
 import { Menu, MenuItem, MenuSub } from "~/components/ui/menu";
 import type { Transaction } from "./model";
 import { useTransactionEntry } from "./transaction-entry";
+import { PaidBackByAction } from "./paid-back-by";
 import { ShareSelection } from "./share-selection";
 
 export function approveCommand(transactionIds: string[]): Command {
@@ -142,6 +143,7 @@ export function TransactionActions({
         }
       />
       <ShareSelection selected={selected} disabled={busy} onCheck={onCheck} />
+      <PaidBackByAction transactionId={actions.repay} disabled={busy} />
       {actions.remove.length > 0 && (
         <MoreAction ids={actions.remove} disabled={busy} />
       )}

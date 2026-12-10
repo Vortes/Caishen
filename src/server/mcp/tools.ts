@@ -289,7 +289,7 @@ export function createCaishenMcpServer(input: {
     "change_budget",
     {
       title: "Change the budget",
-      description: `Runs one command against the user's budget, exactly as the Caishen app would, and returns the rows it changed with an operationId. ${CONVENTIONS} Commands include transaction.upsert / remove / categorize / approve / merge, category and group add / rename / move / delete, account.add and account.reconcile, person.add, assign, assign.set, assign.batch, cover, target.set, loan.add, income.expect, settings.update, the partner.* commands, and counterparty.receive for a repayment. To undo an earlier change, send {"type":"revert","targetOperationId":"<operationId>"}.`,
+      description: `Runs one command against the user's budget, exactly as the Caishen app would, and returns the rows it changed with an operationId. ${CONVENTIONS} Commands include transaction.upsert / remove / categorize / approve / merge, category and group add / rename / move / delete, account.add and account.reconcile, person.add, assign, assign.set, assign.batch, cover, target.set, loan.add, income.expect, settings.update, the partner.* commands, counterparty.receive for a repayment, and transaction.repayment to say which person paid an inflow already recorded (or null for nobody). To undo an earlier change, send {"type":"revert","targetOperationId":"<operationId>"}.`,
       inputSchema: { command: assistantCommandSchema },
       annotations: write,
     },

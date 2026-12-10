@@ -171,7 +171,7 @@ A partner ledger entry your partner paid for. Your part of it counts in your bud
 What the linked person's envelope lacks to pay what you owe them on net: what you owe, minus what the envelope holds, never below zero. A red envelope, after paying them more than it held or when they owe you, is overspending, not still to fund. A short category, a share without a category, or money moved out of the envelope adds to it. Assigning to the envelope covers it, and Auto-Assign's Underfunded includes it.
 
 **Repayment**:
-Money a person who isn't linked pays you back, recorded from their register or recognized in a bank import by their name. It reduces what they owe and restores their paired envelope; it is never income and never goes to Ready to Assign. The linked person pays you back by a settlement instead.
+Money a person who isn't linked pays you back, into a cash account or straight onto a card. It's recorded from their register, recognized in a bank import by their name, or said of a posted inflow the bank already brought in, such as a card payment that would otherwise be a statement credit. It reduces what they owe and restores their paired envelope; it is never income and never goes to Ready to Assign. The linked person pays you back by a settlement instead.
 _Avoid_: Reimbursement received
 
 **Settlement**:

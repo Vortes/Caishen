@@ -15,6 +15,8 @@ export type TransactionActions = {
   remove: boolean;
   categorize: boolean;
   share: "edit" | null;
+  // Saying which person paid a posted inflow, or that none did.
+  repay: boolean;
 };
 
 export function transactionNeedsReview(
@@ -58,6 +60,7 @@ export function transactionSelectionActions(
     categorize: selected
       .filter((row) => row.actions.categorize)
       .map((row) => row.id),
+    repay: single?.actions.repay ? single.id : null,
   };
 }
 
@@ -83,6 +86,7 @@ export function transactionActions(
         capabilities.link.ok && capabilities.share.mode !== "none"
           ? capabilities.share.mode
           : null,
+      repay: false,
     };
   }
   const edit = entry.fields.repayment
@@ -99,5 +103,6 @@ export function transactionActions(
     remove: capabilities.remove.ok,
     categorize: capabilities.categorize.ok,
     share: capabilities.share.mode === "none" ? null : capabilities.share.mode,
+    repay: capabilities.repay.ok,
   };
 }

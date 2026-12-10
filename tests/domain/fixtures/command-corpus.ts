@@ -570,6 +570,26 @@ export function buildCommandCorpus(): { book: Book; steps: CorpusStep[] } {
     date: "2026-01-23",
     amount: 1_000,
   });
+  // A deposit the Employer made, said to be theirs and then not.
+  alex({
+    type: "transaction.upsert",
+    transactionId: "employer-deposit",
+    accountId: "checking",
+    date: "2026-01-24",
+    amount: 500,
+    payee: "Employer deposit",
+    recordedAt: "2026-01-24T12:00:00Z",
+  });
+  alex({
+    type: "transaction.repayment",
+    transactionId: "employer-deposit",
+    counterpartyAccountId: personId("Employer"),
+  });
+  alex({
+    type: "transaction.repayment",
+    transactionId: "employer-deposit",
+    counterpartyAccountId: null,
+  });
   alex({
     type: "category.reorder",
     group: "Fun",

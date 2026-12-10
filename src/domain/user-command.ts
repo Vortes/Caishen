@@ -51,7 +51,8 @@ export function prepareUserCommand(
     command.type === "transaction.remove" ||
     command.type === "transaction.reject" ||
     command.type === "transaction.categorize" ||
-    command.type === "transaction.categorize.batch"
+    command.type === "transaction.categorize.batch" ||
+    command.type === "transaction.repayment"
   )
     return { ...command, recordedAt: now.toISOString() };
   return command.type === "target.snooze"
