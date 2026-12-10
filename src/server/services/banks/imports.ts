@@ -944,13 +944,25 @@ export async function resolveImport(
           throw new Error(
             "Imported account, amount, and date must match the bank fact.",
           );
+        // A ledger record that already stands for other bank activity is
+        // that activity, not this one, however alike the two look.
+        const otherBankActivity = new Set(
+          Object.entries(state.resolved).flatMap(([id, resolved]) =>
+            id !== record.id && resolved.transactionId
+              ? [resolved.transactionId]
+              : [],
+          ),
+        );
         const possibleDuplicates = budget.transactions.filter(
           (t) =>
             !t.removed &&
             t.accountId === mapping.accountId &&
             (t.id === command.transactionId ||
               t.providerId === record.current.providerTransactionId ||
-              (t.amount === -record.current.amountCents &&
+              (!otherBankActivity.has(t.id) &&
+                (!t.providerId ||
+                  record.providerTransactionIds.includes(t.providerId)) &&
+                t.amount === -record.current.amountCents &&
                 t.date === record.current.date &&
                 t.payee.toLowerCase() ===
                   (
