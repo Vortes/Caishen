@@ -286,6 +286,16 @@ void test("a payment is refused from someone who owed less, and for anything but
     payee: "Deposit",
     recordedAt: `${month}-02T12:00:00Z`,
   });
+  budget.run({
+    type: "transaction.upsert",
+    transactionId: "nothing",
+    accountId: "checking",
+    date: `${month}-02`,
+    amount: 0,
+    payee: "Zero",
+    recordedAt: `${month}-02T12:00:00Z`,
+  });
+  assert.throws(() => repay("nothing", "Mom"), /Only money coming in/);
   budget.run({ type: "transaction.remove", transactionId: "deposit" });
   assert.throws(() => repay("deposit", "Mom"), /access denied/);
 });

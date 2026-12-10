@@ -309,9 +309,10 @@ function transactionCapabilities(
     if (item.partnerSettlementId)
       return "A settlement is confirmed or rejected, not reassigned";
     if (
-      shape.kind !== "income" &&
-      shape.kind !== "statement-credit" &&
-      shape.kind !== "reimbursement"
+      item.amount <= 0 ||
+      (shape.kind !== "income" &&
+        shape.kind !== "statement-credit" &&
+        shape.kind !== "reimbursement")
     )
       return "Only money coming in can be a repayment";
     if (item.status !== "posted")

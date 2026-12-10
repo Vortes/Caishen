@@ -560,3 +560,31 @@ test("a card payment Mom made becomes her repayment from the action bar, and bac
     "$20.00",
   );
 });
+
+test("Paid back by weighs what someone owed when the payment arrived, not what they owe now", async () => {
+  // Mom also paid the $20 back into checking the next day, so she owes
+  // nothing now, but she owed $20 when the card payment came in.
+  const book = execute(momPaidTheCard(), "owner", {
+    type: "counterparty.receive",
+    id: "cash-back",
+    counterpartyAccountId: mom,
+    cashAccountId: "checking",
+    date: "2026-10-08",
+    amount: 2_000,
+    recordedAt: "2026-10-08T12:00:00Z",
+  });
+  const { user } = await renderShell({ book });
+  await user.click(sidebar().getByRole("link", { name: /^Sapphire/ }));
+  await user.click(transactionRow("Payment Thank You"));
+  await user.click(
+    within(
+      screen.getByRole("toolbar", { name: "Selected transactions" }),
+    ).getByRole("button", { name: "Paid back by" }),
+  );
+
+  const choice = within(
+    screen.getByRole("menu", { name: "Who paid it" }),
+  ).getByRole("menuitem", { name: /^Mom/ });
+  expect(choice.getAttribute("aria-disabled")).toBeNull();
+  expect(choice.textContent).toContain("Owed you $20.00 on Oct 7");
+});
