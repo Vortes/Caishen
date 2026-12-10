@@ -157,6 +157,28 @@ export function buildDevelopmentSeedBanks(
         imports.errors[record.id] =
           "Check whether this matches the credit card payment already in your register.";
       }
+      // A card payment whose checking side is still pending: both sides
+      // wait in the register as the payment until the checking side posts.
+      if (person === 0 && (index === 0 || index === 2)) {
+        const record = storedImport(connectionId, {
+          provider: "plaid",
+          providerTransactionId:
+            index === 0 ? "pending-card-payment" : "card-payment-received",
+          providerAccountId: `${connectionId}:${index === 0 ? "checking" : "amex"}`,
+          pendingTransactionId: null,
+          amountCents: index === 0 ? 41237 : -41237,
+          currency: "USD",
+          date: seed.asOf,
+          authorizedDate: null,
+          name:
+            index === 0
+              ? "AMERICAN EXPRESS CARD ACH PPD ID: 2005032111"
+              : "Payment - American Express Thank You",
+          merchantName: null,
+          pending: index === 0,
+        });
+        imports.records.push(record);
+      }
       const data = {
         id: connectionId,
         clerkUserId: budget.userId,

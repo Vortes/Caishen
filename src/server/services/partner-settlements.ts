@@ -1,13 +1,17 @@
 import { withBankAccountSuccessors } from "./bank-account-rows";
 import { bankAccountRowsSelection } from "./bank-account-rows";
 import { migrateBankAccounts } from "./bank-account-migration";
-import { isCardPaymentOutflow } from "~/lib/card-payment-recognition";
 import { matchesManualImport } from "~/domain/bank-import-balances";
 import {
   transferCounterparts,
   transferImportCommand,
 } from "~/domain/transfers";
 import { rememberedPaymentDestinations } from "./bank-payment-memory";
+import {
+  cardPaymentPairs,
+  type ImportCandidate,
+  unrecordedImports,
+} from "./bank-card-payments";
 import { reimbursementShareForPayee } from "~/domain/payee-memory";
 import { createHash } from "node:crypto";
 import { composeChangeSets } from "~/domain/change-sets";
@@ -21,10 +25,7 @@ import {
   type Transaction,
 } from "~/domain/engine";
 import { personRole } from "~/domain/person-role";
-import {
-  isRejectedSettlementImport,
-  settlementLegId,
-} from "~/domain/partner-settlements";
+import { settlementLegId } from "~/domain/partner-settlements";
 import type { ChangeSet } from "~/domain/rows";
 import type { AccountingState } from "~/domain/shared-ledger";
 import {
@@ -33,12 +34,8 @@ import {
   SETTLEMENT_MATCH_DAYS,
   type SettlementCandidate,
 } from "~/lib/settlement-recognition";
-import type { StoredImport } from "~/server/integrations/transactions";
 import { RevisionConflictError } from "~/server/storage/rows";
-import {
-  bankImportEligibility,
-  bankImportFingerprint as fingerprint,
-} from "./bank-account-setup";
+import { bankImportFingerprint as fingerprint } from "./bank-account-setup";
 import { importStateChange, readImportStates } from "./bank-import-rows";
 import { readBankConnection, type ReadConnection } from "./banks";
 import {
@@ -62,11 +59,7 @@ import {
 // Runs after a bank update, as its own operation, so a match can use
 // imports from either partner's connections, whichever arrived last.
 
-type Candidate = SettlementCandidate & {
-  connectionId: string;
-  record: StoredImport;
-  accountId: string;
-};
+type Candidate = ImportCandidate;
 
 type Connections = ReadConnection<
   Awaited<ReturnType<Database["bankConnection"]["findMany"]>>[number]
@@ -113,7 +106,10 @@ async function settleOnce(db: Database, userId: string) {
     "budgets" in state ? state.budgets[id]! : state.budget;
   const candidates = connections.flatMap((read) =>
     read.status === "ready"
-      ? unrecorded(read, budgetOf(ledger.state, read.connection.clerkUserId))
+      ? unrecordedImports(
+          read,
+          budgetOf(ledger.state, read.connection.clerkUserId),
+        )
       : [],
   );
 
@@ -202,23 +198,6 @@ async function settleOnce(db: Database, userId: string) {
       if (!(error instanceof AccountingError)) throw error;
     }
   }
-  const paymentText = (candidate: Candidate) =>
-    /\b(?:payment|autopay|pmt)\b/i.test(candidate.record.current.name);
-  const matches = (cash: Candidate, card: Candidate) =>
-    !linked.has(cash.key) &&
-    !linked.has(card.key) &&
-    cash.accountKind === "cash" &&
-    cash.amount < 0 &&
-    card.accountKind === "credit" &&
-    card.amount === -cash.amount &&
-    Math.abs(day(cash.date) - day(card.date)) <= SETTLEMENT_MATCH_DAYS &&
-    (destinationsOf(cash).length
-      ? destinationsOf(cash).includes(card.accountId)
-      : destinationsOf(card).includes(cash.accountId) ||
-        isCardPaymentOutflow(cash.record.current.name)) &&
-    (destinationsOf(card).length
-      ? destinationsOf(card).includes(cash.accountId)
-      : destinationsOf(cash).length > 0 || paymentText(card));
   const recordPayment = (
     payment: Candidate,
     accountId: string,
@@ -257,22 +236,15 @@ async function settleOnce(db: Database, userId: string) {
       // A payment the ledger cannot record stays in the bank inbox.
     }
   };
-  for (const cash of own) {
-    const cards = own.filter((card) => matches(cash, card));
-    if (cards.length !== 1) continue;
-    const card = cards[0]!;
-    if (own.filter((other) => matches(other, card)).length !== 1) continue;
-    // A hand-entered payment must be matched, rather than counted again.
-    if (
-      [cash, card].some((candidate) =>
-        budgetOf(book, userId).transactions.some((transaction) =>
-          manualMatch(transaction, candidate),
-        ),
-      )
-    )
-      continue;
+  for (const [cash, card] of cardPaymentPairs(
+    own.filter((candidate) => !linked.has(candidate.key)),
+    destinationsOf,
+    (candidate) =>
+      budgetOf(book, userId).transactions.some((transaction) =>
+        manualMatch(transaction, candidate),
+      ),
+  ))
     recordPayment(cash, card.accountId, card);
-  }
 
   for (const candidate of own) {
     if (linked.has(candidate.key)) continue;
@@ -503,51 +475,6 @@ async function settleOnce(db: Database, userId: string) {
       (command) => command.type === "counterparty.receive",
     ).length,
   };
-}
-
-// A connection's posted imports that no budget transaction records yet, in
-// the cash accounts and credit cards they're mapped to.
-function unrecorded(
-  read: Extract<Connections[number], { status: "ready" }>,
-  budget: Budget,
-): Candidate[] {
-  const { connection, state } = read;
-  const mappings = read.importMappings ?? read.mappings;
-  return state.records.flatMap((record): Candidate[] => {
-    const mapping = mappings[record.current.providerAccountId];
-    const account = budget.accounts.find(
-      (item) => item.id === mapping?.accountId,
-    );
-    if (
-      !mapping ||
-      (account?.kind !== "cash" && account?.kind !== "credit") ||
-      record.removed ||
-      record.current.pending ||
-      record.matchStatus !== "confirmed" ||
-      state.resolved[record.id] ||
-      isRejectedSettlementImport(budget, record.providerTransactionIds) ||
-      bankImportEligibility(mapping, record) !== "eligible" ||
-      budget.transactions.some(
-        (transaction) =>
-          !transaction.removed &&
-          transaction.providerId === record.current.providerTransactionId,
-      )
-    )
-      return [];
-    return [
-      {
-        key: `${connection.id}\u0000${record.id}`,
-        userId: connection.clerkUserId,
-        connectionId: connection.id,
-        record,
-        accountId: account.id,
-        accountKind: account.kind,
-        date: record.current.date,
-        amount: -record.current.amountCents,
-        text: record.current.merchantName ?? record.current.name,
-      },
-    ];
-  });
 }
 
 // Whether a card payment is between one partner's own accounts: the same

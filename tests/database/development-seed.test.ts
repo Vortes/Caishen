@@ -95,10 +95,37 @@ void test("the development banks expose linked accounts, attention states and an
       (connection) => connection.unavailableAccountIds?.length,
     ),
   );
-  assert.equal(state.imports.length, 1);
-  assert.equal(state.imports[0]!.needsMatchReview, true);
-  assert.equal(state.imports[0]!.eligibility, "eligible");
-  assert.match(state.imports[0]!.error!, /match/i);
+  const [match, ...payment] = [...state.imports].sort(
+    (a, b) => Number(b.needsMatchReview) - Number(a.needsMatchReview),
+  );
+  assert.equal(match!.needsMatchReview, true);
+  assert.equal(match!.eligibility, "eligible");
+  assert.match(match!.error!, /match/i);
+  // A card payment whose checking side is still pending waits as one.
+  assert.deepEqual(
+    payment
+      .map(({ accountId, cardPaymentAccountId, pending, amount }) => ({
+        accountId,
+        cardPaymentAccountId,
+        pending,
+        amount,
+      }))
+      .sort((a, b) => a.amount - b.amount),
+    [
+      {
+        accountId: "checking",
+        cardPaymentAccountId: "amex",
+        pending: true,
+        amount: -41_237,
+      },
+      {
+        accountId: "amex",
+        cardPaymentAccountId: "checking",
+        pending: false,
+        amount: 41_237,
+      },
+    ],
+  );
   assert.equal(
     state.view!.budget.transactions.some(
       (transaction) =>
@@ -302,7 +329,7 @@ void test("development seed persists through the API, repeats safely, resets onl
     assert.deepEqual(await loadRows(db, originalId), originalRows);
     const state = await api.budget.state({ month });
     assert.equal(state.view!.budget.name, "Demo · Alex’s budget");
-    assert.equal(state.imports.length, 1);
+    assert.equal(state.imports.length, 3);
     assert.equal(
       state.view!.budget.transactions.filter(
         (transaction) => !transaction.removed && !transaction.reviewed,

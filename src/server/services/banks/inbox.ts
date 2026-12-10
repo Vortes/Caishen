@@ -45,6 +45,9 @@ import { TRPCError } from "@trpc/server";
 import { type Database, openHousehold } from "../household";
 import { type Budget } from "~/domain/engine";
 import { type ImportEligibility } from "~/domain/register-entry";
+import { cardPaymentPairs, unrecordedImports } from "../bank-card-payments";
+import { matchesManualImport } from "~/domain/bank-import-balances";
+import { rememberedPaymentDestinations } from "../bank-payment-memory";
 import {
   quarantinedTransactions,
   quarantineFingerprint,
@@ -335,6 +338,9 @@ export function bankInboxItems(
   const categories = new Map(
     budget?.categories.map((category) => [category.id, category.name]),
   );
+  const cardPayments = budget
+    ? pendingCardPayments(connections, budget)
+    : new Map<string, string>();
   return connections.flatMap((read) => {
     if (read.status === "maintenance") return [];
     const { connection, state } = read;
@@ -362,6 +368,9 @@ export function bankInboxItems(
           (loan) => loan.id === mapping?.accountId,
         )?.id;
         const transactionId = state.resolved[record.id]?.transactionId;
+        const cardPaymentAccountId = cardPayments.get(
+          `${connection.id}\u0000${record.id}`,
+        );
         const transaction = transactionId
           ? transactions.get(transactionId)
           : undefined;
@@ -388,6 +397,9 @@ export function bankInboxItems(
           providerAccountId: record.current.providerAccountId,
           accountId: loanId ? null : (mapping?.accountId ?? null),
           ...(loanId ? { loanId } : {}),
+          // The account on the other side of the card payment this import
+          // becomes once its pending side posts.
+          ...(cardPaymentAccountId ? { cardPaymentAccountId } : {}),
           date: record.current.date,
           payee: record.current.merchantName ?? record.current.name,
           amount: -record.current.amountCents,
@@ -435,6 +447,7 @@ export function bankInboxItems(
           amount: 0,
           pending: transaction.pending,
           removed: false,
+          cardPaymentAccountId: undefined,
           needsMatchReview: false,
           eligibility,
           error: quarantineMessage(transaction),
@@ -445,6 +458,50 @@ export function bankInboxItems(
       });
     return [...imports, ...quarantined];
   });
+}
+
+// The card payments that will be recorded once their pending side posts, by
+// each side's import key: the account on the other side.
+function pendingCardPayments(connections: ReadConnection[], budget: Budget) {
+  const ready = connections.flatMap((read) =>
+    read.status === "ready" ? [read] : [],
+  );
+  const destinations = rememberedPaymentDestinations(
+    budget,
+    ready.map((read) => read.state),
+  );
+  const recorded = new Set(
+    ready.flatMap((read) =>
+      Object.values(read.state.resolved).flatMap((resolution) =>
+        resolution.transactionId ? [resolution.transactionId] : [],
+      ),
+    ),
+  );
+  const pairs = cardPaymentPairs(
+    ready.flatMap((read) => unrecordedImports(read, budget, { pending: true })),
+    (candidate) =>
+      destinations(
+        candidate.accountId,
+        candidate.record.current.name,
+        candidate.amount,
+      ),
+    (candidate) =>
+      budget.transactions.some(
+        (transaction) =>
+          !recorded.has(transaction.id) &&
+          matchesManualImport(transaction, candidate),
+      ),
+  );
+  return new Map(
+    pairs
+      .filter(([cash, card]) =>
+        [cash, card].some((side) => side.record.current.pending),
+      )
+      .flatMap(([cash, card]) => [
+        [cash.key, card.accountId],
+        [card.key, cash.accountId],
+      ]),
+  );
 }
 
 export function mappings(connection: StoredConnection): Mappings {

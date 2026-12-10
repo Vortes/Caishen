@@ -10,10 +10,13 @@ export function bankImportNeedsReview(item: {
   removed: boolean;
   needsMatchReview: boolean;
   error: string | null;
+  // A card payment's side that waits for its other, pending side to post,
+  // when the payment records itself.
+  cardPaymentAccountId?: string;
 }): boolean {
   return (
     Boolean(importEligibilityIssue(item.eligibility)) ||
-    !item.pending ||
+    (!item.pending && !item.cardPaymentAccountId) ||
     !item.accountId ||
     item.removed ||
     item.needsMatchReview ||
