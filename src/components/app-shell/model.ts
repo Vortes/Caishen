@@ -179,6 +179,9 @@ export type Transaction = {
   source: "budget" | "bank";
   // Bank activity waiting outside the register until entered or posted.
   pendingImport?: boolean;
+  // Pending bank activity is matched with this card payment: it links when
+  // the bank posts it, unless Unmatch enters it on its own first.
+  matched: boolean;
   actions: ReturnType<typeof transactionActions>;
   needsReview: boolean;
   counterpart?: {
@@ -547,6 +550,17 @@ export function toShellData(
 
   const active = view.budget.transactions.filter((item) => !item.removed);
   const imported = balanceImports(view.budget, state.imports, todayKey);
+  // The bank's pending side of a recorded card payment shows on that
+  // payment's own row, which clears when the bank posts it.
+  const matched = new Map(
+    state.imports.flatMap((item) => {
+      const payment = classifyRegisterEntry(view.budget, item).payment;
+      return payment ? [[payment.id, item]] : [];
+    }),
+  );
+  const waiting = state.imports.filter(
+    (item) => matched.get(item.matchedTransactionId ?? "") !== item,
+  );
 
   const transactions: Transaction[] = [
     ...active.map((item): Transaction => {
@@ -582,10 +596,11 @@ export function toShellData(
         memo: item.memo,
         accountId: item.accountId,
         amount: item.amount,
-        status: item.status,
+        status: matched.has(item.id) ? "pending" : item.status,
         cleared: isCleared(item),
         reconciled: Boolean(item.reconciled),
         source: "budget",
+        matched: matched.has(item.id),
         actions: transactionActions(view, item),
         counterpart:
           counterpart && other
@@ -638,7 +653,7 @@ export function toShellData(
         })),
       };
     }),
-    ...state.imports.map((item): Transaction => {
+    ...waiting.map((item): Transaction => {
       const entry = classifyRegisterEntry(view.budget, item);
       return {
         id: importRowId(item),
@@ -650,6 +665,7 @@ export function toShellData(
         cleared: !item.pending,
         reconciled: false,
         source: "bank",
+        matched: false,
         pendingImport:
           item.pending &&
           !item.transactionId &&

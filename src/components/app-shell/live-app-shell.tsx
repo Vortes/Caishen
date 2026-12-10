@@ -47,6 +47,7 @@ import {
 } from "~/components/workspace/maintenance";
 import type { Command } from "~/domain/engine";
 import { rejectImportChange } from "~/domain/bank-import-rejection";
+import { classifyRegisterEntry } from "~/domain/register-entry";
 import { sameJson } from "~/domain/rows";
 import { api, type RouterOutputs } from "~/trpc/react";
 import { serverRevisions } from "~/trpc/links";
@@ -489,6 +490,66 @@ function LiveWorkspace({
   };
   const count = (ids: string[]) =>
     `${ids.length} ${ids.length === 1 ? "transaction" : "transactions"}`;
+  // Enters pending bank activity as transactions of its own: what's waiting
+  // in the register, or what was matched with a recorded card payment.
+  const enterImports = (items: BankImport[], review: "enter" | "unmatch") => {
+    const actionId = newId();
+    const transactions = count(items.map(importRowId));
+    // Matched bank activity was never a row, so its payee names nothing
+    // the register showed.
+    const summary =
+      review === "unmatch"
+        ? `Unmatched ${transactions}`
+        : `Entered ${items.length === 1 ? items[0]!.payee : transactions}`;
+    let remaining = items.length;
+    const failures: { payee: string; message: string }[] = [];
+    const settled = (payee: string, result: Settled) => {
+      if (!result.ok) failures.push({ payee, message: result.message });
+      if (--remaining !== 0) return;
+      if (failures.length)
+        notify(
+          `Couldn’t ${review} ${failures.map((item) => item.payee).join(", ")}. ${[...new Set(failures.map((item) => item.message))].join(" ")}`,
+          "attention",
+        );
+      else notify(summary, "neutral", actionId);
+    };
+    for (const item of items) {
+      const command = importReviewCommand(view, item);
+      const result = previewImport(
+        item,
+        command,
+        summary,
+        (result) => {
+          if (result.ok) shownInPlace.current.delete(command.id);
+          settled(item.payee, result);
+        },
+        review,
+        actionId,
+      );
+      if (result.ok) shownInPlace.current.add(command.id);
+      else
+        settled(item.payee, {
+          ok: false,
+          kind: "local",
+          message: result.message,
+        });
+    }
+  };
+  const unmatchSelection = (transactionIds: string[]) => {
+    const matched = imports.filter((item) =>
+      transactionIds.includes(
+        classifyRegisterEntry(view.budget, item).payment?.id ?? "",
+      ),
+    );
+    if (!matched.length || matched.length !== transactionIds.length) {
+      notify(
+        "This selection changed. Select the transactions again.",
+        "attention",
+      );
+      return;
+    }
+    enterImports(matched, "unmatch");
+  };
   const reviewSelection = (
     transactionIds: string[],
     action: "approve" | "enter" | "reject" | "remove",
@@ -620,41 +681,7 @@ function LiveWorkspace({
       return;
     }
     if (action === "enter") {
-      const actionId = newId();
-      const summary = `Entered ${selectedImports.length === 1 ? selectedImports[0]!.payee : count(transactionIds)}`;
-      let remaining = selectedImports.length;
-      const failures: { payee: string; message: string }[] = [];
-      const settled = (payee: string, result: Settled) => {
-        if (!result.ok) failures.push({ payee, message: result.message });
-        if (--remaining !== 0) return;
-        if (failures.length)
-          notify(
-            `Couldn’t enter ${failures.map((item) => item.payee).join(", ")}. ${[...new Set(failures.map((item) => item.message))].join(" ")}`,
-            "attention",
-          );
-        else notify(summary, "neutral", actionId);
-      };
-      for (const item of selectedImports) {
-        const command = importReviewCommand(view, item);
-        const result = previewImport(
-          item,
-          command,
-          summary,
-          (result) => {
-            if (result.ok) shownInPlace.current.delete(command.id);
-            settled(item.payee, result);
-          },
-          action,
-          actionId,
-        );
-        if (result.ok) shownInPlace.current.add(command.id);
-        else
-          settled(item.payee, {
-            ok: false,
-            kind: "local",
-            message: result.message,
-          });
-      }
+      enterImports(selectedImports, action);
       return;
     }
     if (recordedIds.length) {
@@ -680,6 +707,7 @@ function LiveWorkspace({
     enter: (ids) => reviewSelection(ids, "enter"),
     reject: (ids) => reviewSelection(ids, "reject"),
     remove: (ids) => reviewSelection(ids, "remove"),
+    unmatch: unmatchSelection,
   };
   const saveImportedTransaction = async (
     item: (typeof imports)[number],
@@ -715,7 +743,7 @@ function LiveWorkspace({
     command: Command,
     summary: string,
     onSettled: (result: Settled) => void,
-    review?: "approve" | "enter",
+    review?: "approve" | "enter" | "unmatch",
     action?: string,
   ): RunResult => {
     if (command.type !== "transaction.upsert")

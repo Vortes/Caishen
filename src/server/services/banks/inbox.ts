@@ -44,9 +44,12 @@ import { jsonValue } from "../safety";
 import { TRPCError } from "@trpc/server";
 import { type Database, openHousehold } from "../household";
 import { type Budget } from "~/domain/engine";
-import { type ImportEligibility } from "~/domain/register-entry";
+import {
+  matchesManualImport,
+  pendingPaymentMatches,
+  type ImportEligibility,
+} from "~/domain/register-entry";
 import { cardPaymentPairs, unrecordedImports } from "../bank-card-payments";
-import { matchesManualImport } from "~/domain/bank-import-balances";
 import { rememberedPaymentDestinations } from "../bank-payment-memory";
 import {
   quarantinedTransactions,
@@ -341,7 +344,7 @@ export function bankInboxItems(
   const cardPayments = budget
     ? pendingCardPayments(connections, budget)
     : new Map<string, string>();
-  return connections.flatMap((read) => {
+  const items = connections.flatMap((read) => {
     if (read.status === "maintenance") return [];
     const { connection, state } = read;
     const mappings = read.importMappings ?? read.mappings;
@@ -458,6 +461,14 @@ export function bankInboxItems(
       });
     return [...imports, ...quarantined];
   });
+  // A pending import matched with the card payment already recorded for it.
+  const matches = budget ? pendingPaymentMatches(budget, items) : undefined;
+  return items.map(
+    (item): (typeof items)[number] & { matchedTransactionId?: string } => {
+      const matchedTransactionId = matches?.get(item);
+      return matchedTransactionId ? { ...item, matchedTransactionId } : item;
+    },
+  );
 }
 
 // The card payments that will be recorded once their pending side posts, by

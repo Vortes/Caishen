@@ -4667,6 +4667,201 @@ void test("a saved payment destination recognizes the next bank payee before its
   assert.deepEqual(await bankInbox(h.db, alice), []);
 });
 
+// The card has posted a payment that checking still shows as pending: the
+// card's import recorded both sides, and the pending debit has arrived.
+async function pendingPaymentDebit() {
+  const facts = cardPaymentFacts();
+  const pendingDebit = {
+    ...facts[0],
+    transaction_id: "next-cash-pending",
+    pending: true,
+    amount: 20,
+    date: "2026-10-20",
+    name: "ORIG CO NAME:CHASE CREDIT CARD ENTRY DESCR:AUTOPAY",
+  };
+  const h = await cardPaymentHarness([
+    // An earlier payment establishes where this card's payments come from.
+    { added: facts, next_cursor: "first" },
+    {
+      added: [
+        {
+          ...facts[1],
+          transaction_id: "next-card",
+          amount: -20,
+          date: "2026-10-20",
+        },
+        pendingDebit,
+      ],
+      next_cursor: "card-posted",
+    },
+    {
+      added: [
+        {
+          ...pendingDebit,
+          transaction_id: "next-cash",
+          pending_transaction_id: "next-cash-pending",
+          pending: false,
+          name: "CHASE CREDIT CARD AUTOPAY",
+        },
+      ],
+      removed: [
+        {
+          transaction_id: "next-cash-pending",
+          account_id: "provider-checking",
+        },
+      ],
+      next_cursor: "cash-posted",
+    },
+  ]);
+  await syncBanks(h.db, alice);
+  // Reviewing the first payment is what makes its source a precedent.
+  await h.api.budget.execute({
+    command: {
+      type: "transaction.approve",
+      id: "approve-first-payment",
+      transactionIds: (await h.state())
+        .view!.budget.transactions.filter(
+          (entry) => entry.kind === "card-payment",
+        )
+        .map((entry) => entry.id),
+    },
+    baseRevision: await h.revision(),
+    clientId: "payment-review",
+  });
+  await syncBanks(h.db, alice);
+  const payment = async () =>
+    (await h.state())
+      .view!.budget.transactions.filter(
+        (entry) =>
+          entry.kind === "card-payment" &&
+          !entry.removed &&
+          Math.abs(entry.amount) === 2_000,
+      )
+      .map(({ id, accountId, amount, providerId, cleared }) => ({
+        id,
+        accountId,
+        amount,
+        providerId,
+        cleared,
+      }))
+      .sort((a, b) => a.amount - b.amount);
+  const [cashSide, cardSide] = await payment();
+  assert.deepEqual(
+    [cashSide, cardSide],
+    [
+      {
+        id: cashSide!.id,
+        accountId: "cash",
+        amount: -2_000,
+        providerId: undefined,
+        cleared: false,
+      },
+      {
+        id: cardSide!.id,
+        accountId: "visa",
+        amount: 2_000,
+        providerId: "next-card",
+        cleared: true,
+      },
+    ],
+  );
+  const [pending] = await bankInbox(h.db, alice);
+  const enter = async (review?: "enter" | "unmatch") =>
+    resolveImport(h.db, alice, {
+      connectionId: pending!.connectionId,
+      logicalId: pending!.logicalId,
+      expectedRevision: await h.revision(),
+      expectedFingerprint: pending!.fingerprint,
+      ignore: false,
+      review,
+      command: {
+        type: "transaction.upsert",
+        id: `enter-pending-debit-${review}`,
+        transactionId: "own-activity",
+        accountId: "cash",
+        date: pending!.date,
+        amount: pending!.amount,
+        payee: pending!.payee,
+        categoryId: "dining",
+        status: "pending",
+      },
+    });
+  return {
+    h,
+    payment,
+    cashSide: cashSide!,
+    cardSide: cardSide!,
+    pending,
+    enter,
+  };
+}
+
+void test("the pending bank debit of a recorded card payment is matched with it, can't be recorded again, and links when it posts", async () => {
+  const { h, payment, cashSide, cardSide, pending, enter } =
+    await pendingPaymentDebit();
+  assert.equal(pending!.pending, true);
+  assert.equal(pending!.matchedTransactionId, cashSide.id);
+  for (const review of [undefined, "enter"] as const)
+    await assert.rejects(
+      enter(review),
+      /is a card payment already in your register/,
+    );
+  assert.deepEqual(await payment(), [cashSide, cardSide]);
+  await syncBanks(h.db, alice);
+  assert.deepEqual(await payment(), [
+    { ...cashSide, providerId: "next-cash", cleared: true },
+    cardSide,
+  ]);
+  assert.equal(
+    (await h.state()).view!.budget.transactions.some(
+      (entry) => entry.id === "own-activity",
+    ),
+    false,
+  );
+  assert.deepEqual(await bankInbox(h.db, alice), []);
+});
+
+void test("unmatching a pending bank debit enters it as its own activity, which its posted version follows instead of the payment", async () => {
+  const { h, payment, cashSide, cardSide, enter } = await pendingPaymentDebit();
+  await enter("unmatch");
+  const own = async () => {
+    const entry = (await h.state()).view!.budget.transactions.find(
+      ({ id }) => id === "own-activity",
+    )!;
+    return {
+      kind: entry.kind,
+      amount: entry.amount,
+      status: entry.status,
+      providerId: entry.providerId,
+    };
+  };
+  assert.deepEqual(await own(), {
+    kind: "purchase",
+    amount: -2_000,
+    status: "pending",
+    providerId: "next-cash-pending",
+  });
+  assert.deepEqual(await bankInbox(h.db, alice), []);
+  await syncBanks(h.db, alice);
+  assert.deepEqual(await own(), {
+    kind: "purchase",
+    amount: -2_000,
+    status: "posted",
+    providerId: "next-cash",
+  });
+  // The payment still waits for a bank debit of its own.
+  assert.deepEqual(await payment(), [cashSide, cardSide]);
+  assert.deepEqual(await bankInbox(h.db, alice), []);
+});
+
+void test("only a matched pending import can be unmatched", async () => {
+  const h = await pendingImport();
+  await assert.rejects(
+    resolveImport(h.db, alice, { ...h.input, review: "unmatch" }),
+    /does not apply/,
+  );
+});
+
 void test("a card's established payment source wins over an unrelated checking outflow", async () => {
   const facts = cardPaymentFacts();
   const h = await cardPaymentHarness([

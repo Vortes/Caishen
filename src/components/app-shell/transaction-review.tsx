@@ -31,6 +31,7 @@ export type TransactionReview = {
   enter: (transactionIds: string[]) => void;
   reject: (transactionIds: string[]) => void;
   remove: (transactionIds: string[]) => void;
+  unmatch: (transactionIds: string[]) => void;
 };
 
 const TransactionReviewContext = createContext<TransactionReview | null>(null);
@@ -144,14 +145,26 @@ export function TransactionActions({
       />
       <ShareSelection selected={selected} disabled={busy} onCheck={onCheck} />
       <PaidBackByAction transactionId={actions.repay} disabled={busy} />
-      {actions.remove.length > 0 && (
-        <MoreAction ids={actions.remove} disabled={busy} />
+      {actions.remove.length + actions.unmatch.length > 0 && (
+        <MoreAction
+          remove={actions.remove}
+          unmatch={actions.unmatch}
+          disabled={busy}
+        />
       )}
     </ActionBar>
   );
 }
 
-function MoreAction({ ids, disabled }: { ids: string[]; disabled: boolean }) {
+function MoreAction({
+  remove,
+  unmatch,
+  disabled,
+}: {
+  remove: string[];
+  unmatch: string[];
+  disabled: boolean;
+}) {
   const review = useTransactionReview();
   const { holdOpen } = useTransactionEntry();
   const [open, setOpen] = useState(false);
@@ -171,11 +184,21 @@ function MoreAction({ ids, disabled }: { ids: string[]; disabled: boolean }) {
       open={open}
       onOpenChange={setOpen}
     >
-      <MenuItem
-        title="Delete"
-        disabled={disabled}
-        onSelect={() => review.remove(ids)}
-      />
+      {unmatch.length > 0 && (
+        <MenuItem
+          title="Unmatch"
+          detail="Enters the pending bank activity as its own transaction"
+          disabled={disabled}
+          onSelect={() => review.unmatch(unmatch)}
+        />
+      )}
+      {remove.length > 0 && (
+        <MenuItem
+          title="Delete"
+          disabled={disabled}
+          onSelect={() => review.remove(remove)}
+        />
+      )}
     </Menu>
   );
 }

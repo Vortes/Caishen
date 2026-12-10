@@ -59,7 +59,7 @@ import {
   rememberedCategory,
   rememberedCounterpartyShare,
 } from "~/domain/payee-memory";
-import { matchesManualImport } from "~/domain/bank-import-balances";
+import { matchesManualImport } from "~/domain/register-entry";
 import { READY_TO_ASSIGN } from "~/domain/transfers";
 import type { AccountingState } from "~/domain/shared-ledger";
 import {
@@ -71,6 +71,7 @@ import {
 import { prepareUserCommand } from "~/domain/user-command";
 import { migrateBankAccounts } from "../bank-account-migration";
 import {
+  bankInboxItems,
   readBankConnection,
   readyConnection,
   type ImportState,
@@ -688,7 +689,7 @@ export async function resolveImport(
     connectionId: string;
     logicalId: string;
     command?: Command;
-    review?: "approve" | "enter";
+    review?: "approve" | "enter" | "unmatch";
     operationId?: string;
     decidedAt?: string;
     existingTransactionId?: string;
@@ -719,12 +720,12 @@ export async function resolveImport(
       throw new Error(
         "Reject bank activity separately from recording or matching it.",
       );
-    const { connection, opened, state } = await openConnection(
-      db,
-      userId,
-      input.connectionId,
-    );
+    const read = await openConnection(db, userId, input.connectionId);
+    const { connection, opened, state } = read;
     const { household, ledger } = opened;
+    const matchedTransactionId = bankInboxItems([read], ledger.budget).find(
+      (item) => item.logicalId === input.logicalId,
+    )?.matchedTransactionId;
     const write = async (
       operationId: string,
       submitted: unknown,
@@ -851,11 +852,13 @@ export async function resolveImport(
         })),
       };
     } else {
-      const imported: BankInboxItem = {
+      const matched: BankInboxItem = {
+        matchedTransactionId,
         accountId: mapping?.accountId ?? null,
         transactionId: state.resolved[record.id]?.transactionId,
         removed: record.removed,
         quarantined: false,
+        date: record.current.date,
         amount: -record.current.amountCents,
         pending: record.current.pending,
         error: state.errors[record.id],
@@ -869,6 +872,16 @@ export async function resolveImport(
                 record,
               )) satisfies ImportEligibility,
       };
+      const unmatching = input.review === "unmatch";
+      if (unmatching) {
+        const unmatch = classifyRegisterEntry(ledger.budget, matched)
+          .capabilities.unmatch;
+        if (!unmatch.ok) throw new Error(unmatch.reason);
+      }
+      // Unmatched, a pending import is entered like any other.
+      const imported: BankInboxItem = unmatching
+        ? { ...matched, matchedTransactionId: undefined }
+        : matched;
       const link = classifyRegisterEntry(ledger.budget, imported).capabilities
         .link;
       if (!link.ok) throw new Error(link.reason);
@@ -891,7 +904,7 @@ export async function resolveImport(
         )
           throw new Error("Reopen this bank activity before reviewing it.");
         const allowed = classifyRegisterEntry(budget, imported).capabilities[
-          input.review
+          unmatching ? "enter" : input.review
         ];
         if (!allowed.ok) throw new Error(allowed.reason);
       }

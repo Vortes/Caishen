@@ -10,6 +10,7 @@ import {
   execute,
   projectBook,
   type Command,
+  type CommandSource,
 } from "../../src/domain/engine";
 
 const month = "2026-10";
@@ -21,8 +22,13 @@ type Input = Command extends infer T
 function setup(cardBalance = 0, startMonth = month) {
   let book = createBook("owner", "Projection budget", startMonth);
   let operation = 0;
-  const run = (command: Input) => {
-    book = execute(book, "owner", { ...command, id: `command-${++operation}` });
+  const run = (command: Input, source?: CommandSource) => {
+    book = execute(
+      book,
+      "owner",
+      { ...command, id: `command-${++operation}` },
+      source,
+    );
   };
   run({
     type: "account.add",
@@ -301,6 +307,93 @@ void test("only untouched bank pending imports belong in the pending section, an
     ),
     false,
   );
+});
+
+void test("a pending bank debit matched with a recorded card payment shows on the payment's own row", () => {
+  const { run, data } = setup(-50_000);
+  // The card's bank posted the payment, and its import recorded both sides.
+  run(
+    {
+      type: "transaction.upsert",
+      transactionId: "card-side",
+      accountId: "card",
+      transferAccountId: "checking",
+      date: "2026-10-20",
+      amount: 20_000,
+      payee: "AUTOPAY PAYMENT - THANK YOU",
+      status: "posted",
+      cleared: true,
+      providerId: "card-bank-payment",
+    },
+    "provider",
+  );
+  const pendingDebit = bankImport({
+    pending: true,
+    amount: -20_000,
+    payee: "ORIG CO NAME:AMERICAN EXPRESS CO ENTRY DESCR:ACH PMT",
+  });
+  const checkingRows = (imports: ShellSource["imports"]) =>
+    data(month, month, imports)
+      .transactions.filter(({ accountId }) => accountId === "checking")
+      .map(({ source, payee, amount, status, cleared, matched }) => ({
+        source,
+        payee,
+        amount,
+        status,
+        cleared,
+        matched,
+      }));
+  const payment = data().transactions.find(
+    ({ payee }) => payee === "Payment to Card",
+  )!;
+  const startingBalance = {
+    source: "budget",
+    payee: "Starting Balance",
+    amount: 100_000,
+    status: "posted",
+    cleared: true,
+    matched: false,
+  };
+  assert.deepEqual(
+    checkingRows([{ ...pendingDebit, matchedTransactionId: payment.id }]),
+    [
+      {
+        source: "budget",
+        payee: "Payment to Card",
+        amount: -20_000,
+        status: "pending",
+        cleared: false,
+        matched: true,
+      },
+      startingBalance,
+    ],
+  );
+  // Unmatched, the same debit waits on its own and the payment is as it was.
+  assert.deepEqual(checkingRows([pendingDebit]), [
+    {
+      source: "budget",
+      payee: "Payment to Card",
+      amount: -20_000,
+      status: "posted",
+      cleared: false,
+      matched: false,
+    },
+    {
+      source: "bank",
+      payee: "ORIG CO NAME:AMERICAN EXPRESS CO ENTRY DESCR:ACH PMT",
+      amount: -20_000,
+      status: "pending",
+      cleared: false,
+      matched: false,
+    },
+    startingBalance,
+  ]);
+  const shell = data(month, month, [
+    { ...pendingDebit, matchedTransactionId: payment.id },
+  ]);
+  const checking = shell.accounts.find(({ id }) => id === "checking")!;
+  assert.equal(checking.balance, 80_000);
+  assert.equal(checking.uncleared, -20_000);
 });
 
 void test("an entered purchase missing its category keeps its account review dot even after approval", () => {

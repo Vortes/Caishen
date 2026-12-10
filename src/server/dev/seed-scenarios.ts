@@ -8,6 +8,7 @@ import {
   personEnvelopeId,
   projectBook,
   type Command,
+  type CommandSource,
   type Target,
 } from "~/domain/engine";
 import { partnerAccountOf, partnerEntryId } from "~/domain/partner-ledger";
@@ -15,8 +16,15 @@ import { withPeople } from "~/domain/people";
 type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 export type SeedOperation = {
   actorId: string;
-  source: "user" | "agent";
+  source: CommandSource;
   command: Command;
+};
+
+// A card payment the card's bank has posted while the paying bank still
+// shows its side as pending.
+export const developmentSeedPendingPayment = {
+  providerId: "amex-autopay-posted",
+  amount: 18640,
 };
 
 export const developmentSeedScenarios = [
@@ -98,7 +106,7 @@ export function buildDevelopmentSeed({
   const run = (
     actorId: string,
     input: WithoutId<Command>,
-    source: "user" | "agent" = "user",
+    source: CommandSource = "user",
   ) => {
     const command: Command = {
       ...input,
@@ -889,6 +897,30 @@ export function buildDevelopmentSeed({
       payee: "Credit card payment",
       status: "posted",
     });
+  // Amex has posted this payment and its import recorded it. Chase still
+  // shows the checking side as pending (seed-banks.ts).
+  run(
+    userId,
+    {
+      type: "transaction.upsert",
+      transactionId: "payment-pending-at-bank",
+      date: asOf,
+      accountId: "amex",
+      transferAccountId: "checking",
+      amount: developmentSeedPendingPayment.amount,
+      payee: "AUTOPAY PAYMENT - THANK YOU",
+      status: "posted",
+      cleared: true,
+      providerId: developmentSeedPendingPayment.providerId,
+    },
+    "provider",
+  );
+  run(userId, {
+    type: "transaction.approve",
+    transactionIds: book.budgets[userId]!.transactions.filter(
+      (transaction) => !transaction.removed && !transaction.reviewed,
+    ).map((transaction) => transaction.id),
+  });
 
   if (scenario !== "household")
     book = closePartnerLedger(book, userId, {

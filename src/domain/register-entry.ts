@@ -17,6 +17,9 @@ export const loanActivityReviewMessage =
 export const quarantinedImportMessage =
   "This bank transaction wasn't imported. Record it yourself if it affects your budget, then dismiss it.";
 
+export const matchedPaymentMessage =
+  "This pending bank activity is a card payment already in your register. It links when your bank posts it.";
+
 export type BankInboxItem = {
   eligibility: ImportEligibility;
   accountId: string | null;
@@ -24,16 +27,115 @@ export type BankInboxItem = {
   transactionId?: string;
   removed: boolean;
   quarantined: boolean;
+  date: string;
   amount: number;
   pending: boolean;
   categoryId?: string | null;
   payee?: string;
   error?: string | null;
   needsMatchReview?: boolean;
+  // The recorded card payment this pending import is matched with
+  // (pendingPaymentMatches).
+  matchedTransactionId?: string;
 };
 
+// The matching window for a bank import and activity entered by hand.
+export const MANUAL_MATCH_DAYS = 10;
+
+export function matchesManualImport(
+  transaction: Transaction,
+  imported: { accountId: string | null; date: string; amount: number },
+) {
+  return (
+    !transaction.removed &&
+    !transaction.providerId &&
+    transaction.accountId === imported.accountId &&
+    transaction.amount === imported.amount &&
+    Math.abs(Date.parse(transaction.date) - Date.parse(imported.date)) <=
+      MANUAL_MATCH_DAYS * 86_400_000
+  );
+}
+
+// A side of a recorded card payment that still waits for its own bank's
+// transaction, which this import may be.
+export function awaitsPaymentImport(
+  transaction: Transaction,
+  imported: { accountId: string | null; date: string; amount: number },
+) {
+  return (
+    transaction.kind === "card-payment" &&
+    matchesManualImport(transaction, imported)
+  );
+}
+
+type WaitingImport = Pick<
+  BankInboxItem,
+  | "eligibility"
+  | "accountId"
+  | "transactionId"
+  | "removed"
+  | "quarantined"
+  | "date"
+  | "amount"
+  | "pending"
+  | "error"
+  | "needsMatchReview"
+>;
+
+// Pending bank imports matched with the recorded card payment each is the
+// bank's side of, by the payment side's transaction id. A match needs one
+// payment side waiting for the import and one import waiting for that side,
+// the rule its posted import links by (partner-settlements.ts), so the
+// payment already in the register is never counted a second time.
+export function pendingPaymentMatches<T extends WaitingImport>(
+  budget: Pick<Budget, "transactions">,
+  imports: readonly T[],
+): Map<T, string> {
+  const waiting = imports.filter(
+    (item) =>
+      !item.removed &&
+      !item.quarantined &&
+      !item.transactionId &&
+      !item.error &&
+      !item.needsMatchReview &&
+      item.eligibility === "eligible",
+  );
+  const sidesFor = (item: T) =>
+    budget.transactions.filter((transaction) =>
+      awaitsPaymentImport(transaction, item),
+    );
+  const matches = new Map<T, string>();
+  for (const item of waiting) {
+    if (!item.pending) continue;
+    const sides = sidesFor(item);
+    if (sides.length !== 1) continue;
+    const side = sides[0]!;
+    if (
+      waiting.filter((other) => awaitsPaymentImport(side, other)).length === 1
+    )
+      matches.set(item, side.id);
+  }
+  return matches;
+}
+
+// The payment side a pending import is matched with, while it still waits
+// for that import.
+function matchedPayment(
+  budget: Pick<Budget, "transactions">,
+  imported: BankInboxItem,
+): Transaction | null {
+  if (!imported.pending || !imported.matchedTransactionId) return null;
+  return (
+    budget.transactions.find(
+      (transaction) =>
+        transaction.id === imported.matchedTransactionId &&
+        awaitsPaymentImport(transaction, imported),
+    ) ?? null
+  );
+}
+
 function bankImportActionIssue(
-  budget: Pick<Budget, "accounts" | "loans">,
+  budget: RegisterBudget,
   imported: BankInboxItem,
   action: "record" | "link",
 ): string | null {
@@ -47,6 +149,7 @@ function bankImportActionIssue(
     return loanActivityReviewMessage;
   if (!budget.accounts.some((account) => account.id === imported.accountId))
     return unmappedImportMessage;
+  if (matchedPayment(budget, imported)) return matchedPaymentMessage;
   if (action === "record") {
     if (imported.transactionId) return alreadyLinkedImportMessage;
     if (imported.removed)
@@ -71,6 +174,8 @@ export type Capabilities = {
   link: Capability;
   // Saying who paid an inflow: a person paying you back, or nobody.
   repay: Capability;
+  // Entering a matched pending import as activity of its own.
+  unmatch: Capability;
 };
 // The intrinsic structure of a transaction: what it is, before any rule about
 // what the register may do with it. Every capability below is derived from
@@ -139,6 +244,8 @@ export type RegisterEntry =
       origin: "import";
       eligibility: ImportEligibility;
       item: BankInboxItem;
+      // The recorded card payment this pending import is matched with.
+      payment: Transaction | null;
       capabilities: Capabilities;
     };
 export const splitPurchaseAmountMessage =
@@ -336,6 +443,7 @@ function transactionCapabilities(
     record: unavailable,
     link: unavailable,
     repay: capability(repay()),
+    unmatch: unavailable,
   };
 }
 
@@ -357,6 +465,7 @@ export function classifyRegisterEntry(
 ): RegisterEntry {
   if ("quarantined" in input) {
     const item = input;
+    const payment = matchedPayment(budget, item);
     const record = capability(bankImportActionIssue(budget, item, "record"));
     const account = budget.accounts.find(
       (account) => account.id === item.accountId,
@@ -373,6 +482,7 @@ export function classifyRegisterEntry(
       origin: "import",
       item,
       eligibility: item.eligibility,
+      payment,
       capabilities: {
         edit: { ok: false, reason: "Record this bank activity first" },
         approve: item.pending
@@ -393,6 +503,7 @@ export function classifyRegisterEntry(
         record,
         link: capability(bankImportActionIssue(budget, item, "link")),
         repay: capability("Record this bank activity first"),
+        unmatch: payment ? { ok: true } : unavailable,
         share:
           record.ok &&
           (account?.kind === "cash" || account?.kind === "credit") &&

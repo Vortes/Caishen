@@ -456,7 +456,7 @@ export const budgetRouter = createTRPCRouter({
           .regex(/^[a-f0-9]{64}$/)
           .optional(),
         command: commandSchema.optional(),
-        review: z.enum(["approve", "enter"]).optional(),
+        review: z.enum(["approve", "enter", "unmatch"]).optional(),
         operationId: z.string().optional(),
         decidedAt: z.string().datetime().optional(),
         existingTransactionId: z.string().optional(),
