@@ -284,6 +284,21 @@ function importCategoryLabel(
     : { categoryLabel: "Needs category", needsCategory: true };
 }
 
+// One side of a card payment waiting for its pending side to post reads as
+// the payment it becomes, not as spending or income to categorize.
+function importCardPaymentLabel(view: View, item: State["imports"][number]) {
+  if (!item.cardPaymentAccountId || !item.accountId || item.transactionId)
+    return {};
+  return {
+    categoryLabel: cardPaymentCategoryLabel(
+      view.budget,
+      item.accountId,
+      item.cardPaymentAccountId,
+    ),
+    needsCategory: false,
+  };
+}
+
 const historyReason: Record<
   View["budget"]["transactions"][number]["history"][number]["reason"],
   string
@@ -660,6 +675,7 @@ export function toShellData(
               reviewReason: `Waiting for ${partnerName}’s import to match`,
             }
           : {}),
+        ...importCardPaymentLabel(view, item),
         categoryNotNeeded: false,
         history: [],
       };

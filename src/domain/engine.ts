@@ -4567,7 +4567,9 @@ function applyCommand(
             sending.kind === "cash" && receiving.kind === "credit"
               ? "card-payment"
               : "transfer";
-          if (kind === "card-payment")
+          // A bank update records a payment the bank already made, so the
+          // cash left whether or not its deposits are recorded yet.
+          if (kind === "card-payment" && source !== "provider")
             validateCardPayment(
               book,
               budget,

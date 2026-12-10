@@ -4828,6 +4828,166 @@ void test("a payment-to-card bank description identifies the checking side", asy
   assert.deepEqual(await bankInbox(h.db, alice), []);
 });
 
+// Bilt Housing charges rent to the card, then pulls it from checking under a
+// descriptor that names the card company but never says "payment".
+void test("a Bilt Housing pull from checking pays the card instead of charging rent twice", async () => {
+  const h = await cardPaymentHarness([
+    {
+      added: [
+        plaidTransaction({
+          transaction_id: "bilt-rent",
+          account_id: "provider-visa",
+          amount: 2_723.91,
+          name: "Bilt Housing Payment",
+          date: "2026-11-02",
+        }),
+        plaidTransaction({
+          transaction_id: "bilt-card-credit",
+          account_id: "provider-visa",
+          amount: -2_723.91,
+          name: "Payment - Bilt Housing",
+          date: "2026-11-02",
+        }),
+        plaidTransaction({
+          transaction_id: "bilt-checking-pull",
+          amount: 2_723.91,
+          name: "BILT CARD HOUSING PPD ID: 1844372402",
+          date: "2026-11-02",
+        }),
+      ],
+      next_cursor: "bilt-housing",
+    },
+  ]);
+  await syncBanks(h.db, alice);
+  const payments = (await h.state()).view!.budget.transactions.filter(
+    (item) => item.kind === "card-payment" && !item.removed,
+  );
+  assert.deepEqual(
+    payments.map(({ accountId, amount, providerId }) => ({
+      accountId,
+      amount,
+      providerId,
+    })),
+    [
+      { accountId: "cash", amount: -272_391, providerId: "bilt-checking-pull" },
+      { accountId: "visa", amount: 272_391, providerId: "bilt-card-credit" },
+    ],
+  );
+  assert.deepEqual(
+    (await bankInbox(h.db, alice)).map(({ payee, amount }) => ({
+      payee,
+      amount,
+    })),
+    [{ payee: "Bilt Housing Payment", amount: -272_391 }],
+  );
+});
+
+void test("a pending Bilt Housing pull reads as the card's payment and pays it once it posts", async () => {
+  const pendingPull =
+    "ORIG CO NAME:BILT CARD CO ENTRY DESCR:HOUSING SEC:PPD ORIG ID:1844372402";
+  const h = await cardPaymentHarness([
+    {
+      added: [
+        plaidTransaction({
+          transaction_id: "bilt-card-credit",
+          account_id: "provider-visa",
+          amount: -2_723.91,
+          name: "Payment - Bilt Housing",
+          date: "2026-11-02",
+        }),
+        plaidTransaction({
+          transaction_id: "bilt-pending-pull",
+          pending: true,
+          amount: 2_723.91,
+          name: pendingPull,
+          date: "2026-11-02",
+        }),
+      ],
+      next_cursor: "pull-pending",
+    },
+    {
+      added: [
+        plaidTransaction({
+          transaction_id: "bilt-posted-pull",
+          pending_transaction_id: "bilt-pending-pull",
+          amount: 2_723.91,
+          name: "BILT CARD HOUSING PPD ID: 1844372402",
+          date: "2026-11-02",
+        }),
+      ],
+      removed: [
+        {
+          transaction_id: "bilt-pending-pull",
+          account_id: "provider-checking",
+        },
+      ],
+      next_cursor: "pull-posted",
+    },
+  ]);
+  await syncBanks(h.db, alice);
+  const waiting = await h.state();
+  assert.deepEqual(
+    toShellData({ ...waiting, view: waiting.view! })
+      .transactions.filter(({ source }) => source === "bank")
+      .map(({ payee, categoryLabel, needsCategory, needsReview }) => ({
+        payee,
+        categoryLabel,
+        needsCategory,
+        needsReview,
+      }))
+      .sort((a, b) => a.payee.localeCompare(b.payee)),
+    [
+      {
+        payee: pendingPull,
+        categoryLabel: "Payments: Visa",
+        needsCategory: false,
+        needsReview: false,
+      },
+      {
+        payee: "Payment - Bilt Housing",
+        categoryLabel: "Payments: Visa",
+        needsCategory: false,
+        needsReview: false,
+      },
+    ],
+  );
+  await syncBanks(h.db, alice);
+  assert.deepEqual(
+    (await h.state())
+      .view!.budget.transactions.filter(
+        (item) => item.kind === "card-payment" && !item.removed,
+      )
+      .map(({ accountId, amount, providerId }) => ({
+        accountId,
+        amount,
+        providerId,
+      })),
+    [
+      { accountId: "cash", amount: -272_391, providerId: "bilt-posted-pull" },
+      { accountId: "visa", amount: 272_391, providerId: "bilt-card-credit" },
+    ],
+  );
+  assert.deepEqual(await bankInbox(h.db, alice), []);
+});
+
+void test("a debit card purchase is not linked to an unrelated card payment of the same amount", async () => {
+  const facts = cardPaymentFacts();
+  const h = await cardPaymentHarness([
+    {
+      added: [{ ...facts[0], name: "DEBIT CARD PURCHASE WALMART" }, facts[1]],
+      next_cursor: "debit-card",
+    },
+  ]);
+  await syncBanks(h.db, alice);
+  assert.deepEqual(
+    (await h.state()).view!.budget.transactions.filter(
+      ({ kind }) => kind === "card-payment",
+    ),
+    [],
+  );
+  assert.equal((await bankInbox(h.db, alice)).length, 2);
+});
+
 void test("a remembered expense category does not consume a card payment before its other bank leg arrives", async () => {
   const facts = cardPaymentFacts();
   const h = await cardPaymentHarness([
