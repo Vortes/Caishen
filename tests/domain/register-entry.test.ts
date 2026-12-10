@@ -4,6 +4,7 @@ import { addMember, createBook, execute } from "../../src/domain/engine";
 import {
   classifyRegisterEntry,
   directEntryAccounts,
+  pendingPaymentMatches,
   type EditCapability,
 } from "../../src/domain/register-entry";
 import { buildCommandCorpus } from "./fixtures/command-corpus";
@@ -229,8 +230,139 @@ void test("removal is available only for active purchases, refunds, income and b
     accountId: "checking",
     removed: false,
     quarantined: false,
+    date: "2026-01-10",
     amount: -100,
     pending: false,
   });
   assert.equal(imported.capabilities.remove?.ok, false);
+});
+
+// Card payments the card's bank has posted: its import recorded both sides,
+// and each checking side has no bank transaction yet.
+function recordedCardPayments(dates: string[]) {
+  let book = createBook("alex", "Payments", "2026-12");
+  for (const [accountId, kind] of [
+    ["checking", "cash"],
+    ["card", "credit"],
+  ] as const)
+    book = execute(book, "alex", {
+      type: "account.add",
+      id: `add-${accountId}`,
+      accountId,
+      name: accountId,
+      kind,
+      openingBalance: kind === "cash" ? 500_000 : -200_000,
+      date: "2026-12-01",
+    });
+  for (const date of dates)
+    book = execute(
+      book,
+      "alex",
+      {
+        type: "transaction.upsert",
+        id: `card-payment-${date}`,
+        transactionId: `card-side-${date}`,
+        accountId: "card",
+        transferAccountId: "checking",
+        date,
+        amount: 76_622,
+        payee: "AUTOPAY PAYMENT - THANK YOU",
+        status: "posted",
+        cleared: true,
+        providerId: `card-bank-payment-${date}`,
+      },
+      "provider",
+    );
+  const budget = book.budgets.alex!;
+  const checkingSides = budget.transactions.filter(
+    (transaction) =>
+      transaction.accountId === "checking" &&
+      transaction.kind === "card-payment",
+  );
+  return { budget, checkingSides };
+}
+
+const pendingDebit = {
+  eligibility: "eligible",
+  accountId: "checking",
+  date: "2026-12-07",
+  amount: -76_622,
+  pending: true,
+  removed: false,
+  quarantined: false,
+} as const;
+
+void test("a pending bank debit is matched with the card payment already recorded, and only unmatching records it again", () => {
+  const { budget, checkingSides } = recordedCardPayments(["2026-12-07"]);
+  const matches = pendingPaymentMatches(budget, [pendingDebit]);
+  assert.deepEqual([...matches], [[pendingDebit, checkingSides[0]!.id]]);
+  const entry = classifyRegisterEntry(budget, {
+    ...pendingDebit,
+    matchedTransactionId: matches.get(pendingDebit),
+  });
+  assert.equal(entry.payment?.id, checkingSides[0]!.id);
+  assert.equal(entry.capabilities.categorize.ok, false);
+  for (const action of ["record", "enter", "link"] as const)
+    assert.deepEqual(
+      entry.capabilities[action],
+      {
+        ok: false,
+        reason:
+          "This pending bank activity is a card payment already in your register. It links when your bank posts it.",
+      },
+      action,
+    );
+  assert.deepEqual(entry.capabilities.share, { mode: "none" });
+  assert.deepEqual(entry.capabilities.unmatch, { ok: true });
+});
+
+void test("an unmatched pending bank debit is new activity like any other", () => {
+  const { budget } = recordedCardPayments(["2026-12-07"]);
+  const entry = classifyRegisterEntry(budget, pendingDebit);
+  assert.equal(entry.payment, null);
+  assert.deepEqual(entry.capabilities.enter, { ok: true });
+  assert.equal(entry.capabilities.unmatch.ok, false);
+});
+
+void test("the posted bank debit of a recorded card payment is not matched while pending imports are", () => {
+  const { budget } = recordedCardPayments(["2026-12-07"]);
+  const posted = { ...pendingDebit, pending: false };
+  assert.equal(pendingPaymentMatches(budget, [posted]).size, 0);
+  const entry = classifyRegisterEntry(budget, posted);
+  assert.deepEqual(entry.capabilities.link, { ok: true });
+  assert.deepEqual(entry.capabilities.record, { ok: true });
+});
+
+void test("a pending bank debit that two recorded card payments could be waiting for is matched with neither", () => {
+  const { budget } = recordedCardPayments(["2026-12-07", "2026-12-08"]);
+  assert.equal(pendingPaymentMatches(budget, [pendingDebit]).size, 0);
+});
+
+void test("two bank debits waiting for one recorded card payment are matched with nothing", () => {
+  const { budget } = recordedCardPayments(["2026-12-07"]);
+  const second = { ...pendingDebit, date: "2026-12-08" };
+  assert.equal(pendingPaymentMatches(budget, [pendingDebit, second]).size, 0);
+  assert.equal(
+    pendingPaymentMatches(budget, [pendingDebit, { ...second, pending: false }])
+      .size,
+    0,
+  );
+});
+
+void test("a match with a card payment that no longer waits for its bank is no match", () => {
+  const { budget, checkingSides } = recordedCardPayments(["2026-12-07"]);
+  const linked = {
+    ...budget,
+    transactions: budget.transactions.map((transaction) =>
+      transaction.id === checkingSides[0]!.id
+        ? { ...transaction, providerId: "posted-bank-debit" }
+        : transaction,
+    ),
+  };
+  const entry = classifyRegisterEntry(linked, {
+    ...pendingDebit,
+    matchedTransactionId: checkingSides[0]!.id,
+  });
+  assert.equal(entry.payment, null);
+  assert.deepEqual(entry.capabilities.enter, { ok: true });
 });

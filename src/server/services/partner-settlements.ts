@@ -1,7 +1,10 @@
 import { withBankAccountSuccessors } from "./bank-account-rows";
 import { bankAccountRowsSelection } from "./bank-account-rows";
 import { migrateBankAccounts } from "./bank-account-migration";
-import { matchesManualImport } from "~/domain/bank-import-balances";
+import {
+  awaitsPaymentImport,
+  matchesManualImport,
+} from "~/domain/register-entry";
 import {
   transferCounterparts,
   transferImportCommand,
@@ -160,8 +163,8 @@ async function settleOnce(db: Database, userId: string) {
     const budget = budgetOf(book, userId);
     const existing = budget.transactions.filter(
       (transaction) =>
-        transaction.kind === "card-payment" &&
-        manualMatch(transaction, candidate),
+        !recorded.has(transaction.id) &&
+        awaitsPaymentImport(transaction, candidate),
     );
     if (existing.length !== 1) continue;
     const transaction = existing[0]!;

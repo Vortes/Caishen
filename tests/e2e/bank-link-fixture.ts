@@ -1,6 +1,7 @@
 import { createTRPCClient, httpLink } from "@trpc/client";
 import type { Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { deflateRawSync } from "node:zlib";
 import superjson from "superjson";
 import type { AppRouter } from "../../src/server/api/root";
 import type { PlaidLinkMetadata } from "../../src/lib/plaid-link-metadata";
@@ -24,21 +25,50 @@ const savings = {
   type: "depository",
   subtype: "savings",
 };
+const card = {
+  id: "provider-card",
+  name: "Rewards Card",
+  mask: "4321",
+  type: "credit",
+  subtype: "credit card",
+};
 export type Verdict = "all" | "some" | "none" | "unknown";
 type FixtureTransaction = {
   transaction_id: string;
   account_id: string;
-  pending: false;
+  pending: boolean;
+  pending_transaction_id?: string;
   amount: number;
   iso_currency_code: "USD";
   date: string;
   name: string;
 };
+type FixtureUpdate = {
+  added: FixtureTransaction[];
+  removed: { transaction_id: string; account_id: string }[];
+};
 const publicToken = (
   accounts: PlaidLinkMetadata["accounts"],
   transactions: FixtureTransaction[] = [],
+  updates: FixtureUpdate[] = [],
 ) =>
-  `caishen-e2e-plaid:${Buffer.from(JSON.stringify({ id: randomUUID(), accounts, transactions })).toString("base64url")}`;
+  // Deflated to fit the length the app allows a public token.
+  `caishen-e2e-plaid:${deflateRawSync(JSON.stringify({ id: randomUUID(), accounts, transactions, updates })).toString("base64url")}`;
+
+// What a bank reports of one transaction. Plaid's sign: money leaving the
+// account is positive.
+type BankTransaction = {
+  date: string;
+  amount: number;
+  name: string;
+  // On the bank's credit card instead of its checking account.
+  card?: boolean;
+  pending?: boolean;
+  // A name for a later update to refer to.
+  id?: string;
+  // The pending transaction this one is the posted version of.
+  posts?: string;
+};
 
 function bankApi(page: Page, baseURL: string) {
   return createTRPCClient<AppRouter>({
@@ -86,31 +116,60 @@ export async function seedConnectedBank(page: Page, baseURL: string) {
 
 // Uses the real connection, setup, and update APIs. Only Plaid's responses
 // are fixtures; what the app makes of them is application work. The first
-// update after setup brings the transactions.
+// update after setup brings the transactions, and each update after that
+// brings the next of `updates`.
 export async function connectBank(
   page: Page,
   baseURL: string,
   bank: {
     account: string;
-    // Plaid's sign: money leaving the account is positive.
-    transactions: { date: string; amount: number; name: string }[];
+    // The budget's name for the bank's credit card, when it has one.
+    card?: string;
+    transactions: BankTransaction[];
+    updates?: BankTransaction[][];
   },
 ) {
   const api = bankApi(page, baseURL);
+  const accounts = bank.card ? [checking, card] : [checking];
+  const run = randomUUID();
+  const id = (name: string) => `transaction-${run}-${name}`;
+  const account = (transaction: BankTransaction) =>
+    transaction.card ? card.id : checking.id;
+  const fact = (transaction: BankTransaction): FixtureTransaction => ({
+    transaction_id: transaction.id
+      ? id(transaction.id)
+      : `transaction-${randomUUID()}`,
+    account_id: account(transaction),
+    pending: transaction.pending ?? false,
+    ...(transaction.posts
+      ? { pending_transaction_id: id(transaction.posts) }
+      : {}),
+    iso_currency_code: "USD",
+    date: transaction.date,
+    amount: transaction.amount,
+    name: transaction.name,
+  });
   const connection = await api.budget.plaidExchange.mutate({
     publicToken: publicToken(
-      [checking],
-      bank.transactions.map((transaction) => ({
-        transaction_id: `transaction-${randomUUID()}`,
-        account_id: checking.id,
-        pending: false,
-        iso_currency_code: "USD",
-        ...transaction,
+      accounts,
+      bank.transactions.map(fact),
+      bank.updates?.map((update) => ({
+        added: update.map(fact),
+        removed: update.flatMap((transaction) =>
+          transaction.posts
+            ? [
+                {
+                  transaction_id: id(transaction.posts),
+                  account_id: account(transaction),
+                },
+              ]
+            : [],
+        ),
       })),
     ),
     metadata: {
       institution: { institution_id: "ins-e2e-chase" },
-      accounts: [checking],
+      accounts,
     },
   });
   await api.budget.sync.mutate();
@@ -127,6 +186,15 @@ export async function connectBank(
         name: bank.account,
         expectedBalance: 1000,
       },
+      ...(bank.card
+        ? [
+            {
+              providerAccountId: card.id,
+              name: bank.card,
+              expectedBalance: 1000,
+            },
+          ]
+        : []),
     ],
   });
   return { sync: () => api.budget.sync.mutate() };

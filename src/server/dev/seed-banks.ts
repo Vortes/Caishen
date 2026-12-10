@@ -6,7 +6,10 @@ import type {
 } from "~/server/integrations/transactions";
 import { bankImportFingerprint } from "~/server/services/bank-account-setup";
 import type { ImportRowState } from "~/server/services/bank-import-rows";
-import type { DevelopmentSeed } from "./seed-scenarios";
+import {
+  developmentSeedPendingPayment,
+  type DevelopmentSeed,
+} from "./seed-scenarios";
 
 export const developmentSeedBankCredential =
   "development-seed:no-bank-credential";
@@ -125,6 +128,47 @@ export function buildDevelopmentSeedBanks(
             },
           };
         });
+      const payment = budget.transactions.find(
+        (transaction) =>
+          !transaction.removed &&
+          transaction.providerId === developmentSeedPendingPayment.providerId,
+      );
+      if (payment && institution.accounts.some((id) => id === "amex")) {
+        const record = storedImport(connectionId, {
+          provider: "plaid",
+          providerTransactionId: developmentSeedPendingPayment.providerId,
+          providerAccountId: `${connectionId}:amex`,
+          pendingTransactionId: null,
+          amountCents: -payment.amount,
+          currency: "USD",
+          date: payment.date,
+          authorizedDate: payment.date,
+          name: payment.payee,
+          merchantName: null,
+          pending: false,
+        });
+        imports.records.push(record);
+        imports.resolved[record.id] = {
+          fingerprint: bankImportFingerprint(record),
+          transactionId: payment.id,
+        };
+      }
+      if (payment && institution.accounts.some((id) => id === "checking"))
+        imports.records.push(
+          storedImport(connectionId, {
+            provider: "plaid",
+            providerTransactionId: "amex-autopay-pending-debit",
+            providerAccountId: `${connectionId}:checking`,
+            pendingTransactionId: null,
+            amountCents: payment.amount,
+            currency: "USD",
+            date: payment.date,
+            authorizedDate: payment.date,
+            name: "ORIG CO NAME:AMERICAN EXPRESS CO ENTRY DESCR:ACH PMT SEC:WEB IND ID:A2442 ORIG ID:9493560001",
+            merchantName: null,
+            pending: true,
+          }),
+        );
       if (index === 0) {
         accounts.push({
           id: `${connectionId}:new-card`,

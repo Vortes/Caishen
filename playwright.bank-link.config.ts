@@ -27,6 +27,7 @@ export default defineConfig({
         "bank-link.spec.ts",
         "bank-settlement.spec.ts",
         "bank-remembered-share.spec.ts",
+        "bank-pending-payment.spec.ts",
       ],
     },
   ],

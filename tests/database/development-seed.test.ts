@@ -68,7 +68,7 @@ void test("solo presets refuse a second login without changing either budget", a
   }
 });
 
-void test("the development banks expose linked accounts, attention states and an unresolved match", async (t) => {
+void test("the development banks expose linked accounts, attention states, an unresolved match and a payment pending at its bank", async (t) => {
   const { db, userId, api, month } = seedFixture(t);
   await seedDevelopmentDatabase(db, { userId });
   const state = await api.budget.state({ month });
@@ -95,15 +95,13 @@ void test("the development banks expose linked accounts, attention states and an
       (connection) => connection.unavailableAccountIds?.length,
     ),
   );
-  const [match, ...payment] = [...state.imports].sort(
-    (a, b) => Number(b.needsMatchReview) - Number(a.needsMatchReview),
-  );
-  assert.equal(match!.needsMatchReview, true);
-  assert.equal(match!.eligibility, "eligible");
-  assert.match(match!.error!, /match/i);
+  const match = state.imports.find((item) => item.needsMatchReview)!;
+  assert.equal(match.eligibility, "eligible");
+  assert.match(match.error!, /match/i);
   // A card payment whose checking side is still pending waits as one.
   assert.deepEqual(
-    payment
+    state.imports
+      .filter((item) => item.cardPaymentAccountId)
       .map(({ accountId, cardPaymentAccountId, pending, amount }) => ({
         accountId,
         cardPaymentAccountId,
@@ -126,6 +124,43 @@ void test("the development banks expose linked accounts, attention states and an
       },
     ],
   );
+  // Amex has posted and recorded a payment that Chase still shows as
+  // pending: the pending debit is matched with the payment's checking side.
+  const recordedPayment = state.view!.budget.transactions.filter(
+    (transaction) =>
+      transaction.kind === "card-payment" &&
+      Math.abs(transaction.amount) === 18_640,
+  );
+  assert.deepEqual(
+    recordedPayment.map(({ accountId, providerId, cleared }) => ({
+      accountId,
+      providerId,
+      cleared,
+    })),
+    [
+      { accountId: "amex", providerId: "amex-autopay-posted", cleared: true },
+      { accountId: "checking", providerId: undefined, cleared: false },
+    ],
+  );
+  assert.deepEqual(
+    state.imports
+      .filter((item) => item.matchedTransactionId)
+      .map(({ accountId, amount, pending, matchedTransactionId }) => ({
+        accountId,
+        amount,
+        pending,
+        matchedTransactionId,
+      })),
+    [
+      {
+        accountId: "checking",
+        amount: -18_640,
+        pending: true,
+        matchedTransactionId: recordedPayment[1]!.id,
+      },
+    ],
+  );
+  assert.equal(state.imports.length, 4);
   assert.equal(
     state.view!.budget.transactions.some(
       (transaction) =>
@@ -329,7 +364,7 @@ void test("development seed persists through the API, repeats safely, resets onl
     assert.deepEqual(await loadRows(db, originalId), originalRows);
     const state = await api.budget.state({ month });
     assert.equal(state.view!.budget.name, "Demo · Alex’s budget");
-    assert.equal(state.imports.length, 3);
+    assert.equal(state.imports.length, 4);
     assert.equal(
       state.view!.budget.transactions.filter(
         (transaction) => !transaction.removed && !transaction.reviewed,

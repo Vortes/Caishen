@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { inflateRawSync } from "node:zlib";
 
 // Loaded only by the dedicated bank-Link browser server. Budget/auth traffic
 // remains real; every Plaid response is confined to the external HTTP boundary.
@@ -15,7 +16,9 @@ function decode(token) {
       "The Plaid fixture only accepts its own disposable tokens.",
     );
   return JSON.parse(
-    Buffer.from(token.slice(prefix.length), "base64url").toString(),
+    inflateRawSync(
+      Buffer.from(token.slice(prefix.length), "base64url"),
+    ).toString(),
   );
 }
 function accountRows(token) {
@@ -102,16 +105,27 @@ globalThis.fetch = async (input, init) => {
         (body.cursor === "e2e-ready" ||
           (!body.cursor && delivered.has(item.id)));
       if (send) delivered.add(item.id);
+      // Each update after that brings the bank's next change, if it has one:
+      // the cursor says how many the app already has.
+      const had =
+        body.cursor === "e2e-complete"
+          ? 0
+          : Number(/^e2e-update-(\d+)$/.exec(body.cursor ?? "")?.[1] ?? NaN);
+      const update = item.updates?.[had];
       answer = {
         accounts: accountRows(body.access_token),
-        added: send ? transactions : [],
+        added: update ? update.added : send ? transactions : [],
         modified: [],
-        removed: [],
-        next_cursor: transactions.length
-          ? delivered.has(item.id)
-            ? "e2e-complete"
-            : "e2e-ready"
-          : "e2e-empty",
+        removed: update ? update.removed : [],
+        next_cursor: update
+          ? `e2e-update-${had + 1}`
+          : had > 0
+            ? body.cursor
+            : transactions.length
+              ? delivered.has(item.id)
+                ? "e2e-complete"
+                : "e2e-ready"
+              : "e2e-empty",
         has_more: false,
         transactions_update_status: "HISTORICAL_UPDATE_COMPLETE",
       };

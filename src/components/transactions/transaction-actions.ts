@@ -40,7 +40,7 @@ export function transactionNeedsReview(
 }
 
 export function transactionSelectionActions(
-  rows: { id: string; actions: TransactionActions }[],
+  rows: { id: string; actions: TransactionActions; matched: boolean }[],
 ) {
   const selected = rows.filter((row) => row.actions.select);
   const single = selected.length === 1 ? selected[0] : undefined;
@@ -57,6 +57,7 @@ export function transactionSelectionActions(
       : selected.filter((row) => row.actions.enter).map((row) => row.id),
     reject: selected.filter((row) => row.actions.reject).map((row) => row.id),
     remove: selected.filter((row) => row.actions.remove).map((row) => row.id),
+    unmatch: selected.filter((row) => row.matched).map((row) => row.id),
     categorize: selected
       .filter((row) => row.actions.categorize)
       .map((row) => row.id),
