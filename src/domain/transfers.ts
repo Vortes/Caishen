@@ -4,17 +4,58 @@ export function isTransfer(transaction: Pick<Transaction, "kind">) {
   return transaction.kind === "transfer" || transaction.kind === "card-payment";
 }
 
+// Budgets nothing changes any more, with their linked transactions by link
+// once something looks one up. A register classifies every transfer, and
+// reading every transaction for each made that quadratic.
+const settled = new WeakMap<object, Map<string, Transaction[]> | null>();
+
+/**
+ * The budget as a projection holds it: the ledger's own records in lists of
+ * the projection's own. Nothing changes it afterwards, so transfers in it
+ * are found by their link.
+ */
+export function settledBudget(budget: Budget): Budget {
+  const copy = Object.fromEntries(
+    Object.entries(budget).map(([key, value]: [string, unknown]) => [
+      key,
+      Array.isArray(value) ? [...(value as unknown[])] : value,
+    ]),
+  ) as Budget;
+  settled.set(copy, null);
+  return copy;
+}
+
+function linked(
+  budget: Pick<Budget, "transactions">,
+  linkedId: string,
+): Transaction[] {
+  if (!settled.has(budget)) return budget.transactions;
+  let links = settled.get(budget);
+  if (!links) {
+    links = new Map();
+    for (const item of budget.transactions) {
+      if (!item.linkedId) continue;
+      const found = links.get(item.linkedId);
+      if (found) found.push(item);
+      else links.set(item.linkedId, [item]);
+    }
+    settled.set(budget, links);
+  }
+  return links.get(linkedId) ?? [];
+}
+
 export function transferCounterparts(
   budget: Pick<Budget, "transactions">,
   transaction: Transaction,
 ) {
-  if (!isTransfer(transaction) || !transaction.linkedId) return [];
-  return budget.transactions.filter(
+  const { linkedId } = transaction;
+  if (!isTransfer(transaction) || !linkedId) return [];
+  return linked(budget, linkedId).filter(
     (item) =>
       !item.removed &&
       item.id !== transaction.id &&
       isTransfer(item) &&
-      item.linkedId === transaction.linkedId,
+      item.linkedId === linkedId,
   );
 }
 

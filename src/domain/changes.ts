@@ -30,6 +30,33 @@ import {
 import { isPersonalLedger, type AccountingState } from "./shared-ledger";
 
 /**
+ * What a command may write in the ledger it was given. A command runs on a
+ * copy that shares the long collections' records with the ledger it started
+ * from (transactions, assignments, partner entries and settlements), so its
+ * cost does not grow with the budget's history. `owned` holds the records
+ * copied for this run. The tracker refuses to hand out any other one: it
+ * names it in `missing` and throws SharedRecord, and the command runs again
+ * with that record copied before it starts. A record is therefore never
+ * written while the earlier ledger still holds it, whatever references the
+ * command kept.
+ */
+export type Ownership = { owned: Set<object>; missing: SharedRecordRef[] };
+
+export type SharedRecordRef =
+  | { collection: "transaction"; userId: string; id: string }
+  | { collection: "assignment"; userId: string; key: string }
+  | { collection: "partnerEntry" | "partnerSettlement"; id: string }
+  // A record the tracker can't name: the whole ledger is copied instead.
+  | { collection: "all" };
+
+/** Thrown when a command reaches for a record it shares; see Ownership. */
+export class SharedRecord extends Error {}
+
+export const assignmentKey = (
+  assignment: Pick<Assignment, "month" | "categoryId">,
+) => `${assignment.month}:${assignment.categoryId}`;
+
+/**
  * Records what a command changes (ADR 0006). The engine obtains every entity
  * it writes through this tracker, which records the entity's rows the first
  * time it is touched; creations and removals are recorded the same way. The
@@ -51,7 +78,43 @@ export class Changes {
     { budget: Budget; id: string; before?: Transaction }
   >();
 
-  constructor(private readonly state: AccountingState) {}
+  constructor(
+    private readonly state: AccountingState,
+    // Absent when the command owns every record: the ledger was copied whole.
+    private readonly ownership?: Ownership,
+  ) {}
+
+  // Checked the first time a part is touched, before the command writes it.
+  private own(
+    key: string,
+    held: object | undefined,
+    passed: object | undefined,
+    ref: SharedRecordRef,
+  ): void {
+    const ownership = this.ownership;
+    if (!ownership || this.parts.has(key)) return;
+    if (held && !ownership.owned.has(held)) {
+      ownership.missing.push(ref);
+      throw new SharedRecord();
+    }
+    // A record other than the one stored under its id: copy everything
+    // unless the command made it itself.
+    if (held && passed && passed !== held && !ownership.owned.has(passed)) {
+      ownership.missing.push({ collection: "all" });
+      throw new SharedRecord();
+    }
+  }
+
+  // The command sets or clears a keyed entry rather than changing it, so its
+  // own copy made here is enough: no reference to the shared one is written.
+  private ownEntry<T extends object>(
+    key: string,
+    entries: Record<string, T> | undefined,
+    id: string,
+  ): void {
+    if (!this.ownership || this.parts.has(key) || !entries) return;
+    if (Object.hasOwn(entries, id)) entries[id] = structuredClone(entries[id]!);
+  }
 
   private touch(key: string, rows: () => WireRow[]): void {
     if (this.parts.has(key)) return;
@@ -150,13 +213,14 @@ export class Changes {
     categoryId: string,
     month: string,
   ): Assignment | undefined {
-    const key = `${month}:${categoryId}`;
-    const find = () =>
-      this.position(
-        budget.assignments,
-        key,
-        (assignment) => `${assignment.month}:${assignment.categoryId}`,
-      );
+    const key = assignmentKey({ month, categoryId });
+    const find = () => this.position(budget.assignments, key, assignmentKey);
+    this.own(
+      `assignment ${budget.userId} ${key}`,
+      budget.assignments[find()],
+      undefined,
+      { collection: "assignment", userId: budget.userId, key },
+    );
     this.touch(`assignment ${budget.userId} ${key}`, () => {
       const index = find();
       return index < 0
@@ -187,14 +251,23 @@ export class Changes {
 
   /** A transaction with its shares and history. */
   transaction(budget: Budget, transaction: Transaction): Transaction {
-    this.touchTransaction(budget, transaction.id);
+    this.touchTransaction(budget, transaction.id, transaction);
     return transaction;
   }
 
-  private touchTransaction(budget: Budget, id: string): void {
+  private touchTransaction(
+    budget: Budget,
+    id: string,
+    passed?: Transaction,
+  ): void {
     const key = `${budget.userId} ${id}`;
     if (!this.edited.has(key)) {
       const index = this.position(budget.transactions, id, (item) => item.id);
+      this.own(`transaction ${key}`, budget.transactions[index], passed, {
+        collection: "transaction",
+        userId: budget.userId,
+        id,
+      });
       this.edited.set(key, {
         budget,
         id,
@@ -241,6 +314,7 @@ export class Changes {
 
   /** The payee memory, whose entry for this payee key the caller sets. */
   payeeMemory(budget: Budget, key: string): Record<string, PayeeMemory> {
+    this.ownEntry(`payee ${budget.userId} ${key}`, budget.payeeMemory, key);
     this.touch(`payee ${budget.userId} ${key}`, () =>
       payeeMemoryRows(budget.userId, key, budget.payeeMemory?.[key]),
     );
@@ -252,6 +326,11 @@ export class Changes {
     budget: Budget,
     entryId: string,
   ): NonNullable<Budget["partnerSides"]> {
+    this.ownEntry(
+      `partner side ${budget.userId} ${entryId}`,
+      budget.partnerSides,
+      entryId,
+    );
     this.touch(`partner side ${budget.userId} ${entryId}`, () =>
       partnerSideRows(budget.userId, entryId, budget.partnerSides?.[entryId]),
     );
@@ -260,6 +339,12 @@ export class Changes {
 
   /** A partner ledger entry, which both partners' browsers hold. */
   partnerEntry(entry: PartnerEntry): PartnerEntry {
+    this.own(
+      `partner entry ${entry.id}`,
+      this.state.partnerEntries?.find((item) => item.id === entry.id),
+      entry,
+      { collection: "partnerEntry", id: entry.id },
+    );
     this.item(
       `partner entry ${entry.id}`,
       () => this.state.partnerEntries ?? [],
@@ -276,6 +361,12 @@ export class Changes {
 
   /** A settlement between the partners, which both browsers hold. */
   partnerSettlement(settlement: PartnerSettlement): PartnerSettlement {
+    this.own(
+      `partner settlement ${settlement.id}`,
+      this.state.partnerSettlements?.find((item) => item.id === settlement.id),
+      settlement,
+      { collection: "partnerSettlement", id: settlement.id },
+    );
     this.item(
       `partner settlement ${settlement.id}`,
       () => this.state.partnerSettlements ?? [],
