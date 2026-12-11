@@ -17,10 +17,17 @@ import {
 } from "~/components/entry/profile-preferences";
 import { AccountSettings } from "~/components/entry/account-settings";
 import { ConnectedAssistants } from "~/components/settings/connected-assistants";
-import { PhotoCropDialog } from "~/components/app-shell/photo-crop-dialog";
+import { useDeferred } from "~/components/shared/use-deferred";
 import { useShellData } from "~/components/app-shell/shell-data";
 import { UserAvatar } from "~/components/app-shell/user-avatar";
 import additions from "~/components/entry/settings.module.css";
+
+// Cropping is used on few visits and brings its own library, so it's
+// fetched once the page shows.
+const loadPhotoCropDialog = () =>
+  import("~/components/app-shell/photo-crop-dialog").then(
+    (module) => module.PhotoCropDialog,
+  );
 
 // Clerk accepts these formats for a profile image.
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -66,6 +73,7 @@ function ProfilePicture() {
   const input = useRef<HTMLInputElement>(null);
   // The picked photo, while it's being cropped.
   const [picked, setPicked] = useState<string | null>(null);
+  const [PhotoCropDialog, fetchCropDialog] = useDeferred(loadPhotoCropDialog);
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -76,6 +84,8 @@ function ProfilePicture() {
     }
     setError(null);
     setPicked(URL.createObjectURL(file));
+    // An earlier fetch may have failed, offline.
+    if (!PhotoCropDialog) fetchCropDialog();
   };
 
   const closeCrop = () => {
@@ -143,7 +153,9 @@ function ProfilePicture() {
           if (file) pick(file);
         }}
       />
-      <PhotoCropDialog src={picked} onSave={upload} onCancel={closeCrop} />
+      {PhotoCropDialog && (
+        <PhotoCropDialog src={picked} onSave={upload} onCancel={closeCrop} />
+      )}
     </SettingRow>
   );
 }

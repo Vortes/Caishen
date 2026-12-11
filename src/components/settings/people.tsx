@@ -13,7 +13,7 @@ import {
 import { Skeleton } from "~/components/ui/skeleton";
 import { ConfirmDialog } from "~/components/ui/dialog";
 import { useUser } from "@clerk/nextjs";
-import { ComposeInvitation } from "~/components/partner-invite/compose";
+import { useDeferred } from "~/components/shared/use-deferred";
 import { useShellData } from "~/components/app-shell/shell-data";
 import { money, type Account } from "~/components/app-shell/model";
 import { owedSentence, usePeople } from "~/components/app-shell/people";
@@ -22,6 +22,13 @@ import { useTransactionEntry } from "~/components/app-shell/transaction-entry";
 import { newId } from "~/components/budget/format";
 import { api } from "~/trpc/react";
 import additions from "~/components/entry/settings.module.css";
+
+// The invitation card draws in 3D, which is most of this page's code and
+// which few visits use, so it's fetched once the page shows.
+const loadComposeInvitation = () =>
+  import("~/components/partner-invite/compose").then(
+    (module) => module.ComposeInvitation,
+  );
 
 // Every person you share costs with (ADR 0014). The one on Caishen sees
 // what you share in their own budget; everyone else is yours alone.
@@ -421,6 +428,7 @@ function InviteForm({
   const [email, setEmail] = useState(initialEmail);
   const [error, setError] = useState<string | null>(null);
   const [writing, setWriting] = useState(false);
+  const [ComposeInvitation, fetchCompose] = useDeferred(loadComposeInvitation);
   const input = useRef<HTMLInputElement>(null);
   const own = user?.emailAddresses.map((address) =>
     address.emailAddress.toLowerCase(),
@@ -446,7 +454,10 @@ function InviteForm({
           event.preventDefault();
           const problem = check(email);
           setError(problem);
-          if (!problem) setWriting(true);
+          if (problem) return;
+          setWriting(true);
+          // An earlier fetch may have failed, offline.
+          if (!ComposeInvitation) fetchCompose();
         }}
       >
         <Field label={label} error={error ?? undefined}>
@@ -463,7 +474,7 @@ function InviteForm({
             />
             {/* While the invitation is being written, its Send is the
               card's one primary action. */}
-            {!writing && (
+            {!(writing && ComposeInvitation) && (
               <Button type="submit" variant="primary" disabled={!from}>
                 Write invitation
               </Button>
@@ -471,7 +482,7 @@ function InviteForm({
           </div>
         </Field>
       </form>
-      {writing && from && (
+      {writing && from && ComposeInvitation && (
         <>
           <SettingsDivider />
           <ComposeInvitation
