@@ -50,7 +50,7 @@ import { addCounterpartyAccounts } from "./household-operations";
 import { matchesSavedOperation, operationHash } from "./safety";
 import { refusal } from "./sync-refusal";
 
-export { refusal, SyncRefusal, type SyncErrorKind } from "./sync-refusal";
+export { refusal } from "./sync-refusal";
 import {
   budgetMaintenance,
   connectionMaintenance,

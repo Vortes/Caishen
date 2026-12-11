@@ -144,18 +144,3 @@ export function FundingBar({
     </span>
   );
 }
-
-// One part of the bar on its own, for keys that explain the encoding.
-export function FundingSwatch({
-  kind,
-  tone,
-}: {
-  kind: Piece["kind"];
-  tone: Tone;
-}) {
-  return (
-    <span className={styles.swatch} aria-hidden>
-      <span className={styles.segment} data-kind={kind} data-tone={tone} />
-    </span>
-  );
-}

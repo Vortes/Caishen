@@ -91,7 +91,3 @@ export function usdToCents(amount: number): number {
   }
   return cents === 0 ? 0 : cents;
 }
-
-export function addCents(left: number, right: number): number {
-  return centsSchema.parse(left + right);
-}

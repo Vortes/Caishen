@@ -30,17 +30,6 @@ function slug(name: string): string {
   );
 }
 
-/** The people in a budget, the partner first, then in the account order. */
-export function peopleOf<
-  T extends Pick<Account, "kind" | "linkedUserId" | "closed">,
->(accounts: T[]): T[] {
-  const people = accounts.filter(isCounterparty);
-  return [
-    ...people.filter(isLinkedPerson),
-    ...people.filter((account) => !isLinkedPerson(account)),
-  ];
-}
-
 /** The person whose name is a payee's, when exactly one is. */
 export function personNamed(
   accounts: Account[],

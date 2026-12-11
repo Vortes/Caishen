@@ -1,9 +1,7 @@
 // Stable bank service entry points; each module owns one part of the workflow.
 export { importStateSchema } from "./banks/inbox";
 export { connectionColumnSchema } from "./banks/inbox";
-export type { ConnectionHealth } from "./banks/inbox";
 export type { ReadConnection } from "./banks/inbox";
-export type { ImportStates } from "./banks/inbox";
 export { readBankConnection } from "./banks/inbox";
 export { bankConnectionView } from "./banks/inbox";
 export { bankAccountDetails } from "./banks/inbox";
