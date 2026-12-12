@@ -67,12 +67,7 @@ import {
   type PartnerSettlement,
 } from "./partner-settlements";
 import { canonicalJson } from "./canonical-json";
-import {
-  assignmentKey,
-  Changes,
-  type Ownership,
-  type SharedRecordRef,
-} from "./changes";
+import { Changes, type Ownership, type SharedRecordRef } from "./changes";
 import { payeeKey, rememberCategorizations } from "./payee-memory";
 import { personKey } from "./person-name";
 import { keepsCardRules, personRole } from "./person-role";
@@ -3546,10 +3541,9 @@ function executeAccountingState<T extends AccountingState>(
 
 /**
  * The records a command names: transactions, with the other side of a
- * transfer and their partner entries, the month's assignments for its
- * categories, and settlements. They are copied before the command's first
- * run, so it rarely needs a second. This only saves work: the tracker finds
- * any record this misses.
+ * transfer and their partner entries, and settlements. They are copied
+ * before the command's first run, so it rarely needs a second. This only
+ * saves work: the tracker finds any record this misses.
  */
 function namedRecords(
   book: AccountingState,
@@ -3567,7 +3561,6 @@ function namedRecords(
     if (named.has(entry.id) && entry.source)
       named.add(entry.source.transactionId);
   const refs: SharedRecordRef[] = [];
-  const month = "month" in command ? command.month : undefined;
   const transactionIds = new Set<string>();
   for (const budget of isPersonalLedger(book)
     ? [book.budget]
@@ -3586,14 +3579,6 @@ function namedRecords(
         transactionIds.add(id);
         refs.push({ collection: "transaction", userId, id });
       }
-    if (month)
-      for (const assignment of budget.assignments)
-        if (assignment.month === month && named.has(assignment.categoryId))
-          refs.push({
-            collection: "assignment",
-            userId,
-            key: assignmentKey(assignment),
-          });
   }
   for (const entry of book.partnerEntries ?? [])
     if (
@@ -3692,11 +3677,6 @@ function workingCopy<T extends AccountingState>(
   for (const ref of own)
     if (ref.collection === "transaction")
       take(budgetOf(ref.userId)?.transactions, (item) => item.id === ref.id);
-    else if (ref.collection === "assignment")
-      take(
-        budgetOf(ref.userId)?.assignments,
-        (item) => assignmentKey(item) === ref.key,
-      );
     else if (ref.collection === "partnerEntry")
       take(book.partnerEntries, (item) => item.id === ref.id);
     else if (ref.collection === "partnerSettlement")

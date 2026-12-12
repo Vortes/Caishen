@@ -34,9 +34,10 @@ import { isPersonalLedger, type AccountingState } from "./shared-ledger";
  * copy that shares the long collections' records with the ledger it started
  * from (transactions, assignments, partner entries and settlements), so its
  * cost does not grow with the budget's history. `owned` holds the records
- * copied for this run. The tracker refuses to hand out any other one: it
- * names it in `missing` and throws SharedRecord, and the command runs again
- * with that record copied before it starts. A record is therefore never
+ * copied for this run. Assignments are always fetched by key, so the tracker
+ * copies them on first access. For a shared record a command may already
+ * hold, it names it in `missing` and throws SharedRecord. The command runs
+ * again with that record copied before it starts. A record is never
  * written while the earlier ledger still holds it, whatever references the
  * command kept.
  */
@@ -44,7 +45,6 @@ export type Ownership = { owned: Set<object>; missing: SharedRecordRef[] };
 
 export type SharedRecordRef =
   | { collection: "transaction"; userId: string; id: string }
-  | { collection: "assignment"; userId: string; key: string }
   | { collection: "partnerEntry" | "partnerSettlement"; id: string }
   // A record the tracker can't name: the whole ledger is copied instead.
   | { collection: "all" };
@@ -52,9 +52,8 @@ export type SharedRecordRef =
 /** Thrown when a command reaches for a record it shares; see Ownership. */
 export class SharedRecord extends Error {}
 
-export const assignmentKey = (
-  assignment: Pick<Assignment, "month" | "categoryId">,
-) => `${assignment.month}:${assignment.categoryId}`;
+const assignmentKey = (assignment: Pick<Assignment, "month" | "categoryId">) =>
+  `${assignment.month}:${assignment.categoryId}`;
 
 /**
  * Records what a command changes (ADR 0006). The engine obtains every entity
@@ -215,23 +214,31 @@ export class Changes {
   ): Assignment | undefined {
     const key = assignmentKey({ month, categoryId });
     const find = () => this.position(budget.assignments, key, assignmentKey);
-    this.own(
-      `assignment ${budget.userId} ${key}`,
-      budget.assignments[find()],
-      undefined,
-      { collection: "assignment", userId: budget.userId, key },
-    );
+    const index = find();
+    const held = budget.assignments[index];
+    if (held && this.ownership && !this.ownership.owned.has(held)) {
+      const copy = structuredClone(held);
+      this.ownership.owned.add(copy);
+      budget.assignments[index] = copy;
+    }
     this.touch(`assignment ${budget.userId} ${key}`, () => {
       const index = find();
       return index < 0
         ? []
         : [assignmentRow(budget.userId, budget.assignments[index]!, index)];
     });
-    return budget.assignments[find()];
+    return budget.assignments[index];
   }
 
   addAssignment(budget: Budget, assignment: Assignment): void {
     this.assignment(budget, assignment.categoryId, assignment.month);
+    // An append leaves every earlier position intact. Keep the index for
+    // the next category in the batch, preserving the first match.
+    const positions = this.positions.get(budget.assignments);
+    const key = assignmentKey(assignment);
+    if (positions && !positions.has(key))
+      positions.set(key, budget.assignments.length);
+    this.ownership?.owned.add(assignment);
     budget.assignments.push(assignment);
   }
 
