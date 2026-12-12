@@ -4,7 +4,7 @@
 // names. This worker keeps those on the device: a returning visit paints
 // from the cache, with no connection, a slow one, or a fast one alike.
 //
-// The cache holds shell documents and exactly the files they reference,
+// The cache holds shell documents and the files used by current and open builds,
 // and nothing about any person: documents are fetched without cookies.
 // The page asks for a refresh after every load (launch-cache.ts), so a
 // deploy reaches a device on the visit after the one that downloaded it.
@@ -24,11 +24,11 @@
  * @typedef {Event & { waitUntil(work: Promise<unknown>): void }} Extendable
  * @typedef {Extendable & { addRoutes?(rules: object[]): Promise<void> }} Installing
  * @typedef {Extendable & { request: Request, respondWith(answer: Promise<Response>): void }} Fetching
- * @typedef {Extendable & { data: unknown }} Messaging
+ * @typedef {Extendable & { data: unknown, source?: { id?: string } | null }} Messaging
  * @typedef {object} Worker
  * @property {Location} location
  * @property {() => Promise<void>} skipWaiting
- * @property {{ claim(): Promise<void> }} clients
+ * @property {{ claim(): Promise<void>, matchAll(options: object): Promise<{id:string, url:string}[]> }} clients
  * @property {{ unregister(): Promise<boolean> }} registration
  * @property {(type: string, listener: (event: any) => void) => void} addEventListener
  */
@@ -150,23 +150,37 @@ worker.addEventListener("message", (/** @type {Messaging} */ event) => {
     event.data
   );
   const pathname = data?.pathname;
-  if (data?.type !== "refresh" || typeof pathname !== "string") return;
-  if (!isShell(pathname)) return;
-  refreshing = refreshing.then(() => refresh(pathname)).catch(() => undefined);
+  const type = data?.type;
+  if (type !== "refresh" && type !== "visit") return;
+  if (typeof pathname !== "string" || !isShell(pathname)) return;
+  if (new URL(pathname, worker.location.origin).pathname !== pathname) return;
+  const clientId = event.source?.id;
+  refreshing = refreshing
+    .then(() => refresh(pathname, type === "refresh", clientId))
+    .catch(() => undefined);
   event.waitUntil(refreshing);
 });
 
-// Brings the cache up to what the server has now: the document just opened,
-// the shell's root, and every document cached before, so they all stay on
-// one build.
-/** @param {string} pathname */
-async function refresh(pathname) {
+// Refresh all saved addresses once per launch. In-app navigation needs
+// only the new document, and nothing if that address is already saved.
+/**
+ * @param {string} pathname
+ * @param {boolean} launch
+ * @param {string | undefined} clientId
+ */
+async function refresh(pathname, launch, clientId) {
   const cache = await caches.open(CACHE);
-  const held = (await cache.keys())
-    .map((request) => new URL(request.url).pathname)
-    .filter(isShell);
+  const paths = new Set([pathname]);
+  if (launch) {
+    paths.add(ROOT);
+    for (const request of await cache.keys()) {
+      const path = new URL(request.url).pathname;
+      if (isShell(path)) paths.add(path);
+    }
+    if (clientId) await prune(cache, clientId);
+  } else if (await cache.match(pathname)) return;
   const changes = [];
-  for (const path of new Set([pathname, ROOT, ...held])) {
+  for (const path of paths) {
     const change = await documentChange(cache, path);
     if (change) changes.push(change);
   }
@@ -179,7 +193,6 @@ async function refresh(pathname) {
   if (wanted === false) return retire();
   if (!wanted) return;
   for (const change of changes) await change();
-  await prune(cache);
 }
 
 /**
@@ -265,9 +278,24 @@ function assetsIn(html) {
   return [...found];
 }
 
-// Drops files no cached document names, which is what a deploy leaves.
-/** @param {Cache} cache */
-async function prune(cache) {
+// The requesting page has finished loading. Another tab may still need
+// its old scripts, so only prune on a solo launch, before replacing any
+// documents. A concurrent navigation can still use the entire old build.
+/**
+ * @param {Cache} cache
+ * @param {string} clientId
+ */
+async function prune(cache, clientId) {
+  const tabs = await worker.clients.matchAll({
+    type: "window",
+    includeUncontrolled: true,
+  });
+  if (
+    tabs.some(
+      (tab) => tab.id !== clientId && isShell(new URL(tab.url).pathname),
+    )
+  )
+    return;
   const keep = new Set();
   const requests = await cache.keys();
   for (const request of requests) {

@@ -97,8 +97,8 @@ type Overview = RouterOutputs["budget"]["overview"];
 // reviewing and editing transactions, reconciling accounts, and connecting
 // banks use the same command path.
 export function LiveAppShell() {
-  useLaunchCache();
   const pathname = usePathname() ?? SHELL_PATH;
+  useLaunchCache(pathname);
   const searchParams = useSearchParams();
   const search = new URLSearchParams(searchParams?.toString());
   const returnSearch = new URLSearchParams(

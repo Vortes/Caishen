@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { SHELL_PATH } from "~/components/workspace/routes";
 
 // Keeps the shell on the device, so opening it never waits on the network:
@@ -15,23 +15,29 @@ import { SHELL_PATH } from "~/components/workspace/routes";
 const WORKER = "/sw.js";
 const deployed = (process.env.CAISHEN_BUILD ?? "development") !== "development";
 
-export function useLaunchCache() {
+export function useLaunchCache(pathname: string) {
+  const started = useRef(false);
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;
-    const pathname = window.location.pathname;
-    const start = () => void (deployed ? keep(pathname) : remove());
+    const start = () => {
+      const first = !started.current;
+      started.current = true;
+      if (deployed) void keep(pathname, first);
+      else if (first) void remove();
+    };
     // After the page has loaded: nothing here helps this visit.
     if (document.readyState === "complete") start();
     else window.addEventListener("load", start, { once: true });
     return () => window.removeEventListener("load", start);
-  }, []);
+  }, [pathname]);
 }
 
-async function keep(pathname: string) {
+async function keep(pathname: string, first: boolean) {
   try {
-    await navigator.serviceWorker.register(WORKER, { scope: SHELL_PATH });
+    if (first)
+      await navigator.serviceWorker.register(WORKER, { scope: SHELL_PATH });
     const { active } = await navigator.serviceWorker.ready;
-    active?.postMessage({ type: "refresh", pathname });
+    active?.postMessage({ type: first ? "refresh" : "visit", pathname });
   } catch {
     // Without the worker the shell loads from the network, as it always has.
   }
