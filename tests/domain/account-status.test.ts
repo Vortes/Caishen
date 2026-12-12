@@ -4,6 +4,7 @@ import {
   addMember,
   createBook,
   executeWithChanges,
+  previewBudgetProjection,
   projectBook,
   type Book,
   type Command,
@@ -697,6 +698,17 @@ void test("an account linked to other records can't be excluded, and nothing is 
     payee: "Cafe",
     categoryId: "food",
   });
+  // Excluded, it could never be approved, and would wait in review forever.
+  setup.run({
+    ...savings,
+    type: "transaction.upsert",
+    transactionId: "unapproved",
+    date: "2026-10-05",
+    amount: -800,
+    payee: "Bakery",
+    categoryId: "food",
+    reviewed: false,
+  });
   const view = setup.view();
   const receipt = view.budget.transactions.find(
     (item) => item.kind === "reimbursement",
@@ -709,6 +721,7 @@ void test("an account linked to other records can't be excluded, and nothing is 
     { transactionId: "noodles", reason: "Shared with Mom" },
     { transactionId: "market", reason: "Shared with Mom" },
     { transactionId: receipt.id, reason: "Repayment from Mom" },
+    { transactionId: "unapproved", reason: "Not approved yet" },
   ]);
   assert.deepEqual(
     accountStatusBlockers(view.budget, "visa", "excluded").map(
@@ -716,10 +729,9 @@ void test("an account linked to other records can't be excluded, and nothing is 
     ),
     ["Card payment from Savings"],
   );
-  assert.deepEqual(
-    accountStatusBlockers(view.budget, "savings", "archived"),
-    [],
-  );
+  assert.deepEqual(accountStatusBlockers(view.budget, "savings", "archived"), [
+    { transactionId: "unapproved", reason: "Not approved yet" },
+  ]);
   const before = setup.book();
   assert.throws(
     () =>
@@ -729,7 +741,7 @@ void test("an account linked to other records can't be excluded, and nothing is 
         status: "excluded",
         date: "2026-10-07",
       }),
-    /Resolve 6 transactions in Savings before excluding it/,
+    /Resolve 7 transactions in Savings before excluding it/,
   );
   assert.equal(setup.book(), before);
 });
@@ -1055,4 +1067,48 @@ void test("excluding a card moves what its payment category holds once its purch
 
   assert.equal(setup.category("card:visa"), undefined);
   assert.equal(setup.view().readyToAssign, before + 1_000);
+});
+
+void test("a budget view previews each status change exactly as it runs", () => {
+  const commands: Extract<Command, { type: "account.status" }>[] = [
+    {
+      type: "account.status",
+      id: "archive-visa",
+      accountId: "visa",
+      status: "archived",
+      date: "2026-10-07",
+      adjustmentId: "closing",
+      adjustment: 13_000,
+      movePayment: { amount: 3_000, toCategoryId: "food" },
+    },
+    {
+      type: "account.status",
+      id: "exclude-savings",
+      accountId: "savings",
+      status: "excluded",
+      date: "2026-10-07",
+    },
+  ];
+  for (const command of commands) {
+    const setup = withVisa();
+    const preview = previewBudgetProjection(setup.view(), command);
+    const ran = projectBook(
+      executeWithChanges(setup.book(), "alan", command).book,
+      "alan",
+      month,
+    );
+    assert.deepEqual(preview, ran, command.id);
+    assert.throws(
+      () =>
+        previewBudgetProjection(setup.view(), {
+          ...command,
+          date: "2026-10-08",
+          ...(command.status === "archived" ? { adjustment: 12_000 } : {}),
+          ...(command.status === "excluded"
+            ? { adjustmentId: "closing", adjustment: -50_000 }
+            : {}),
+        }),
+      /now holds|keeps the account's balance/,
+    );
+  }
 });

@@ -59,3 +59,21 @@ void test("snoozing uses the real local month and preserves the requested budget
   });
   assert.equal(command.currentMonth, "2026-11");
 });
+
+void test("an account's status changes on or before today in the budget's timezone", () => {
+  const command: Command = {
+    type: "account.status",
+    id: "archive",
+    accountId: "cash",
+    status: "archived",
+    date: "2026-11-01",
+  };
+  assert.throws(
+    () => prepareUserCommand(budget, command, now),
+    /Record confirmed activity on or before today/,
+  );
+  assert.deepEqual(
+    prepareUserCommand(budget, { ...command, date: "2026-10-31" }, now),
+    { ...command, date: "2026-10-31" },
+  );
+});

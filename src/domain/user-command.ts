@@ -30,6 +30,8 @@ export function prepareUserCommand(
     "partner.edit",
     "partner.request",
     "account.add",
+    // Its closing adjustment and money move are activity on its date.
+    "account.status",
   ].includes(command.type);
   const date =
     command.type === "account.add"

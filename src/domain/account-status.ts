@@ -63,7 +63,8 @@ type BlockerBudget = Pick<Budget, "transactions" | "accounts" | "loans">;
  * status, each with what the user has to resolve. Archiving waits for
  * activity the bank hasn't finished or the user hasn't approved. Excluding
  * waits for every link to another record, since taking the account out of
- * the budget would change that record's numbers too. Bank imports not yet
+ * the budget would change that record's numbers too, and for approval, which
+ * an excluded account's records could never get. Bank imports not yet
  * recorded are the bank connection's to check.
  */
 export function accountStatusBlockers(
@@ -116,7 +117,7 @@ const link =
       (line) => line.counterpartyShare,
     )?.counterpartyShare;
     if (share) return `Shared with ${name(share.accountId) ?? "a person"}`;
-    return null;
+    return transaction.reviewed ? null : "Not approved yet";
   };
 
 /** The refusal for an account whose transactions block the status. */
