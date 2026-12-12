@@ -75,7 +75,7 @@ export function appLinks({
   url: string;
   userId?: string | null;
   startup?: BudgetStartup;
-  /** A local budget can render before Clerk confirms who may use the API. */
+  /** A local budget can be prepared while Clerk confirms the session. */
   ready?: () => Promise<void>;
   fetch?: typeof globalThis.fetch;
 }): TRPCLink<AppRouter>[] {

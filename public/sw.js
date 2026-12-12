@@ -39,7 +39,9 @@ const Pattern = /** @type {new (parts: Record<string, string>) => object} */ (
     .URLPattern
 );
 
-const CACHE = "caishen-shell-v1";
+// The first cache contained documents that drew Plan before sign-in.
+// Discard them on activation, including pages that have not been revisited.
+const CACHE = "caishen-shell-v2";
 const ROOT = "/app";
 const ASSETS = "/_next/static/";
 
