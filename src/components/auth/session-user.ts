@@ -4,8 +4,8 @@ import { useAuth, useClerk } from "@clerk/nextjs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { documentBudget } from "~/components/sync/startup";
 
-// A remembered viewer can read their saved rows while Clerk loads. The
-// client waits for confirmation before using the API. A first download
+// A remembered viewer lets the client prepare stored rows while Clerk
+// loads. Display and sync wait for confirmation. A first download
 // started by the static document is authenticated separately by the server.
 
 export type SessionUser = {
@@ -16,15 +16,15 @@ export type SessionUser = {
 };
 
 export function useSessionUser(): SessionUser {
-  const { isLoaded, userId } = useAuth();
+  const { isLoaded, isSignedIn, userId } = useAuth();
   // Read once: after this, only Clerk changes who is signed in.
   const [last] = useState(() => documentBudget()?.userId);
   return useMemo(
     () =>
       isLoaded
-        ? { userId: userId ?? null, confirmed: true }
+        ? { userId: isSignedIn ? userId : null, confirmed: true }
         : { userId: last, confirmed: false },
-    [isLoaded, userId, last],
+    [isLoaded, isSignedIn, userId, last],
   );
 }
 

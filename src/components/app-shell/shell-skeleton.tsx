@@ -13,8 +13,7 @@ import {
   ZapIcon,
 } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useSyncExternalStore, type ReactNode } from "react";
-import { currentMonth, monthName } from "~/components/budget/format";
+import type { ReactNode } from "react";
 import { useMediaQuery } from "~/components/shared/use-media-query";
 import { IconButton } from "~/components/ui/icon-button";
 import { Register } from "~/components/ui/register";
@@ -42,7 +41,7 @@ import { MonthLabel } from "./month-picker";
 import { findPalette, paletteVars } from "./palettes";
 import { ReflectSkeleton } from "./reflect/reflect-view";
 import { SpendingListSkeleton } from "./reflect/spending-list";
-import { defaults, type Settings } from "./settings";
+import type { Settings } from "./settings";
 import { Caret, SettingsNav } from "./sidebar";
 import { registerColumns, registerLayout } from "./views";
 import styles from "./shell.module.css";
@@ -73,7 +72,6 @@ const transactions = [
 const loans = [112, 84, 136];
 const settingRows = [96, 132, 112];
 
-const subscribeNever = () => () => undefined;
 const ignore = () => undefined;
 
 // The app shell while the budget loads: the real frame, in the layout and
@@ -90,52 +88,11 @@ export function ShellSkeleton({
   // The month being opened, like "October 2026".
   month: string;
 }) {
-  const search = useSearchParams();
-  return (
-    <ShellBones
-      settings={settings}
-      month={month}
-      search={new URLSearchParams(search?.toString())}
-    />
-  );
-}
-
-const noSearch = new URLSearchParams();
-
-// The skeleton as the page's static document holds it, for the moment
-// before the app's code runs. The document is the same for every person
-// and every query, so it can't know this device's layout, the month, or
-// what follows the "?"; the skeleton above takes over with all three.
-export function ShellFallback() {
-  return (
-    <ShellBones
-      settings={defaults}
-      month={monthName(currentMonth())}
-      search={noSearch}
-    />
-  );
-}
-
-function ShellBones({
-  settings,
-  month,
-  search,
-}: {
-  settings: Settings;
-  month: string;
-  search: URLSearchParams;
-}) {
+  const search = new URLSearchParams(useSearchParams()?.toString());
   const { sidebar, inspector } = settings;
   const pathname = usePathname() ?? SHELL_PATH;
   const settingsPage = settingsPageAt(pathname);
   const screen: Screen = screenAt(pathname) ?? { type: "plan" };
-  // The month comes from the clock, and the server's render may be days old:
-  // the page is prerendered at build. It shows from the first client render.
-  const hydrated = useSyncExternalStore(
-    subscribeNever,
-    () => true,
-    () => false,
-  );
   // Narrow screens open the details as a drawer, closed at first.
   const narrow = useMediaQuery("(max-width: 860px)");
   const palette =
@@ -147,9 +104,7 @@ function ShellBones({
         <ChevronLeftIcon aria-hidden />
       </IconButton>
       <span className={`${styles.monthButton} ${skeleton.month}`}>
-        <MonthLabel year={month.slice(-4)}>
-          {hydrated ? month : <Skeleton width={88} />}
-        </MonthLabel>
+        <MonthLabel year={month.slice(-4)}>{month}</MonthLabel>
       </span>
       <IconButton label="Next month">
         <ChevronRightIcon aria-hidden />
@@ -368,11 +323,7 @@ function ShellBones({
                 </div>
               </div>
             </SkeletonSection>
-            {/* The summary's title holds its height until the month is
-                known. */}
-            <SkeletonSection
-              title={hydrated ? `${month.split(" ")[0]}'s summary` : ""}
-            >
+            <SkeletonSection title={`${month.split(" ")[0]}'s summary`}>
               {["Last month", "Assigned", "Activity", "Available"].map(
                 (label) => (
                   <Property key={label} label={label}>

@@ -1,12 +1,15 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { TRPCError } from "@trpc/server";
-import { useClerk } from "@clerk/nextjs";
+import * as clerk from "@clerk/nextjs";
 import { expect, test, vi } from "vitest";
 import { ZodError } from "zod";
 import { SyncError } from "~/components/sync/transport";
+import type { BudgetScript } from "~/components/sync/startup";
 import { CLIENT_FORMAT } from "~/domain/client-format";
+import { bookToRows } from "~/domain/rows";
 import { controlClock, pass } from "./clock";
 import {
+  budgetFixture,
   deferred,
   findToast,
   refocus,
@@ -20,6 +23,35 @@ const amount = () =>
   });
 const field = () =>
   screen.getByRole("textbox", { name: "Assigned amount for Gifts" });
+
+test("a remembered budget stays hidden while sign-in is pending and when signed out", async () => {
+  const auth = vi.mocked(vi.spyOn(clerk, "useAuth"), { partial: true });
+  auth.mockReturnValue({ isLoaded: false });
+  // The initial document has already read this browser's saved budget.
+  const script: BudgetScript = document.createElement("script");
+  script.id = "budget-start";
+  script.budget = {
+    userId: "owner",
+    current: { revision: 0, rows: bookToRows(budgetFixture()) },
+    responses: new Map(),
+  };
+  document.head.append(script);
+  try {
+    const shell = await renderShell({ plan: false });
+    expect(screen.queryAllByText("Gifts")).toHaveLength(0);
+    expect(screen.queryAllByText("Plan")).toHaveLength(0);
+    expect(screen.queryAllByText("$100.00")).toHaveLength(0);
+    expect(screen.getByText("Checking sign-in…")).toBeTruthy();
+
+    auth.mockReturnValue({ isLoaded: true, isSignedIn: false, userId: null });
+    await shell.reload();
+    expect(screen.getByRole("link", { name: "Sign in" })).toBeTruthy();
+    expect(screen.queryAllByText("Plan")).toHaveLength(0);
+    expect(screen.queryAllByText("$100.00")).toHaveLength(0);
+  } finally {
+    script.remove();
+  }
+});
 
 test("an Assigned edit shows at once and saves the month's total", async () => {
   const gate = deferred<void>();
@@ -153,24 +185,23 @@ test("a change the server can't read comes off the screen and isn't sent again",
   expect(screen.queryByText(/^Saving paused/)).toBeNull();
 });
 
-test("signing out elsewhere stops saving and asks to sign in, keeping the change on screen", async () => {
+test("signing out elsewhere hides the Plan and stops saving", async () => {
   controlClock();
   // Clerk has no session left to renew.
-  vi.spyOn(useClerk().session!, "getToken").mockResolvedValue(null);
+  vi.spyOn(clerk.useClerk().session!, "getToken").mockResolvedValue(null);
   const shell = await renderShell({
     execute: () => {
       throw new TRPCError({ code: "UNAUTHORIZED" });
     },
   });
   await assign(shell.user, "150");
-  const toast = await findToast(
-    "You’ve been signed out. Sign in to keep saving your changes.",
-  );
-  expect(toast.getAttribute("role")).toBe("alert");
+  const signIn = await screen.findByRole("link", { name: "Sign in" });
+  expect(signIn.getAttribute("href")).toBe("/sign-in?redirect_url=/app");
+  expect(screen.queryAllByText("Plan")).toHaveLength(0);
+  expect(screen.queryAllByText("$150.00")).toHaveLength(0);
   expect(
-    within(toast).getByRole("link", { name: "Sign in" }).getAttribute("href"),
-  ).toBe("/sign-in?redirect_url=/app");
-  expect(assignedLabel()).toMatch(/^\$150\.00 assigned/);
+    screen.queryByRole("navigation", { name: "Budget navigation" }),
+  ).toBeNull();
   await pass(60_000);
   expect(shell.execute).toHaveBeenCalledTimes(1);
 });

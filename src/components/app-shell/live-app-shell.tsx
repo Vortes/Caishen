@@ -133,8 +133,8 @@ const BudgetSession = memo(function BudgetSession({
   month: string;
   onMonthChange: (month: string) => void;
 }) {
-  // A returning person's stored rows show before Clerk has loaded; what
-  // the client asks the server waits until Clerk confirms them.
+  // Prepare stored rows while Clerk loads. Only a confirmed session
+  // can display the workspace or even its loading layout.
   const { userId, confirmed } = useSessionUser();
   const settings = useSavedSettings();
   const renewSession = useRenewSession();
@@ -147,18 +147,17 @@ const BudgetSession = memo(function BudgetSession({
       query.state.data?.status === "maintenance" ? 60_000 : false,
   });
 
-  if (confirmed && !userId) return <SignIn />;
+  if (!confirmed) return <CheckingSignIn />;
+  if (!userId) return <SignIn />;
   const skeleton = (
     <ShellSkeleton settings={settings} month={monthName(month)} />
   );
   // With the stored rows already in memory, the client opened as this
   // render commits shows the plan before the browser paints, so drawing
   // the skeleton first would only delay it.
-  if (!client) {
+  if (client?.store.userId !== userId) {
     const startup = documentBudget();
-    return userId && startup?.userId === userId && startup.current
-      ? null
-      : skeleton;
+    return startup?.userId === userId && startup.current ? null : skeleton;
   }
   return (
     <BudgetClientProvider client={client}>
@@ -253,6 +252,9 @@ function LiveBudget({
     if (snapshot.staleClient) void dropLaunchCache();
   }, [snapshot.staleClient]);
 
+  // A refused session takes precedence over the last ready snapshot,
+  // including when another device signed this browser out during a save.
+  if (snapshot.signedOut) return <SignIn />;
   if (overview?.status === "maintenance")
     return (
       <Status icon={<WrenchIcon size={18} />}>
@@ -260,7 +262,6 @@ function LiveBudget({
         {MAINTENANCE_DETAIL}
       </Status>
     );
-  if (snapshot.signedOut && snapshot.status !== "ready") return <SignIn />;
   if (snapshot.staleClient && snapshot.status !== "ready")
     return (
       <Status icon={<RotateCwIcon size={18} />}>
@@ -967,19 +968,6 @@ function SyncToasts({
   client: BudgetClient;
   snapshot: BudgetSnapshot;
 }) {
-  if (snapshot.signedOut)
-    return (
-      <Toast
-        tone="attention"
-        action={
-          <Button size="sm" asChild>
-            <a href={SIGN_IN_URL}>Sign in</a>
-          </Button>
-        }
-      >
-        You’ve been signed out. Sign in to keep saving your changes.
-      </Toast>
-    );
   if (snapshot.staleClient)
     return (
       <Toast
@@ -1029,6 +1017,15 @@ function message(result: RunResult): string | null {
 }
 
 const SIGN_IN_URL = `/sign-in?redirect_url=${SHELL_PATH}`;
+
+// Also used by the public, cached document before React starts.
+export function CheckingSignIn() {
+  return (
+    <Status icon={<LogInIcon size={18} />}>
+      <strong>Checking sign-in…</strong>
+    </Status>
+  );
+}
 
 function SignIn() {
   return (

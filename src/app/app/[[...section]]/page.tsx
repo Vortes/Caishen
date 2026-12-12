@@ -1,8 +1,10 @@
 import { type Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
-import { LiveAppShell } from "~/components/app-shell/live-app-shell";
-import { ShellFallback } from "~/components/app-shell/shell-skeleton";
+import {
+  CheckingSignIn,
+  LiveAppShell,
+} from "~/components/app-shell/live-app-shell";
 import SuperJSON from "superjson";
 import { clientBuild } from "~/components/sync/trpc-transport";
 import { TRPCReactProvider } from "~/trpc/react";
@@ -47,7 +49,7 @@ export default async function AppPage({
         data-overview={SuperJSON.stringify(undefined)}
         dangerouslySetInnerHTML={{ __html: process.env.CAISHEN_BOOT! }}
       />
-      <Suspense fallback={<ShellFallback />}>
+      <Suspense fallback={<CheckingSignIn />}>
         <TRPCReactProvider>
           <LiveAppShell />
         </TRPCReactProvider>
