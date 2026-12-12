@@ -1887,3 +1887,29 @@ button.actionItem:disabled {
   min-width: 0;
   margin-left: -11px;
 }
+
+/* ---------- Inactive accounts ---------- */
+
+/* Below the reorderable sections, at the same distance as they keep from
+   each other, and never part of their order. */
+.inactiveSection {
+  display: flex;
+  flex-direction: column;
+  margin-top: 16px;
+}
+/* An account whose own menu is open keeps the pointer's highlight, so the
+   menu says which account it's about. A long press opens that menu on a
+   phone, never the browser's link preview. */
+.navItem[data-state="open"] {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+.navItem[data-state] {
+  -webkit-touch-callout: none;
+}
+.navTag {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  max-width: 50%;
+}

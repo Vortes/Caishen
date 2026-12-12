@@ -142,6 +142,9 @@ export type Account = {
   reconciled?: { date: string; balance: number };
   // A former partner's account: when it closed, and who disconnected.
   closed?: { at: string; by: string };
+  // Out of the budget for now: archived keeps its history in the budget and
+  // reports, excluded takes all of it out. Its register only reads.
+  inactive?: "archived" | "excluded";
   importReviewRequired?: boolean;
   // This account has transactions waiting for review.
   toReview?: boolean;
@@ -235,6 +238,18 @@ export type ShellData = {
 };
 
 const relative = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
+
+const noActions: Transaction["actions"] = {
+  select: false,
+  edit: null,
+  approve: false,
+  enter: false,
+  reject: false,
+  remove: false,
+  categorize: false,
+  share: null,
+  repay: false,
+};
 
 export function syncedLabel(date: Date | null, error: string | null) {
   if (error) return "Needs attention";
@@ -550,6 +565,15 @@ export function toShellData(
 
   const active = view.budget.transactions.filter((item) => !item.removed);
   const imported = balanceImports(view.budget, state.imports, todayKey);
+  // An inactive account's entries only read: nothing acts on them and
+  // nothing waits for review.
+  const inactive = new Set(
+    view.accounts.flatMap((item) => (item.inactive ? [item.id] : [])),
+  );
+  const readOnly = <T extends Transaction>(row: T): T =>
+    row.accountId && inactive.has(row.accountId)
+      ? { ...row, actions: noActions, needsReview: false }
+      : row;
   // The bank's pending side of a recorded card payment shows on that
   // payment's own row, which clears when the bank posts it.
   const matched = new Map(
@@ -696,7 +720,9 @@ export function toShellData(
         history: [],
       };
     }),
-  ].sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+  ]
+    .map(readOnly)
+    .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
 
   const accounts = view.accounts.map((item): Account => {
     const activity = imported.filter((entry) => entry.accountId === item.id);
@@ -729,6 +755,7 @@ export function toShellData(
       importReviewRequired: activity.length > 0,
       reconciled: item.reconciled,
       closed: item.closed,
+      ...(item.inactive ? { inactive: item.inactive } : {}),
       toReview:
         transactions.some(
           (transaction) =>

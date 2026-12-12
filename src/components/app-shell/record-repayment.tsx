@@ -22,7 +22,9 @@ import local from "./person-register.module.css";
 export function RecordRepayment({ account }: { account: Account }) {
   const { view, saveCommand } = useTransactionEntry();
   const { accounts } = useShellData();
-  const cash = accounts.filter((item) => item.kind === "cash");
+  const cash = accounts.filter(
+    (item) => item.kind === "cash" && !item.inactive,
+  );
   const timezone = view.budget.settings.timezone;
   const owed = account.balance;
   const [open, setOpen] = useState(false);

@@ -52,16 +52,19 @@ export function ReflectFilters({
       options: [{ id: UNCATEGORIZED, label: "Uncategorized" }],
     },
   ].filter((section) => section.options.length);
+  // An excluded account's spending isn't in the report; an archived one's
+  // still is.
+  const reported = accounts.filter((item) => item.inactive !== "excluded");
   const accountSections: Section[] = [
     {
       label: "Cash",
-      options: accounts
+      options: reported
         .filter((item) => item.kind === "cash")
         .map((item) => ({ id: item.id, label: item.name })),
     },
     {
       label: "Credit",
-      options: accounts
+      options: reported
         .filter((item) => item.kind === "credit")
         .map((item) => ({ id: item.id, label: item.name })),
     },

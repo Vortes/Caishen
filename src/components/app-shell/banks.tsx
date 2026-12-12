@@ -55,6 +55,7 @@ import { Select } from "~/components/ui/select";
 import { TextInput } from "~/components/ui/text-input";
 import { Menu, MenuItem, MenuSeparator } from "~/components/ui/menu";
 import { syncedLabel } from "./model";
+import { statusLabel } from "./account-status";
 import { api } from "~/trpc/react";
 import styles from "./banks.module.css";
 
@@ -389,14 +390,19 @@ export function BankItem({
     const account = connection.accounts.find(
       (item) => item.accountId === providerId,
     );
+    const own = budget?.accounts.find((item) => item.id === mapping.accountId);
     const saved =
-      budget?.accounts.find((item) => item.id === mapping.accountId) ??
-      budget?.loans.find((item) => item.id === mapping.accountId);
+      own ?? budget?.loans.find((item) => item.id === mapping.accountId);
     const name = saved?.name ?? account?.name;
     const shared = isBankAccountLive(connection, providerId);
-    return name ? [{ providerId, account, name, shared }] : [];
+    // An archived or excluded account takes no updates by choice, which no
+    // bank setting changes.
+    const inactive = own?.inactive;
+    return name ? [{ providerId, account, name, shared, inactive }] : [];
   });
-  const notShared = inBudget.filter(({ shared }) => !shared).length;
+  const notShared = inBudget.filter(
+    ({ shared, inactive }) => !shared && !inactive,
+  ).length;
   const outside = connection.accounts.filter(
     (account) => !mappings.has(account.accountId),
   ).length;
@@ -526,7 +532,7 @@ export function BankItem({
           className={styles.accounts}
           aria-label={`${institution} accounts in your budget`}
         >
-          {inBudget.map(({ providerId, account, name, shared }) => (
+          {inBudget.map(({ providerId, account, name, shared, inactive }) => (
             <li key={providerId} className={styles.account}>
               <span className={styles.accountName}>
                 {name}
@@ -535,13 +541,15 @@ export function BankItem({
                 )}
               </span>
               <span className={styles.balance}>
-                {account && shared
-                  ? (bankBalance(account) ?? "Balance unavailable")
-                  : connection.disconnectedAt
-                    ? "Disconnected"
-                    : connection.revokedAccountIds?.includes(providerId)
-                      ? "Access revoked at the bank"
-                      : "Not shared"}
+                {inactive
+                  ? statusLabel[inactive]
+                  : account && shared
+                    ? (bankBalance(account) ?? "Balance unavailable")
+                    : connection.disconnectedAt
+                      ? "Disconnected"
+                      : connection.revokedAccountIds?.includes(providerId)
+                        ? "Access revoked at the bank"
+                        : "Not shared"}
               </span>
             </li>
           ))}

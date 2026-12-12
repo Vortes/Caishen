@@ -2,11 +2,13 @@
 
 import { useClerk } from "@clerk/nextjs";
 import {
+  ArchiveIcon,
   ArrowLeftRightIcon,
   ChartNoAxesCombinedIcon,
   ChartPieIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
+  CircleMinusIcon,
   LogOutIcon,
   PaletteIcon,
   CircleUserRoundIcon,
@@ -23,23 +25,34 @@ import {
   type ComponentProps,
   type KeyboardEvent,
   type MouseEvent,
+  type ReactElement,
 } from "react";
 import { newId } from "~/components/budget/format";
 import { personRole } from "~/domain/person-role";
 import { deleteStoredBudgets } from "~/components/sync/indexed-db";
 import { Button } from "~/components/ui/button";
 import { IconButton } from "~/components/ui/icon-button";
-import { Menu, MenuItem, MenuSeparator } from "~/components/ui/menu";
+import {
+  ContextMenu,
+  Menu,
+  MenuItem,
+  MenuSeparator,
+} from "~/components/ui/menu";
+import { Tag } from "~/components/ui/tag";
 import { AccountEntry } from "./account-entry";
+import { statusLabel, useAccountStatus } from "./account-status";
 import { useAddCategory } from "./add-category";
 import { BanksPopover } from "./banks";
-import { isCounterparty, money } from "./model";
+import { isCounterparty, money, type Account } from "./model";
 import { isLinked, isSettled } from "./people";
 import { type Screen, type SettingsPage } from "~/components/workspace/routes";
 import { EASE, SETTLE_MS, useReorderDrag } from "./reorder-drag";
 import { useShellData } from "./shell-data";
 import { UserAvatar } from "./user-avatar";
 import styles from "./shell.module.css";
+
+// The sections whose accounts can be archived or excluded from their menu.
+const MANAGED = new Set(["cash", "credit", "tracking"]);
 
 export function Sidebar({
   screen,
@@ -75,6 +88,21 @@ export function Sidebar({
       !(screen.type === "register" && screen.accountId === account.id),
   );
   const reviewCount = transactions.filter((item) => item.needsReview).length;
+  // Archived and excluded accounts leave their sections, and the sections'
+  // totals, for a folded group of their own under them.
+  const inactive = accounts.filter((account) => account.inactive);
+  const current = (account: Account) =>
+    screen.type === "register" && screen.accountId === account.id;
+  const [inactiveOpen, setInactiveOpen] = useState(false);
+  // Landing on one of them, as from archiving it, unfolds the group once.
+  const [unfoldedFor, setUnfoldedFor] = useState<string | null>(null);
+  const shownInactive = inactive.find(current)?.id ?? null;
+  if (shownInactive !== unfoldedFor) {
+    setUnfoldedFor(shownInactive);
+    if (shownInactive) setInactiveOpen(true);
+  }
+  const ownAccounts = (kind: Account["kind"]) =>
+    accounts.filter((account) => account.kind === kind && !account.inactive);
   const [closed, setClosed] = useState<string[]>([]);
   const toggle = (id: string) =>
     setClosed((values) =>
@@ -88,52 +116,43 @@ export function Sidebar({
       id: "cash",
       label: "Cash",
       empty: "No cash accounts yet",
-      items: accounts
-        .filter((account) => account.kind === "cash")
-        .map((account) => ({
-          id: account.id,
-          label: account.name,
-          value: account.balance,
-          toReview: account.toReview,
-          warning: Boolean(account.connection?.needsAttention),
-          current:
-            screen.type === "register" && screen.accountId === account.id,
-          href: hrefFor({ type: "register", accountId: account.id }),
-        })),
+      items: ownAccounts("cash").map((account) => ({
+        id: account.id,
+        label: account.name,
+        value: account.balance,
+        toReview: account.toReview,
+        warning: Boolean(account.connection?.needsAttention),
+        current: screen.type === "register" && screen.accountId === account.id,
+        href: hrefFor({ type: "register", accountId: account.id }),
+      })),
     },
     {
       id: "credit",
       label: "Credit",
       empty: "No credit cards yet",
-      items: accounts
-        .filter((account) => account.kind === "credit")
-        .map((account) => ({
-          id: account.id,
-          label: account.name,
-          value: account.balance,
-          toReview: account.toReview,
-          warning: Boolean(account.connection?.needsAttention),
-          current:
-            screen.type === "register" && screen.accountId === account.id,
-          href: hrefFor({ type: "register", accountId: account.id }),
-        })),
+      items: ownAccounts("credit").map((account) => ({
+        id: account.id,
+        label: account.name,
+        value: account.balance,
+        toReview: account.toReview,
+        warning: Boolean(account.connection?.needsAttention),
+        current: screen.type === "register" && screen.accountId === account.id,
+        href: hrefFor({ type: "register", accountId: account.id }),
+      })),
     },
     {
       id: "tracking",
       label: "Tracking",
       empty: undefined,
-      items: accounts
-        .filter((account) => account.kind === "tracking")
-        .map((account) => ({
-          id: account.id,
-          label: account.name,
-          value: account.balance,
-          toReview: account.toReview,
-          warning: false,
-          current:
-            screen.type === "register" && screen.accountId === account.id,
-          href: hrefFor({ type: "register", accountId: account.id }),
-        })),
+      items: ownAccounts("tracking").map((account) => ({
+        id: account.id,
+        label: account.name,
+        value: account.balance,
+        toReview: account.toReview,
+        warning: false,
+        current: screen.type === "register" && screen.accountId === account.id,
+        href: hrefFor({ type: "register", accountId: account.id }),
+      })),
     },
     {
       // Everyone who owes you or whom you owe: the partner first, then the
@@ -332,6 +351,7 @@ export function Sidebar({
                             <AccountList
                               items={section.items}
                               loans={section.id === "loans"}
+                              manage={MANAGED.has(section.id)}
                               onNavigate={onNavigate}
                             />
                           ) : (
@@ -370,6 +390,47 @@ export function Sidebar({
             )}
           </div>
         </MotionConfig>
+
+        {inactive.length > 0 && (
+          <section className={styles.inactiveSection}>
+            <button
+              type="button"
+              className={styles.sectionHeading}
+              data-inactive-heading
+              aria-expanded={inactiveOpen}
+              onClick={() => setInactiveOpen((value) => !value)}
+            >
+              <span>Inactive accounts ({inactive.length})</span>
+              <Caret />
+            </button>
+            <div
+              className={styles.sectionBody}
+              data-open={inactiveOpen}
+              inert={!inactiveOpen}
+              aria-hidden={!inactiveOpen || undefined}
+            >
+              <div>
+                <ul className={`${styles.navList} ${styles.nested}`}>
+                  {inactive.map((account) => (
+                    <li key={account.id}>
+                      <NavLink
+                        label={account.name}
+                        tag={statusLabel[account.inactive!]}
+                        current={current(account)}
+                        data-account={account.id}
+                        href={hrefFor({
+                          type: "register",
+                          accountId: account.id,
+                        })}
+                        onNavigate={onNavigate}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </section>
+        )}
       </div>
 
       <div className={styles.sidebarFooter}>
@@ -522,10 +583,13 @@ type Item = {
 function AccountList({
   items,
   loans,
+  manage,
   onNavigate,
 }: {
   items: Item[];
   loans: boolean;
+  // Right-clicking an account offers to archive or exclude it.
+  manage: boolean;
   onNavigate: (href: string) => void;
 }) {
   const { send } = useAddCategory();
@@ -585,21 +649,28 @@ function AccountList({
               {drag.drag?.id === id ? (
                 <div className={styles.navDropSlot} aria-hidden />
               ) : (
-                <NavLink
-                  label={item.label}
-                  value={item.value}
-                  warning={item.warning}
-                  toReview={item.toReview}
-                  current={item.current}
-                  href={item.href}
-                  onNavigate={onNavigate}
-                  draggable={false}
-                  data-account={id}
-                  aria-keyshortcuts={
-                    drag.enabled ? "Alt+ArrowUp Alt+ArrowDown" : undefined
-                  }
-                  onPointerDown={(event) => drag.start(event, id)}
-                />
+                <AccountMenu item={item} enabled={manage}>
+                  <NavLink
+                    label={item.label}
+                    value={item.value}
+                    warning={item.warning}
+                    toReview={item.toReview}
+                    current={item.current}
+                    href={item.href}
+                    onNavigate={onNavigate}
+                    draggable={false}
+                    data-account={id}
+                    aria-keyshortcuts={
+                      [
+                        drag.enabled && "Alt+ArrowUp Alt+ArrowDown",
+                        manage && "Shift+F10",
+                      ]
+                        .filter(Boolean)
+                        .join(" ") || undefined
+                    }
+                    onPointerDown={(event) => drag.start(event, id)}
+                  />
+                </AccountMenu>
               )}
             </motion.li>
           );
@@ -623,6 +694,37 @@ function AccountList({
   );
 }
 
+// An account's own menu, on a right-click, a long press or the keyboard's
+// menu key. A click still opens its register, and dragging still moves it.
+function AccountMenu({
+  item,
+  enabled,
+  children,
+}: {
+  item: Item;
+  enabled: boolean;
+  children: ReactElement;
+}) {
+  const { request } = useAccountStatus();
+  if (!enabled) return children;
+  return (
+    <ContextMenu label={`${item.label} options`} target={children}>
+      <MenuItem
+        icon={<ArchiveIcon size={14} aria-hidden />}
+        title="Archive account"
+        detail="Keep past transactions in your budget and reports"
+        onSelect={() => request(item.id, "archived")}
+      />
+      <MenuItem
+        icon={<CircleMinusIcon size={14} aria-hidden />}
+        title="Exclude from budget"
+        detail="Leave out the balance and all past transactions"
+        onSelect={() => request(item.id, "excluded")}
+      />
+    </ContextMenu>
+  );
+}
+
 type NavProps = {
   icon?: LucideIcon;
   label: string;
@@ -630,6 +732,8 @@ type NavProps = {
   // Transactions are waiting for review.
   toReview?: boolean;
   value?: number;
+  // A word in the amount's place, for an account out of the budget.
+  tag?: string;
   warning?: boolean;
   href: string;
   onNavigate: (href: string) => void;
@@ -649,6 +753,7 @@ function NavLink({
   current,
   toReview,
   value,
+  tag,
   warning,
   onNavigate,
   ...rest
@@ -658,7 +763,13 @@ function NavLink({
       {...rest}
       onClick={(event) => followLink(event, onNavigate)}
       className={styles.navItem}
-      aria-label={value === undefined ? label : `${label} ${money(value)}`}
+      aria-label={
+        value !== undefined
+          ? `${label} ${money(value)}`
+          : tag
+            ? `${label}, ${tag}`
+            : label
+      }
       aria-description={
         [
           warning && "Connection needs attention",
@@ -673,6 +784,7 @@ function NavLink({
         icon={icon}
         label={label}
         value={value}
+        tag={tag}
         warning={warning}
         toReview={toReview}
       />
@@ -685,6 +797,7 @@ function NavContents({
   label,
   toReview,
   value,
+  tag,
   warning,
 }: Omit<NavProps, "current" | "href" | "onNavigate">) {
   return (
@@ -706,9 +819,14 @@ function NavContents({
           {money(value)}
         </span>
       )}
-      {/* Rows with an amount keep the dot's slot when it's off, so the
-        amounts line up in one column and the dots in their own. */}
-      {(value !== undefined || toReview) && (
+      {tag && (
+        <span className={styles.navTag}>
+          <Tag>{tag}</Tag>
+        </span>
+      )}
+      {/* Rows with an amount or a tag keep the dot's slot when it's off, so
+        the amounts line up in one column and the dots in their own. */}
+      {(value !== undefined || tag !== undefined || toReview) && (
         <span
           className={styles.reviewDot}
           data-on={toReview ? "" : undefined}

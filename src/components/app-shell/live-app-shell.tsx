@@ -45,7 +45,13 @@ import {
   MAINTENANCE_DETAIL,
   MAINTENANCE_TITLE,
 } from "~/components/workspace/maintenance";
-import type { Command } from "~/domain/engine";
+import {
+  AccountingError,
+  previewBudgetProjection,
+  type BudgetProjection,
+  type Command,
+} from "~/domain/engine";
+import { accountStatusBlockers } from "~/domain/account-status";
 import { rejectImportChange } from "~/domain/bank-import-rejection";
 import { classifyRegisterEntry } from "~/domain/register-entry";
 import { sameJson } from "~/domain/rows";
@@ -59,6 +65,7 @@ import {
   showsEveryMonth,
 } from "~/components/workspace/routes";
 import { AssignMoneyProvider, type AssignMoney } from "./assigned";
+import type { AccountStatusing } from "./account-status";
 import type { ServerRunner } from "~/components/banks/bank-account-setup";
 import {
   BankConnectionsProvider,
@@ -395,6 +402,10 @@ function LiveWorkspace({
     [view, connections, imports, partnerFirstName, partnerImageUrl],
   );
 
+  // Archiving, excluding and restoring weigh this month, whatever month the
+  // plan shows.
+  const thisMonth = useBudgetMonth(data.month.current)!;
+
   const [notice, setNotice] = useState<Notice | null>(null);
   const notify = useCallback(
     (message: string, tone: Notice["tone"] = "neutral", actionId?: string) =>
@@ -482,6 +493,38 @@ function LiveWorkspace({
     holdOpen,
   };
   const categoryAdder: CategoryAdder = { send: run, holdOpen };
+  const accountStatus: AccountStatusing = {
+    current: (accountId) => ({
+      readyToAssign: thisMonth.readyToAssign,
+      balance: thisMonth.budget.transactions
+        .filter((item) => item.accountId === accountId && !item.removed)
+        .reduce((sum, item) => sum + item.amount, 0),
+    }),
+    preview: (command) => {
+      let next: BudgetProjection;
+      try {
+        next = previewBudgetProjection(thisMonth, command, thisMonth.month);
+      } catch (error) {
+        if (error instanceof AccountingError)
+          return { ok: false, message: error.message };
+        throw error;
+      }
+      return {
+        ok: true,
+        readyToAssign: next.readyToAssign,
+        paymentLeft: Math.max(
+          0,
+          next.categories.find(
+            (category) => category.pairedAccountId === command.accountId,
+          )?.available ?? 0,
+        ),
+      };
+    },
+    blockers: (accountId, status) =>
+      accountStatusBlockers(thisMonth.budget, accountId, status),
+    change: (command, summary) => run(command, summary),
+    holdOpen,
+  };
   const targetEditing: TargetEditing = { save: moveMoney.move, holdOpen };
   const assignMoney: AssignMoney = {
     assign: run,
@@ -878,6 +921,7 @@ function LiveWorkspace({
             transactionSaver={transactionSaver}
             targetEditing={targetEditing}
             reconciling={{ reconcile: moveMoney.move, holdOpen }}
+            accountStatus={accountStatus}
             renameBudget={(name) =>
               run(
                 { type: "settings.update", id: newId(), name },

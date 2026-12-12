@@ -18,6 +18,14 @@ import {
 } from "react";
 import { useMediaQuery } from "~/components/shared/use-media-query";
 import { AccountSummary, SearchField } from "./account";
+import {
+  AccountStatusDialog,
+  AccountStatusProvider,
+  InactiveAccountSummary,
+  type AccountStatusContext,
+  type AccountStatusing,
+  type AccountStatusRequest,
+} from "./account-status";
 import type { Reconciling } from "./reconcile";
 import {
   AddCategoryProvider,
@@ -137,6 +145,7 @@ export function AppShell({
   renameBudget,
   updatePreferences,
   reconciling,
+  accountStatus,
   overlays,
 }: {
   data: ShellData;
@@ -149,6 +158,7 @@ export function AppShell({
   renameBudget: (name: string) => string | null;
   updatePreferences?: UpdatePreferences;
   reconciling: Reconciling;
+  accountStatus: AccountStatusing;
   // Dialogs and the ToastRegion, rendered inside the themed root.
   overlays: ReactNode;
 }) {
@@ -190,9 +200,22 @@ export function AppShell({
     (everyMonth ? budgetAddress.searchParams.get("month") : null) ??
     data.month.key;
   // A person's account fills from shares, repayments, and settlements, not
-  // from entries or bank statements.
+  // from entries or bank statements. An archived or excluded account only
+  // reads.
   const recordable =
-    screen.type === "register" && !(account && isCounterparty(account));
+    screen.type === "register" &&
+    !(account && (isCounterparty(account) || account.inactive));
+  // All accounts adds up the accounts in the budget.
+  const activeAccounts = useMemo(
+    () => accounts.filter((item) => !item.inactive),
+    [accounts],
+  );
+  const [statusRequest, setStatusRequest] =
+    useState<AccountStatusRequest | null>(null);
+  const accountStatusing: AccountStatusContext = {
+    ...accountStatus,
+    request: (accountId, status) => setStatusRequest({ accountId, status }),
+  };
   const [reportKind, setReportKind] = useState<ReportKind>("breakdown");
   const [filters, setFilters] = useState<Filters>(defaultFilters);
   const [path, setPath] = useState<DrillPath>({});
@@ -710,6 +733,7 @@ export function AppShell({
   return (
     <ShellDataProvider value={data}>
       <ActionProviders
+        accountStatus={accountStatusing}
         moveMoney={moveMoney}
         addCategory={addCategory}
         transactionEntry={entry}
@@ -871,14 +895,20 @@ export function AppShell({
                   </div>
                 ) : (
                   <>
-                    {screen.type === "register" && (
-                      <AccountSummary
-                        key={account?.id ?? "all"}
-                        accounts={account ? [account] : accounts}
-                        account={account}
-                        reconciling={reconciling}
-                      />
-                    )}
+                    {screen.type === "register" &&
+                      (account?.inactive ? (
+                        <InactiveAccountSummary
+                          key={account.id}
+                          account={account}
+                        />
+                      ) : (
+                        <AccountSummary
+                          key={account?.id ?? "all"}
+                          accounts={account ? [account] : activeAccounts}
+                          account={account}
+                          reconciling={reconciling}
+                        />
+                      ))}
 
                     <div
                       className={styles.toolbar}
@@ -938,7 +968,7 @@ export function AppShell({
                             aria-label={phone ? "Add transaction" : undefined}
                             data-transaction-opener="new"
                             disabled={
-                              Boolean(entry.session) || !accounts.length
+                              Boolean(entry.session) || !activeAccounts.length
                             }
                             onClick={() =>
                               entry.start({ accountId: screen.accountId })
@@ -1133,6 +1163,11 @@ export function AppShell({
               </div>
             </div>
 
+            <AccountStatusDialog
+              request={statusRequest}
+              onClose={() => setStatusRequest(null)}
+              onNavigate={navigateTo}
+            />
             {overlays}
           </SurfaceProvider>
         </div>
@@ -1164,12 +1199,14 @@ export type CategoryAdder = Omit<AddCategory, "reveal">;
 // The shell's real actions: moving money, adding category groups and
 // categories, entering transactions, and editing targets.
 function ActionProviders({
+  accountStatus,
   moveMoney,
   addCategory,
   transactionEntry,
   targetEditing,
   children,
 }: {
+  accountStatus: AccountStatusContext;
   moveMoney: MoveMoney;
   addCategory: AddCategory;
   transactionEntry: TransactionEntry;
@@ -1177,15 +1214,17 @@ function ActionProviders({
   children: ReactNode;
 }) {
   return (
-    <MoveMoneyProvider value={moveMoney}>
-      <AddCategoryProvider value={addCategory}>
-        <TransactionEntryProvider value={transactionEntry}>
-          <TargetEditingProvider value={targetEditing}>
-            {children}
-          </TargetEditingProvider>
-        </TransactionEntryProvider>
-      </AddCategoryProvider>
-    </MoveMoneyProvider>
+    <AccountStatusProvider value={accountStatus}>
+      <MoveMoneyProvider value={moveMoney}>
+        <AddCategoryProvider value={addCategory}>
+          <TransactionEntryProvider value={transactionEntry}>
+            <TargetEditingProvider value={targetEditing}>
+              {children}
+            </TargetEditingProvider>
+          </TransactionEntryProvider>
+        </AddCategoryProvider>
+      </MoveMoneyProvider>
+    </AccountStatusProvider>
   );
 }
 
