@@ -65,7 +65,7 @@ import {
   showsEveryMonth,
 } from "~/components/workspace/routes";
 import { AssignMoneyProvider, type AssignMoney } from "./assigned";
-import type { AccountStatusing } from "./account-status";
+import type { AccountStatusActions } from "./account-status";
 import type { ServerRunner } from "~/components/banks/bank-account-setup";
 import {
   BankConnectionsProvider,
@@ -356,7 +356,15 @@ function LiveWorkspace({
       )
         candidates.set(id, cached.item);
     }
+    // A recent import may still be cached for undo after exclusion. Do
+    // not put it back into the register or the review count until restore.
+    const inactive = new Set(
+      view.budget.accounts
+        .filter((item) => item.inactive)
+        .map((item) => item.id),
+    );
     return [...candidates.values()].filter((item) => {
+      if (item.accountId && inactive.has(item.accountId)) return false;
       if (
         snapshot.importState(item.connectionId, item.logicalId)
           ?.resolvedFingerprint === item.fingerprint
@@ -371,7 +379,13 @@ function LiveWorkspace({
         )
       );
     });
-  }, [allImports, importPreviews, snapshot, view.budget.transactions]);
+  }, [
+    allImports,
+    importPreviews,
+    snapshot,
+    view.budget.accounts,
+    view.budget.transactions,
+  ]);
   useEffect(() => {
     setImportPreviews((current) => {
       const next = new Map(
@@ -493,7 +507,7 @@ function LiveWorkspace({
     holdOpen,
   };
   const categoryAdder: CategoryAdder = { send: run, holdOpen };
-  const accountStatus: AccountStatusing = {
+  const accountStatus: AccountStatusActions = {
     current: (accountId) => ({
       readyToAssign: thisMonth.readyToAssign,
       balance: thisMonth.budget.transactions

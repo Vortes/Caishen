@@ -82,9 +82,10 @@
 /* Ready to Assign before and after, with the label on the figure's line. */
 .impact {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 16px;
+  gap: 4px 12px;
 }
 .impactLabel {
   color: var(--text-secondary);

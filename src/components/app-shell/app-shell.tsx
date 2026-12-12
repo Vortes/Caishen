@@ -23,7 +23,7 @@ import {
   AccountStatusProvider,
   InactiveAccountSummary,
   type AccountStatusContext,
-  type AccountStatusing,
+  type AccountStatusActions,
   type AccountStatusRequest,
 } from "./account-status";
 import type { Reconciling } from "./reconcile";
@@ -158,7 +158,7 @@ export function AppShell({
   renameBudget: (name: string) => string | null;
   updatePreferences?: UpdatePreferences;
   reconciling: Reconciling;
-  accountStatus: AccountStatusing;
+  accountStatus: AccountStatusActions;
   // Dialogs and the ToastRegion, rendered inside the themed root.
   overlays: ReactNode;
 }) {
@@ -212,7 +212,7 @@ export function AppShell({
   );
   const [statusRequest, setStatusRequest] =
     useState<AccountStatusRequest | null>(null);
-  const accountStatusing: AccountStatusContext = {
+  const accountStatusContext: AccountStatusContext = {
     ...accountStatus,
     request: (accountId, status) => setStatusRequest({ accountId, status }),
   };
@@ -259,7 +259,8 @@ export function AppShell({
         : current.filter((id) => !ids.includes(id)),
     );
   };
-  const reviewOnly = budgetAddress.searchParams.get("view") === "review";
+  const reviewOnly =
+    !account?.inactive && budgetAddress.searchParams.get("view") === "review";
   const routeQuery = budgetAddress.searchParams.get("q") ?? "";
   // Keep the input responsive while Next applies its URL transition.
   const [query, setQuery] = useState(routeQuery);
@@ -733,7 +734,7 @@ export function AppShell({
   return (
     <ShellDataProvider value={data}>
       <ActionProviders
-        accountStatus={accountStatusing}
+        accountStatus={accountStatusContext}
         moveMoney={moveMoney}
         addCategory={addCategory}
         transactionEntry={entry}

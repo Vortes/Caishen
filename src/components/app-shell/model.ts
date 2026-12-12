@@ -13,6 +13,7 @@ import {
 } from "~/components/budget/format";
 import type { State, View } from "~/components/budget/types";
 import { partnerOf } from "~/components/partner/partner";
+import { isBankAccountLive } from "~/lib/bank-account-identity";
 import { needsAttention } from "~/components/banks/connection-attention";
 import {
   cardPaymentCategoryLabel,
@@ -729,11 +730,17 @@ export function toShellData(
     const working = activity.filter((entry) => entry.date <= `${month}-31`);
     const balance = working.reduce((sum, entry) => sum + entry.amount, 0);
     const posted = activity.reduce((sum, entry) => sum + entry.amount, 0);
-    const connection = state.connections.find((entry) =>
-      Object.values(
+    const feeds = state.connections.flatMap((entry) =>
+      Object.entries(
         (entry.accountMappings ?? {}) as Record<string, { accountId?: string }>,
-      ).some((mapping) => mapping.accountId === item.id),
+      ).flatMap(([providerId, mapping]) =>
+        mapping.accountId === item.id
+          ? [{ connection: entry, live: isBankAccountLive(entry, providerId) }]
+          : [],
+      ),
     );
+    const feed = feeds.find((entry) => entry.live) ?? feeds[0];
+    const connection = feed?.connection;
     return {
       id: item.id,
       name: displayName(item),
@@ -768,7 +775,7 @@ export function toShellData(
       connection: connection && {
         institution: connection.institutionName ?? "Connected bank",
         synced: syncedLabel(connection.lastSyncedAt, connection.error),
-        needsAttention: needsAttention(connection),
+        needsAttention: !feed.live || needsAttention(connection),
       },
     };
   });

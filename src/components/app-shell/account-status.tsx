@@ -38,7 +38,7 @@ type Status = AccountStatusCommand["status"];
 
 // What the budget says about an account's change of status. Every figure is
 // this month's, whatever month the plan shows.
-export type AccountStatusing = {
+export type AccountStatusActions = {
   // Ready to Assign now, and the account's whole balance, every month of it.
   current: (accountId: string) => { readyToAssign: number; balance: number };
   // This month as the change would leave it: Ready to Assign, and what its
@@ -63,7 +63,7 @@ export type AccountStatusing = {
 
 // The shell's way to ask for a change: one dialog opens over everything,
 // from the sidebar's menu or a register's Restore.
-export type AccountStatusContext = AccountStatusing & {
+export type AccountStatusContext = AccountStatusActions & {
   request: (accountId: string, status: Status) => void;
 };
 
@@ -83,7 +83,13 @@ export const statusLabel: Record<InactiveStatus, string> = {
   excluded: "Excluded",
 };
 
-const isDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
+const isDay = (value: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const day = new Date(`${value}T00:00:00Z`);
+  return (
+    Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === value
+  );
+};
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 // Where a transaction opens in its register, selected, in its own month.
@@ -232,10 +238,9 @@ function StatusForm({
   const { transactions, categories, today, month } = useShellData();
   const { current, preview, blockers, change } = useAccountStatus();
   const archiving = status === "archived";
-  const paymentCategory =
-    categories.find(
-      (item) => item.pays?.type === "card" && item.pays.id === account.id,
-    )?.name ?? `${account.name} payment`;
+  const paymentCategory = categories.find(
+    (item) => item.pays?.type === "card" && item.pays.id === account.id,
+  );
   const now = current(account.id);
   const byId = new Map(transactions.map((item) => [item.id, item]));
   // Recorded entries the change can't leave as they are, then, for an
@@ -265,6 +270,7 @@ function StatusForm({
           }))
       : []),
   ];
+  blocked.sort((a, b) => b.transaction.date.localeCompare(a.transaction.date));
   const stalePending = blocked.some(
     ({ transaction }) =>
       (transaction.source === "bank" || transaction.matched) &&
@@ -274,7 +280,9 @@ function StatusForm({
   // An archived account keeps its history, so its balance has to end at
   // zero. The adjustment that does it waits for the person to ask.
   const needsAdjustment = archiving && now.balance !== 0;
-  const [adjust, setAdjust] = useState(false);
+  // If a sync changes the amount, the previous confirmation no longer applies.
+  const [confirmedBalance, setConfirmedBalance] = useState<number | null>(null);
+  const adjust = needsAdjustment && confirmedBalance === now.balance;
   const [date, setDate] = useState(today);
   const [adjustmentId] = useState(newId);
   const [move, setMove] = useState(false);
@@ -289,17 +297,18 @@ function StatusForm({
       id: "preview",
       accountId: account.id,
       status,
-      date: day,
-      ...(adjustment ? { adjustmentId, adjustment } : {}),
+      date: today,
+      ...(adjustment ? { adjustmentId, adjustment, adjustmentDate: day } : {}),
     }),
-    [account.id, status, day, adjustmentId, adjustment],
+    [account.id, status, today, day, adjustmentId, adjustment],
   );
   const after = useMemo(
     () => (blocked.length ? null : preview(base)),
     [blocked.length, preview, base],
   );
   const paymentLeft = after?.ok ? after.paymentLeft : 0;
-  const to = move && paymentLeft > 0 ? destination : null;
+  const moving = move && paymentLeft > 0;
+  const to = moving ? destination : null;
   const command = useMemo<AccountStatusCommand>(
     () =>
       to === null
@@ -338,7 +347,7 @@ function StatusForm({
       setError("Enter the adjustment’s date.");
       return;
     }
-    if (move && destination === null) {
+    if (moving && destination === null) {
       setError("Choose where the payment money goes, or leave it in the plan.");
       return;
     }
@@ -373,8 +382,8 @@ function StatusForm({
     ? `Archive ${account.name}?`
     : `Exclude ${account.name} from your budget?`;
   const description = archiving
-    ? "It leaves your sidebar and takes no new activity. Its past transactions stay in your budget and reports."
-    : "Its balance and every past transaction leave your budget and reports. Its register stays as a read-only record.";
+    ? "The account moves to Inactive accounts. Its history stays in your budget and reports."
+    : "Your budget and reports will leave out its balance and all past transactions. You can still view its history under Inactive accounts.";
 
   if (blocked.length)
     return (
@@ -398,7 +407,9 @@ function StatusForm({
                       <span className={styles.entryPayee}>
                         {transaction.payee}
                       </span>
-                      <span className={styles.entryReason}>{reason}</span>
+                      {reason !== transaction.payee && (
+                        <span className={styles.entryReason}>{reason}</span>
+                      )}
                     </span>
                     <span
                       className={styles.entryAmount}
@@ -415,7 +426,7 @@ function StatusForm({
                 ? stalePending
                   ? "Open one to review it. Bank activity that stays pending and never posts can be rejected from the register."
                   : "Open one to review it in the register."
-                : "Archiving keeps that history as it happened and still takes the account out of your sidebar."}
+                : "Archive the account to keep these transactions in your budget and reports."}
             </p>
           </div>
         </div>
@@ -447,24 +458,24 @@ function StatusForm({
         {needsAdjustment && (
           <div className={styles.section}>
             <p className={styles.lead}>
-              {account.name} has a balance of{" "}
-              <span className={styles.figure}>{money(now.balance)}</span>. An
-              archived account needs a balance of $0.00.
+              Caishen shows{" "}
+              <span className={styles.figure}>{money(now.balance)}</span>. Only
+              adjust it if the account closed with a zero balance.
             </p>
             <label className={styles.check}>
               <Checkbox
                 checked={adjust}
                 onCheckedChange={(value) => {
-                  setAdjust(value === true);
+                  setConfirmedBalance(value === true ? now.balance : null);
                   setError("");
                 }}
               />
               <span>
-                Record a{" "}
+                I’ve confirmed the final balance is $0.00. Record a{" "}
                 <span className={styles.figure}>
                   {money(-now.balance, true)}
                 </span>{" "}
-                balance adjustment
+                adjustment.
               </span>
             </label>
             {adjust && (
@@ -512,20 +523,31 @@ function StatusForm({
               </div>
             ) : (
               <p className={`${styles.note} ${styles.indentedNote}`}>
-                Left as it is, it stays in {paymentCategory} in your plan until
-                you move it.
+                The money stays in{" "}
+                {paymentCategory?.name ?? "the payment category"} until you move
+                it in Plan.
               </p>
             )}
           </div>
         )}
-        <Impact
-          before={now.readyToAssign}
-          after={final}
-          month={month.current}
-        />
+        {paymentCategory?.rule && (
+          <p className={styles.note}>
+            The payment target pauses until you restore this card.
+          </p>
+        )}
+        {adjust && !isDay(date) && (
+          <FormError>Enter a valid adjustment date.</FormError>
+        )}
+        {(!needsAdjustment || (adjust && isDay(date))) && (
+          <Impact
+            before={now.readyToAssign}
+            after={final}
+            month={month.current}
+          />
+        )}
         {account.connection && (
           <p className={styles.note}>
-            Caishen stops bringing in its activity from{" "}
+            Caishen will stop importing this account’s activity from{" "}
             {account.connection.institution}. Your other accounts there keep
             updating.
           </p>
@@ -537,7 +559,11 @@ function StatusForm({
         <Button
           variant="primary"
           type="submit"
-          disabled={!final?.ok || (needsAdjustment && !adjust)}
+          disabled={
+            !final?.ok ||
+            (needsAdjustment && (!adjust || !isDay(date))) ||
+            (moving && destination === null)
+          }
         >
           {confirm}
         </Button>
@@ -554,7 +580,7 @@ function Impact({
   month,
 }: {
   before: number;
-  after: ReturnType<AccountStatusing["preview"]> | null;
+  after: ReturnType<AccountStatusActions["preview"]> | null;
   month: string;
 }) {
   const monthLabel = new Date(`${month}-15T12:00:00`).toLocaleDateString(
@@ -589,7 +615,7 @@ function Impact({
       {/* Always a line, so the form keeps its height as choices change. */}
       <p className={styles.note}>
         {next < 0
-          ? `That’s ${money(-next)} more assigned than you have. Nothing moves on its own: cover it by moving money out of categories.`
+          ? `You’ve assigned ${money(-next)} more than you have. Move money out of categories to cover the shortfall.`
           : next > before
             ? `Adds ${money(next - before)} to Ready to Assign.`
             : next < before
@@ -724,8 +750,8 @@ function RestoreForm({
         <CircleAlertIcon size={14} aria-hidden />
         {connection
           ? connection.needsAttention
-            ? `${connection.institution} needs attention, so activity from while it was ${word} won’t come in. Add what you missed by hand, then reconcile it.`
-            : `Caishen starts bringing in ${connection.institution} activity again. What happened while it was ${word} may not come in, so reconcile it after restoring.`
+            ? `Check whether ${connection.institution} still shares this account. Add missing transactions by hand, then reconcile the balance.`
+            : `Imports from ${connection.institution} resume. Some transactions may be missing, so reconcile the balance after restoring.`
           : `Add anything you spent or received while it was ${word}, then reconcile it.`}
       </p>
       {error && <FormError>{error}</FormError>}

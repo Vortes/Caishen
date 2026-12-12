@@ -167,10 +167,8 @@ export function Menu({
   );
 }
 
-// The same list of actions, opened on what it's about instead of from a
-// button: a right-click or a long press opens it at the pointer, and
-// Shift+F10 or the menu key at the target. Like a Menu it is non-modal, and it opens instantly:
-// there is no button for it to grow from.
+// A right-click opens this non-modal menu at the pointer. Like a Menu,
+// it supports keyboard navigation once open.
 export function ContextMenu({
   label,
   target,
@@ -191,9 +189,13 @@ export function ContextMenu({
 }) {
   const container = usePortalContainer();
   const targetRef = useRef<HTMLElement>(null);
+  const rightClick = useRef(false);
   const interactedOutside = useRef(false);
   const [open, setOpenState] = useOpenState(controlled, onOpenChange);
   const setOpen = (next: boolean) => {
+    // Radix also requests opening on long press, without a contextmenu event.
+    if (next && !rightClick.current) return;
+    rightClick.current = false;
     if (next) interactedOutside.current = false;
     setOpenState(next);
   };
@@ -203,24 +205,11 @@ export function ContextMenu({
       <PointerPrimitive.Trigger
         ref={targetRef}
         asChild
-        // Shift+F10 and the menu key open it from the keyboard, at the
-        // target's edge, in every browser.
-        onKeyDown={(event) => {
-          if (
-            event.key !== "ContextMenu" &&
-            !(event.shiftKey && event.key === "F10")
-          )
-            return;
-          event.preventDefault();
-          const bounds = event.currentTarget.getBoundingClientRect();
-          event.currentTarget.dispatchEvent(
-            new MouseEvent("contextmenu", {
-              bubbles: true,
-              cancelable: true,
-              clientX: bounds.left,
-              clientY: bounds.bottom,
-            }),
-          );
+        onContextMenu={(event) => {
+          const native = event.nativeEvent;
+          rightClick.current =
+            event.button === 2 &&
+            (!("pointerType" in native) || native.pointerType === "mouse");
         }}
       >
         {target}

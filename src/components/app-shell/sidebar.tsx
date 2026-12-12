@@ -661,12 +661,7 @@ function AccountList({
                     draggable={false}
                     data-account={id}
                     aria-keyshortcuts={
-                      [
-                        drag.enabled && "Alt+ArrowUp Alt+ArrowDown",
-                        manage && "Shift+F10",
-                      ]
-                        .filter(Boolean)
-                        .join(" ") || undefined
+                      drag.enabled ? "Alt+ArrowUp Alt+ArrowDown" : undefined
                     }
                     onPointerDown={(event) => drag.start(event, id)}
                   />
@@ -694,8 +689,7 @@ function AccountList({
   );
 }
 
-// An account's own menu, on a right-click, a long press or the keyboard's
-// menu key. A click still opens its register, and dragging still moves it.
+// A right-click manages the account. A click still opens its register.
 function AccountMenu({
   item,
   enabled,
