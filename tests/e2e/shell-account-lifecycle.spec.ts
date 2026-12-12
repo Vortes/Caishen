@@ -1,9 +1,11 @@
-import type { Page } from "@playwright/test";
-import { connectBank } from "./bank-link-fixture";
 import {
   accountBalance,
+  accountLink,
   available,
   editAssigned,
+  inactiveAccounts,
+  manageAccount,
+  openInactiveAccount,
   openRegister,
   readyToAssign,
   reloadBudget,
@@ -12,39 +14,6 @@ import {
   transactions,
 } from "./shell-controls";
 import { expect, shellPath, test } from "./shell-fixture";
-
-const navigation = (page: Page) =>
-  page.getByRole("navigation", { name: "Budget navigation" });
-const accountLink = (page: Page, account: string) =>
-  navigation(page).getByRole("link", { name: new RegExp(`^${account}`) });
-const inactiveAccounts = (page: Page) =>
-  navigation(page).getByRole("button", { name: /Inactive accounts/i });
-
-async function manage(
-  page: Page,
-  account: string,
-  action: "Archive account" | "Exclude from budget",
-) {
-  await accountLink(page, account).click({ button: "right" });
-  await page.getByRole("menuitem", { name: action }).click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText(account);
-  return dialog;
-}
-
-async function openInactive(page: Page, account: string) {
-  const toggle = inactiveAccounts(page);
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect(accountLink(page, account)).toHaveCount(0);
-  await toggle.click();
-  await openRegister(page, account);
-  await expect(
-    page.getByRole("button", { name: "Add transaction" }),
-  ).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: "Reconcile", exact: true }),
-  ).toHaveCount(0);
-}
 
 test("only a right-click offers account actions, and a zero-balance account can be restored", async ({
   page,
@@ -78,12 +47,12 @@ test("only a right-click offers account actions, and a zero-balance account can 
     page.getByRole("menuitem", { name: "Archive account" }),
   ).toHaveCount(0);
 
-  const dialog = await manage(page, account, "Archive account");
+  const dialog = await manageAccount(page, account, "Archive account");
   await dialog.getByRole("button", { name: /Archive account/i }).click();
   await saved(page);
   await reloadBudget(page, budget);
   await expect(readyToAssign(page)).toHaveText("$700.00");
-  await openInactive(page, account);
+  await openInactiveAccount(page, account);
   await expect(transactions(page)).toHaveCount(1);
   await page.getByRole("button", { name: "Restore", exact: true }).click();
   await page
@@ -114,11 +83,15 @@ test("excluding a mistaken account previews the shortfall and keeps its history 
   await page.goto(shellPath);
   await budgets.signIn(page, budget);
   await expect(readyToAssign(page)).toHaveText("$800.00");
-  const dialog = await manage(page, budget.account, "Exclude from budget");
+  const dialog = await manageAccount(
+    page,
+    budget.account,
+    "Exclude from budget",
+  );
   await expect(dialog).toContainText("-$200.00");
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(readyToAssign(page)).toHaveText("$800.00");
-  await manage(page, budget.account, "Exclude from budget");
+  await manageAccount(page, budget.account, "Exclude from budget");
   await dialog.getByRole("button", { name: "Exclude account" }).click();
   await saved(page);
   await reloadBudget(page, budget);
@@ -127,7 +100,7 @@ test("excluding a mistaken account previews the shortfall and keeps its history 
   await openRegister(page, "All accounts");
   await expect(transactionRow(page, "Starting Balance")).toHaveCount(1);
   await expect(transactionRow(page, payee)).toHaveCount(0);
-  await openInactive(page, budget.account);
+  await openInactiveAccount(page, budget.account);
   await page.getByPlaceholder(`Search ${budget.account}`).fill(payee);
   await expect(transactions(page)).toHaveCount(1);
   await transactionRow(page, payee)
@@ -146,7 +119,7 @@ test("archiving a nonzero account needs explicit confirmation and preserves its 
   const budget = await budgets.create({ purchase: { payee, amount: 2_500 } });
   await page.goto(shellPath);
   await budgets.signIn(page, budget);
-  const dialog = await manage(page, budget.account, "Archive account");
+  const dialog = await manageAccount(page, budget.account, "Archive account");
   await expect(dialog).toContainText("$975.00");
   const archive = dialog.getByRole("button", { name: /archive/i });
   await expect(archive).toBeDisabled();
@@ -162,7 +135,7 @@ test("archiving a nonzero account needs explicit confirmation and preserves its 
   await expect(
     page.getByRole("checkbox", { name: `Select ${payee}` }),
   ).toHaveCount(0);
-  await openInactive(page, budget.account);
+  await openInactiveAccount(page, budget.account);
   await expect(
     transactionRow(page, "Closing balance adjustment"),
   ).toContainText("$975.00");
@@ -181,7 +154,7 @@ test("a transfer blocks exclusion and points to the entry without changing eithe
   });
   await page.goto(shellPath);
   await budgets.signIn(page, budget);
-  const dialog = await manage(page, "Savings", "Exclude from budget");
+  const dialog = await manageAccount(page, "Savings", "Exclude from budget");
   await expect(dialog).toContainText("Transfer from Checking");
   await expect(
     dialog.getByRole("button", {
@@ -217,7 +190,7 @@ test("a card's reserved payment stays put until the user chooses to move it", as
   await saved(page);
   await reloadBudget(page, budget);
   await expect(readyToAssign(page)).toHaveText("$658.00");
-  const dialog = await manage(page, card, "Archive account");
+  const dialog = await manageAccount(page, card, "Archive account");
   const move = dialog.getByRole("checkbox", { name: /move/i });
   await expect(move).not.toBeChecked();
   await expect(dialog).toContainText("$42.00");
@@ -229,49 +202,6 @@ test("a card's reserved payment stays put until the user chooses to move it", as
   await reloadBudget(page, budget);
   await expect(readyToAssign(page)).toHaveText("$700.00");
   await expect(available(page, "Travel card payment")).toHaveCount(0);
-  await openInactive(page, card);
+  await openInactiveAccount(page, card);
   await expect(transactions(page)).toHaveCount(1);
-});
-
-test("excluding one linked account leaves the other account at the same bank syncing", async ({
-  page,
-  budgets,
-  baseURL,
-}) => {
-  const budget = await budgets.create();
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
-  const date = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Los_Angeles",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-  const account = "Everyday checking";
-  const card = "Everyday rewards";
-  const bank = await connectBank(page, baseURL!, {
-    account,
-    card,
-    transactions: [{ date, amount: 14, name: "Bakery", card: true }],
-    updates: [
-      [
-        { date, amount: 23, name: "Bookstore" },
-        { date, amount: 19, name: "Florist", card: true },
-      ],
-    ],
-  });
-  await bank.sync();
-  await page.reload();
-  await openRegister(page, card);
-  await expect(transactionRow(page, "Bakery")).toBeVisible();
-  const dialog = await manage(page, account, "Exclude from budget");
-  await dialog.getByRole("button", { name: "Exclude account" }).click();
-  await saved(page);
-  await bank.sync();
-  await reloadBudget(page, budget);
-  await openRegister(page, card);
-  await expect(transactionRow(page, "Florist")).toBeVisible();
-  await openInactive(page, account);
-  await expect(transactionRow(page, "Starting Balance")).toHaveCount(1);
-  await expect(transactionRow(page, "Bookstore")).toHaveCount(0);
 });

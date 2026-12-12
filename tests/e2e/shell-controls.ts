@@ -138,3 +138,38 @@ async function budgetNavigation(page: Page) {
       .click();
   return navigation;
 }
+
+const accountNavigation = (page: Page) =>
+  page.getByRole("navigation", { name: "Budget navigation" });
+export const accountLink = (page: Page, account: string) =>
+  accountNavigation(page).getByRole("link", {
+    name: new RegExp(`^${account}`),
+  });
+export const inactiveAccounts = (page: Page) =>
+  accountNavigation(page).getByRole("button", { name: /Inactive accounts/i });
+
+export async function manageAccount(
+  page: Page,
+  account: string,
+  action: "Archive account" | "Exclude from budget",
+) {
+  await accountLink(page, account).click({ button: "right" });
+  await page.getByRole("menuitem", { name: action }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(account);
+  return dialog;
+}
+
+export async function openInactiveAccount(page: Page, account: string) {
+  const toggle = inactiveAccounts(page);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(accountLink(page, account)).toHaveCount(0);
+  await toggle.click();
+  await openRegister(page, account);
+  await expect(
+    page.getByRole("button", { name: "Add transaction" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Reconcile", exact: true }),
+  ).toHaveCount(0);
+}
