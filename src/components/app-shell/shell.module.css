@@ -1567,6 +1567,14 @@ button.actionItem:disabled {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+.empty .signIn {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--size-row-lg);
+}
+.empty .signIn:hover {
+  color: var(--text-primary);
+}
 .empty > .spin {
   color: var(--text-tertiary);
   animation: spin 900ms linear infinite;

@@ -8,16 +8,19 @@ import middleware from "~/middleware";
 
 type Session = { userId: string | null };
 
+const session = vi.hoisted(() => vi.fn<() => Promise<Session>>());
+
 vi.mock("@clerk/nextjs/server", () => ({
   clerkMiddleware:
     (
       handle?: (auth: () => Promise<Session>, request: NextRequest) => unknown,
     ) =>
     (request: NextRequest) =>
-      handle?.(async () => ({ userId: "owner" }), request),
+      handle?.(session, request),
 }));
 
 test("opening home while signed in opens the live app with the requested month", async () => {
+  session.mockResolvedValue({ userId: "owner" });
   const request = new NextRequest("https://curate.is/?month=2026-09");
   const response = await middleware(request, {} as NextFetchEvent);
   expect(response?.status).toBe(307);
@@ -26,22 +29,51 @@ test("opening home while signed in opens the live app with the requested month",
   );
 });
 
-test("the initial app HTML shows the sign-in check without the Plan layout", async () => {
+async function initialApp(path: string, userId: string | null) {
+  session.mockResolvedValue({ userId });
+  const request = new NextRequest(new URL(path, "https://curate.is"));
+  const response = await middleware(request, {} as NextFetchEvent);
+  const destination = new URL(
+    response?.headers.get("x-middleware-rewrite") ?? request.url,
+  );
+  const section = destination.pathname.split("/").slice(2);
   // When Next prerenders /app, the path is known but the query string
   // suspends until the browser takes over.
-  vi.spyOn(navigation, "usePathname").mockReturnValue("/app");
+  vi.spyOn(navigation, "usePathname").mockReturnValue(destination.pathname);
   const pending = new Promise<never>(() => undefined);
   vi.spyOn(navigation, "useSearchParams").mockImplementation(
     function useSearchParams() {
       return use(pending);
     },
   );
-  const page = await AppPage({ params: Promise.resolve({}) });
+  const page = await AppPage({ params: Promise.resolve({ section }) });
   const html = renderToStaticMarkup(page);
-  const body = new DOMParser().parseFromString(html, "text/html").body;
+  return new DOMParser().parseFromString(html, "text/html").body;
+}
+
+test("a signed-out app request shows sign-in in the first HTML without a budget layout", async () => {
+  const body = await initialApp("/app?month=2026-09", null);
+  expect(body.querySelector('a[href^="/sign-in"]')?.textContent).toBe(
+    "Sign in",
+  );
   expect(body.textContent).not.toContain("Plan");
   expect(body.textContent).not.toContain("Ready to Assign");
-  expect(body.querySelector('[role="status"]')?.textContent).toBe(
-    "Checking sign-in…",
-  );
+  expect(body.querySelector('[aria-busy="true"]')).toBeNull();
+});
+
+test("signed-in requests start with the skeleton for the requested screen", async () => {
+  for (const [path, label] of [
+    ["/app", "Ready to Assign"],
+    ["/app/accounts", "Working balance"],
+    ["/app/settings/people", "People"],
+  ] as const) {
+    const body = await initialApp(path, "owner");
+    expect(body.querySelector('[role="status"]')?.textContent).toBe(
+      "Opening your budget…",
+    );
+    expect(body.querySelector('[aria-busy="true"]')?.textContent).toContain(
+      label,
+    );
+    expect(body.querySelector('a[href^="/sign-in"]')).toBeNull();
+  }
 });

@@ -129,6 +129,7 @@ export async function renderShell(
     };
     // Wait for the budget navigation; off for screens shown in its place.
     plan?: boolean;
+    signedInAtLaunch?: boolean;
   } = {},
 ) {
   const server =
@@ -238,7 +239,10 @@ export async function renderShell(
   const shell = () => (
     <QueryClientProvider client={queryClient}>
       <api.Provider client={client} queryClient={queryClient}>
-        <LiveAppShell key={generation} />
+        <LiveAppShell
+          key={generation}
+          signedInAtLaunch={options.signedInAtLaunch}
+        />
       </api.Provider>
     </QueryClientProvider>
   );

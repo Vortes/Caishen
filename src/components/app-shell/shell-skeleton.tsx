@@ -12,7 +12,7 @@ import {
   WalletCardsIcon,
   ZapIcon,
 } from "lucide-react";
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { useMediaQuery } from "~/components/shared/use-media-query";
 import { IconButton } from "~/components/ui/icon-button";
@@ -29,7 +29,6 @@ import {
   screenAt,
   settingsHref,
   settingsPageAt,
-  settingsReturnHref,
   SHELL_PATH,
   type Screen,
 } from "~/components/workspace/routes";
@@ -41,7 +40,7 @@ import { MonthLabel } from "./month-picker";
 import { findPalette, paletteVars } from "./palettes";
 import { ReflectSkeleton } from "./reflect/reflect-view";
 import { SpendingListSkeleton } from "./reflect/spending-list";
-import type { Settings } from "./settings";
+import { defaults, type Settings } from "./settings";
 import { Caret, SettingsNav } from "./sidebar";
 import { registerColumns, registerLayout } from "./views";
 import styles from "./shell.module.css";
@@ -81,14 +80,13 @@ const ignore = () => undefined;
 // changes when it arrives. A reload keeps its address, so the frame is the
 // screen the address names.
 export function ShellSkeleton({
-  settings,
+  settings = defaults,
   month,
 }: {
-  settings: Settings;
-  // The month being opened, like "October 2026".
-  month: string;
+  settings?: Settings;
+  // The build doesn't know the requested month or the device's clock.
+  month?: string;
 }) {
-  const search = new URLSearchParams(useSearchParams()?.toString());
   const { sidebar, inspector } = settings;
   const pathname = usePathname() ?? SHELL_PATH;
   const settingsPage = settingsPageAt(pathname);
@@ -104,7 +102,10 @@ export function ShellSkeleton({
         <ChevronLeftIcon aria-hidden />
       </IconButton>
       <span className={`${styles.monthButton} ${skeleton.month}`}>
-        <MonthLabel year={month.slice(-4)}>{month}</MonthLabel>
+        {/* The hidden sizing label needs four digits before the month is known. */}
+        <MonthLabel year={month?.slice(-4) ?? "0000"}>
+          {month ?? <Skeleton width={88} />}
+        </MonthLabel>
       </span>
       <IconButton label="Next month">
         <ChevronRightIcon aria-hidden />
@@ -323,7 +324,15 @@ export function ShellSkeleton({
                 </div>
               </div>
             </SkeletonSection>
-            <SkeletonSection title={`${month.split(" ")[0]}'s summary`}>
+            <SkeletonSection
+              title={
+                month ? (
+                  `${month.split(" ")[0]}'s summary`
+                ) : (
+                  <Skeleton width={132} />
+                )
+              }
+            >
               {["Last month", "Assigned", "Activity", "Available"].map(
                 (label) => (
                   <Property key={label} label={label}>
@@ -389,7 +398,7 @@ export function ShellSkeleton({
                 toggleLabel="Hide sidebar"
                 onToggle={ignore}
                 page={settingsPage}
-                returnHref={settingsReturnHref(search)}
+                returnHref={SHELL_PATH}
                 hrefFor={(page) => settingsHref(page, SHELL_PATH)}
                 onNavigate={ignore}
               />

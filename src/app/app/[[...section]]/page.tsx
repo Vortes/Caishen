@@ -1,10 +1,8 @@
 import { type Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
-import {
-  CheckingSignIn,
-  LiveAppShell,
-} from "~/components/app-shell/live-app-shell";
+import { LiveAppShell, SignIn } from "~/components/app-shell/live-app-shell";
+import { ShellSkeleton } from "~/components/app-shell/shell-skeleton";
 import SuperJSON from "superjson";
 import { clientBuild } from "~/components/sync/trpc-transport";
 import { TRPCReactProvider } from "~/trpc/react";
@@ -13,6 +11,7 @@ import {
   screenAt,
   settingsPageAt,
   SHELL_PATH,
+  SIGNED_OUT_SHELL_PATH,
 } from "~/components/workspace/routes";
 
 export const metadata: Metadata = {
@@ -21,15 +20,13 @@ export const metadata: Metadata = {
 };
 
 export function generateStaticParams() {
-  return fixedShellPaths.map((path) => ({
+  return [...fixedShellPaths, SIGNED_OUT_SHELL_PATH].map((path) => ({
     section: path.slice(SHELL_PATH.length).split("/").filter(Boolean),
   }));
 }
 
-// All shell addresses share the same budget client and saved layout. The
-// document is static: it says nothing about who is opening it or the query
-// they opened it with, so it is the same for everyone, comes from a cache,
-// and never waits on the server. The shell reads both in the browser.
+// Middleware selects a document. Neither variant contains an identity or
+// budget data, and the signed-out one starts no budget requests.
 export default async function AppPage({
   params,
 }: {
@@ -40,18 +37,22 @@ export default async function AppPage({
     SHELL_PATH,
     ...(section ?? []).map(encodeURIComponent),
   ].join("/");
-  if (!screenAt(pathname) && !settingsPageAt(pathname)) notFound();
+  const signedOut = pathname === SIGNED_OUT_SHELL_PATH;
+  if (!signedOut && !screenAt(pathname) && !settingsPageAt(pathname))
+    notFound();
   return (
     <>
-      <script
-        id="budget-start"
-        data-build={clientBuild}
-        data-overview={SuperJSON.stringify(undefined)}
-        dangerouslySetInnerHTML={{ __html: process.env.CAISHEN_BOOT! }}
-      />
-      <Suspense fallback={<CheckingSignIn />}>
+      {!signedOut && (
+        <script
+          id="budget-start"
+          data-build={clientBuild}
+          data-overview={SuperJSON.stringify(undefined)}
+          dangerouslySetInnerHTML={{ __html: process.env.CAISHEN_BOOT! }}
+        />
+      )}
+      <Suspense fallback={signedOut ? <SignIn /> : <ShellSkeleton />}>
         <TRPCReactProvider>
-          <LiveAppShell />
+          <LiveAppShell signedInAtLaunch={!signedOut} />
         </TRPCReactProvider>
       </Suspense>
     </>

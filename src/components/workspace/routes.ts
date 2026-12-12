@@ -1,4 +1,6 @@
 export const SHELL_PATH = "/app";
+// Middleware serves this document at the original address when signed out.
+export const SIGNED_OUT_SHELL_PATH = `${SHELL_PATH}/signed-out`;
 const SETTINGS_PATH = `${SHELL_PATH}/settings`;
 
 export type Screen =
