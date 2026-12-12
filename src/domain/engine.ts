@@ -73,6 +73,7 @@ import { keepsCardRules, personRole } from "./person-role";
 import { foldAssignments, type ChangeSet } from "./rows";
 import {
   archiveAdjustmentIssue,
+  countsInBudget,
   inactiveAccountMessage,
   statusBlockersIssue,
   statusChangeIssue,
@@ -1877,7 +1878,7 @@ function cashPosition(
 ): { cash: number; readyToAssign: number } {
   const cash = sum(
     budget.accounts
-      .filter((account) => account.kind === "cash")
+      .filter((account) => account.kind === "cash" && countsInBudget(account))
       .map((account) => accounts.get(account.id)!.balance),
   );
   const allocated = sum(
@@ -1885,7 +1886,7 @@ function cashPosition(
   );
   const positiveCardBalances = sum(
     budget.accounts
-      .filter((account) => account.kind === "credit")
+      .filter((account) => account.kind === "credit" && countsInBudget(account))
       .map((account) => Math.max(0, accounts.get(account.id)!.balance)),
   );
   const currentCashOverspending = sum(
@@ -2195,7 +2196,9 @@ function replay(
         );
       else
         accountState.inflows = safe(accountState.inflows + transaction.amount);
-      if (account.kind === "tracking") continue;
+      // An excluded account's register keeps its balance, but none of its
+      // activity reaches the budget.
+      if (account.kind === "tracking" || !countsInBudget(account)) continue;
       if (
         transaction.kind === "transfer" &&
         account.kind === "credit" &&
@@ -2741,7 +2744,7 @@ function replay(
   for (const account of budget.accounts) {
     const state = accounts.get(account.id)!;
     state.shortfall =
-      account.kind === "credit"
+      account.kind === "credit" && countsInBudget(account)
         ? Math.max(0, -state.balance - Math.max(0, state.reserve))
         : 0;
   }
@@ -3080,7 +3083,8 @@ function projectAccountingState(
   for (const transaction of budget.transactions.filter(active)) {
     if (
       transaction.expenseMonth !== month ||
-      getAccount(budget, transaction.accountId).kind === "tracking"
+      getAccount(budget, transaction.accountId).kind === "tracking" ||
+      !countsInBudget(getAccount(budget, transaction.accountId))
     )
       continue;
     if (transaction.kind === "income" && transaction.status === "posted")

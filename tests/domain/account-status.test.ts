@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  addMember,
   createBook,
   executeWithChanges,
   projectBook,
@@ -8,6 +9,7 @@ import {
   type Command,
 } from "../../src/domain/engine";
 import { executeRevert, toRowSet } from "../../src/domain/change-sets";
+import { withPeople } from "../../src/domain/people";
 import { bookToRows, type ChangeSet } from "../../src/domain/rows";
 import { accountStatusBlockers } from "../../src/domain/account-status";
 import {
@@ -22,7 +24,7 @@ type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 // all cleared. Food holds $100.00 and a cleared $40.00 grocery run came out
 // of Checking.
 function budget() {
-  let book: Book = createBook("alan", "Alan", month);
+  let book: Book = createBook("alan", "Alan", "2026-09");
   let sequence = 0;
   const changeSets: ChangeSet[] = [];
   const run = (command: WithoutId<Command>) => {
@@ -547,4 +549,351 @@ void test("undo never rewrites an archived account's records, but can undo the a
   assert.ok(
     !setup.view().budget.transactions.some((item) => item.id === "closing"),
   );
+});
+
+void test("excluding an account takes all its activity out of the budget, in every month, and keeps its register", () => {
+  const setup = budget();
+  setup.run({
+    type: "transaction.upsert",
+    transactionId: "september-dinner",
+    accountId: "savings",
+    date: "2026-09-20",
+    amount: -2_000,
+    payee: "Bistro",
+    categoryId: "food",
+    status: "posted",
+  });
+  setup.run({
+    type: "transaction.upsert",
+    transactionId: "savings-dinner",
+    accountId: "savings",
+    date: "2026-10-03",
+    amount: -5_000,
+    payee: "Bistro",
+    categoryId: "food",
+    status: "posted",
+  });
+  const before = setup.view();
+  assert.equal(before.cash, 139_000);
+  assert.equal(before.readyToAssign, 138_000);
+
+  setup.run({
+    type: "account.status",
+    accountId: "savings",
+    status: "excluded",
+    date: "2026-10-07",
+  });
+
+  const after = setup.view();
+  assert.equal(setup.account("savings").inactive, "excluded");
+  assert.equal(setup.account("savings").balance, 43_000);
+  assert.equal(after.cash, 96_000);
+  // Food keeps its $100.00 less Checking's $40.00, and September's dinner
+  // no longer overspent it.
+  assert.equal(setup.category("food")!.activity, -4_000);
+  assert.equal(setup.category("food")!.available, 6_000);
+  assert.equal(after.readyToAssign, 90_000);
+  assert.equal(after.personalSpending, 4_000);
+  assert.equal(
+    projectBook(setup.book(), "alan", "2026-09").personalSpending,
+    0,
+  );
+  assert.deepEqual(after.budget.transactions, before.budget.transactions);
+  assert.deepEqual(after.budget.assignments, before.budget.assignments);
+});
+
+void test("an account linked to other records can't be excluded, and nothing is changed to make it so", () => {
+  const setup = budget();
+  setup.run({ type: "person.add", accountId: "mom", name: "Mom" });
+  setup.run({
+    type: "account.add",
+    accountId: "visa",
+    name: "Visa",
+    kind: "credit",
+    openingBalance: -10_000,
+  });
+  setup.run({
+    type: "loan.add",
+    loanId: "car",
+    categoryId: "car-payment",
+    name: "Car loan",
+    principal: 1_000_000,
+    annualRateBps: 500,
+    minimumPayment: 30_000,
+    variable: false,
+    effectiveDate: "2026-09-01",
+  });
+  const savings = { accountId: "savings", status: "posted" as const };
+  setup.run({
+    ...savings,
+    type: "transaction.upsert",
+    transactionId: "to-checking",
+    transferAccountId: "checking",
+    date: "2026-10-02",
+    amount: -1_000,
+    payee: "Transfer",
+  });
+  setup.run({
+    ...savings,
+    type: "transaction.upsert",
+    transactionId: "visa-payment",
+    transferAccountId: "visa",
+    date: "2026-10-02",
+    amount: -2_000,
+    payee: "Payment",
+  });
+  setup.run({
+    ...savings,
+    type: "transaction.upsert",
+    transactionId: "car-payment",
+    loanId: "car",
+    interest: 500,
+    date: "2026-10-02",
+    amount: -3_000,
+    payee: "Car loan",
+  });
+  setup.run({
+    ...savings,
+    type: "transaction.upsert",
+    transactionId: "noodles",
+    date: "2026-10-03",
+    amount: -1_000,
+    payee: "Noodles",
+    counterpartyShare: { accountId: "mom", amount: 1_000 },
+    recordedAt: "2026-10-03T12:00:00Z",
+  });
+  setup.run({
+    ...savings,
+    type: "transaction.upsert",
+    transactionId: "market",
+    date: "2026-10-04",
+    amount: -3_000,
+    payee: "Market",
+    lines: [
+      { lineId: "mine", categoryId: "food", amount: -2_000 },
+      {
+        lineId: "moms",
+        categoryId: "food",
+        amount: -1_000,
+        counterpartyShare: { accountId: "mom", amount: 1_000 },
+      },
+    ],
+    recordedAt: "2026-10-04T12:00:00Z",
+  });
+  setup.run({
+    type: "counterparty.receive",
+    counterpartyAccountId: "mom",
+    cashAccountId: "savings",
+    date: "2026-10-05",
+    amount: 500,
+    recordedAt: "2026-10-05T12:00:00Z",
+  });
+  setup.run({
+    ...savings,
+    type: "transaction.upsert",
+    transactionId: "plain",
+    date: "2026-10-05",
+    amount: -700,
+    payee: "Cafe",
+    categoryId: "food",
+  });
+  const view = setup.view();
+  const receipt = view.budget.transactions.find(
+    (item) => item.kind === "reimbursement",
+  )!;
+
+  assert.deepEqual(accountStatusBlockers(view.budget, "savings", "excluded"), [
+    { transactionId: "to-checking", reason: "Transfer with Checking" },
+    { transactionId: "visa-payment", reason: "Card payment to Visa" },
+    { transactionId: "car-payment", reason: "Payment to Car loan" },
+    { transactionId: "noodles", reason: "Shared with Mom" },
+    { transactionId: "market", reason: "Shared with Mom" },
+    { transactionId: receipt.id, reason: "Repayment from Mom" },
+  ]);
+  assert.deepEqual(
+    accountStatusBlockers(view.budget, "visa", "excluded").map(
+      (item) => item.reason,
+    ),
+    ["Card payment from Savings"],
+  );
+  assert.deepEqual(
+    accountStatusBlockers(view.budget, "savings", "archived"),
+    [],
+  );
+  const before = setup.book();
+  assert.throws(
+    () =>
+      setup.run({
+        type: "account.status",
+        accountId: "savings",
+        status: "excluded",
+        date: "2026-10-07",
+      }),
+    /Resolve 6 transactions in Savings before excluding it/,
+  );
+  assert.equal(setup.book(), before);
+});
+
+void test("a settlement leg blocks excluding its account, and the partner can't reject it once the account is archived", () => {
+  let book = withPeople(
+    addMember(createBook("alan", "Alan", month), "anna", "Anna", month),
+  );
+  for (const actor of ["alan", "anna"])
+    book = executeWithChanges(book, actor, {
+      type: "account.add",
+      id: `checking-${actor}`,
+      accountId: "checking",
+      name: "Checking",
+      kind: "cash",
+      openingBalance: 100_000,
+    }).book;
+  book = executeWithChanges(
+    book,
+    "alan",
+    {
+      type: "partner.settle",
+      id: "settle",
+      settlementId: "venmo",
+      method: "Venmo",
+      legs: [
+        {
+          userId: "anna",
+          accountId: "checking",
+          date: "2026-10-12",
+          amount: -5_000,
+          payee: "Venmo to Alan",
+          providerId: "anna-payment",
+        },
+        {
+          userId: "alan",
+          accountId: "checking",
+          date: "2026-10-12",
+          amount: 5_000,
+          payee: "Venmo from Anna",
+          providerId: "alan-deposit",
+        },
+      ],
+    },
+    "provider",
+  ).book;
+  const leg = book.budgets.alan!.transactions.find(
+    (item) => item.partnerSettlementId === "venmo",
+  )!;
+  assert.deepEqual(
+    accountStatusBlockers(book.budgets.alan!, "checking", "excluded"),
+    [{ transactionId: leg.id, reason: "Settlement with Partner" }],
+  );
+  book = executeWithChanges(book, "alan", {
+    type: "transaction.approve",
+    id: "approve",
+    transactionIds: [leg.id],
+  }).book;
+  book = executeWithChanges(book, "alan", {
+    type: "account.status",
+    id: "archive",
+    accountId: "checking",
+    status: "archived",
+    date: "2026-10-20",
+    adjustmentId: "closing",
+    adjustment: -105_000,
+  }).book;
+
+  assert.throws(
+    () =>
+      executeWithChanges(book, "anna", {
+        type: "partner.settlement.reject",
+        id: "reject",
+        settlementId: "venmo",
+        recordedAt: "2026-10-21T12:00:00.000Z",
+      }),
+    /Checking is archived, so its activity can't change. Restore it first/,
+  );
+});
+
+void test("excluding can leave Ready to Assign negative without moving any money, and restoring brings every number back", () => {
+  const setup = budget();
+  setup.run({ type: "assign", categoryId: "food", month, amount: 130_000 });
+  const before = setup.view();
+  assert.equal(before.readyToAssign, 10_000);
+  assert.throws(
+    () =>
+      setup.run({
+        type: "account.status",
+        accountId: "savings",
+        status: "excluded",
+        date: "2026-10-07",
+        adjustmentId: "closing",
+        adjustment: -50_000,
+      }),
+    /Excluding keeps the account's balance as recorded/,
+  );
+
+  setup.run({
+    type: "account.status",
+    accountId: "savings",
+    status: "excluded",
+    date: "2026-10-07",
+  });
+  assert.equal(setup.view().readyToAssign, -40_000);
+  assert.deepEqual(setup.view().budget.assignments, before.budget.assignments);
+  assert.equal(setup.category("food")!.available, 136_000);
+
+  setup.run({
+    type: "account.status",
+    accountId: "savings",
+    status: "active",
+    date: "2026-10-08",
+  });
+  const restored = setup.view();
+  assert.equal(restored.readyToAssign, before.readyToAssign);
+  assert.equal(restored.cash, before.cash);
+  assert.deepEqual(restored.categories, before.categories);
+  assert.deepEqual(restored.accounts, before.accounts);
+});
+
+// Visa came with $100.00 of debt and paid a $30.00 dinner from Food, which
+// moved $30.00 into its payment category.
+function withVisa() {
+  const setup = budget();
+  setup.run({
+    type: "account.add",
+    accountId: "visa",
+    name: "Visa",
+    kind: "credit",
+    openingBalance: -10_000,
+  });
+  setup.run({
+    type: "transaction.upsert",
+    transactionId: "visa-dinner",
+    accountId: "visa",
+    date: "2026-10-04",
+    amount: -3_000,
+    payee: "Bistro",
+    categoryId: "food",
+    status: "posted",
+  });
+  return setup;
+}
+
+void test("excluding a card gives its purchases' money back to their categories and leaves its debt out of the budget", () => {
+  const setup = withVisa();
+  const before = setup.view();
+  assert.equal(setup.category("food")!.available, 3_000);
+  assert.equal(setup.category("card:visa")!.available, 3_000);
+  assert.equal(setup.account("visa").shortfall, 10_000);
+
+  setup.run({
+    type: "account.status",
+    accountId: "visa",
+    status: "excluded",
+    date: "2026-10-07",
+  });
+
+  assert.equal(setup.category("food")!.available, 6_000);
+  assert.equal(setup.category("food")!.activity, -4_000);
+  assert.equal(setup.account("visa").balance, -13_000);
+  assert.equal(setup.account("visa").shortfall, 0);
+  assert.equal(setup.account("visa").reserve, 0);
+  assert.equal(setup.view().readyToAssign, before.readyToAssign);
+  assert.equal(setup.view().personalSpending, 4_000);
 });

@@ -1,5 +1,7 @@
 import { isCleared } from "./cleared";
-import type { Account, Budget } from "./engine";
+import { counterpartyLines } from "./counterparty";
+import type { Account, Budget, Transaction } from "./engine";
+import { isTransfer, transferCounterparts } from "./transfers";
 import type { ChangeSet } from "./rows";
 import { isPersonalLedger, type AccountingState } from "./shared-ledger";
 
@@ -47,40 +49,79 @@ export function statusChangeIssue(
       : null;
   if (current !== "active")
     return `Restore ${account.name} before ${verbs[status]} it`;
+  if (status === "excluded" && extras.adjustment)
+    return "Excluding keeps the account's balance as recorded";
   return null;
 }
 
 export type AccountStatusBlocker = { transactionId: string; reason: string };
 
+type BlockerBudget = Pick<Budget, "transactions" | "accounts" | "loans">;
+
 /**
  * The recorded transactions that keep an account from changing to the
  * status, each with what the user has to resolve. Archiving waits for
- * activity the bank hasn't finished or the user hasn't approved. Bank
- * imports not yet recorded are the bank connection's to check.
+ * activity the bank hasn't finished or the user hasn't approved. Excluding
+ * waits for every link to another record, since taking the account out of
+ * the budget would change that record's numbers too. Bank imports not yet
+ * recorded are the bank connection's to check.
  */
 export function accountStatusBlockers(
-  budget: Pick<Budget, "transactions">,
+  budget: BlockerBudget,
   accountId: string,
   status: AccountStatus,
 ): AccountStatusBlocker[] {
-  if (status !== "archived") return [];
+  if (status === "active") return [];
+  const reasonFor = status === "archived" ? unfinished : link(budget);
   return budget.transactions.flatMap((transaction) => {
     if (transaction.removed || transaction.accountId !== accountId) return [];
-    const reason =
-      transaction.status === "pending"
-        ? "Still pending at the bank"
-        : !isCleared(transaction)
-          ? "Not cleared yet"
-          : !transaction.reviewed
-            ? "Not approved yet"
-            : null;
+    const reason = reasonFor(transaction);
     return reason ? [{ transactionId: transaction.id, reason }] : [];
   });
 }
 
+// What archiving waits for on one of the account's transactions.
+function unfinished(transaction: Transaction): string | null {
+  if (transaction.status === "pending") return "Still pending at the bank";
+  if (!isCleared(transaction)) return "Not cleared yet";
+  if (!transaction.reviewed) return "Not approved yet";
+  return null;
+}
+
+// The other record one of the account's transactions is linked to.
+const link =
+  (budget: BlockerBudget) =>
+  (transaction: Transaction): string | null => {
+    const name = (id: string | undefined) =>
+      budget.accounts.find((account) => account.id === id)?.name;
+    if (transaction.partnerSettlementId)
+      return `Settlement with ${name(transaction.linkedCounterpartyAccountId) ?? "your partner"}`;
+    if (isTransfer(transaction)) {
+      const other =
+        name(transferCounterparts(budget, transaction)[0]?.accountId) ??
+        "another account";
+      return transaction.kind === "card-payment"
+        ? `Card payment ${transaction.amount < 0 ? "to" : "from"} ${other}`
+        : `Transfer with ${other}`;
+    }
+    if (transaction.kind === "loan-payment") {
+      const loan = budget.loans.find((item) =>
+        item.payments.some((payment) => payment.id === transaction.linkedId),
+      );
+      return `Payment to ${loan?.name ?? "a loan"}`;
+    }
+    if (transaction.linkedCounterpartyAccountId)
+      return `Repayment from ${name(transaction.linkedCounterpartyAccountId) ?? "a person"}`;
+    const share = counterpartyLines(transaction).find(
+      (line) => line.counterpartyShare,
+    )?.counterpartyShare;
+    if (share) return `Shared with ${name(share.accountId) ?? "a person"}`;
+    return null;
+  };
+
 /** The refusal for an account whose transactions block the status. */
 export function statusBlockersIssue(
-  budget: Pick<Budget, "transactions">,
+  budget: BlockerBudget,
   account: Pick<Account, "id" | "name">,
   status: AccountStatus,
 ): string | null {
@@ -173,3 +214,11 @@ export function archiveAdjustmentIssue(
     ? null
     : `${account.name} now holds ${dollars(balance)}. Review the balance adjustment before archiving it`;
 }
+
+/**
+ * Whether an account's activity counts in the budget: everything but an
+ * excluded account, whose register is kept apart from cash, Ready to
+ * Assign, categories and spending.
+ */
+export const countsInBudget = (account: Pick<Account, "inactive">) =>
+  account.inactive !== "excluded";
