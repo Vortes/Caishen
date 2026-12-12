@@ -1,6 +1,9 @@
 import type { View } from "~/components/budget/types";
 import { partnerAccountOf } from "~/domain/partner-ledger";
-import { classifyRegisterEntry } from "~/domain/register-entry";
+import {
+  classifyRegisterEntry,
+  needsPurchaseCategory,
+} from "~/domain/register-entry";
 import { bankImportNeedsReview } from "~/lib/bank-import-review";
 import { importCategory, type BankImport } from "./import-draft";
 
@@ -26,7 +29,7 @@ export function transactionNeedsReview(
   if (!("kind" in item)) return bankImportNeedsReview(item);
   return (
     !item.reviewed ||
-    classifyRegisterEntry(view.budget, item).fields.needsCategory ||
+    needsPurchaseCategory(item, view.budget.accounts) ||
     // A settlement with a former partner stays as it was when they parted.
     Boolean(
       item.partnerSettlementId &&

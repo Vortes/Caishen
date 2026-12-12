@@ -1,6 +1,12 @@
 "use client";
 
 import { useUser } from "@clerk/nextjs";
+import { useEffect, useState } from "react";
+import {
+  rememberedFaces,
+  rememberedUser,
+  rememberFaces,
+} from "~/components/auth/remembered-user";
 import { profileImageUrl } from "./profile-image";
 import styles from "./shell.module.css";
 
@@ -34,12 +40,26 @@ export function UserAvatar({
   size?: "badge" | "large";
 }) {
   const { user } = useUser();
-  const name = user?.fullName ?? user?.primaryEmailAddress?.emailAddress;
+  // Until Clerk has loaded, the person it last confirmed here, whose budget
+  // is already on screen.
+  const [remembered] = useState(() => rememberedFaces(rememberedUser()));
+  const name = user
+    ? (user.fullName ?? user.primaryEmailAddress?.emailAddress ?? null)
+    : remembered.name;
+  const imageUrl = user
+    ? user.hasImage
+      ? user.imageUrl
+      : null
+    : remembered.imageUrl;
+  const userId = user?.id;
+  useEffect(() => {
+    if (userId) rememberFaces(userId, { name, imageUrl });
+  }, [userId, name, imageUrl]);
   const initial = (name ?? fallback).trim().charAt(0).toUpperCase() || "C";
   const pixels = size === "large" ? 48 : 20;
   return (
     <span className={styles.avatar} data-size={size} aria-hidden>
-      {user?.hasImage ? <Photo src={user.imageUrl} pixels={pixels} /> : initial}
+      {imageUrl ? <Photo src={imageUrl} pixels={pixels} /> : initial}
     </span>
   );
 }

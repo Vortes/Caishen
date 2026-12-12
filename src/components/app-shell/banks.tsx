@@ -289,6 +289,7 @@ function useBanks() {
 export function BanksPopover() {
   const banks = useBanks();
   const [open, setOpen] = useState(false);
+  const warningId = useId();
   const attention = banks.connections.some(needsAttention);
   return (
     <Popover
@@ -298,6 +299,7 @@ export function BanksPopover() {
           type="button"
           className={styles.trigger}
           aria-busy={banks.opening || undefined}
+          aria-describedby={attention ? warningId : undefined}
         >
           {/* Plaid opens from inside the popover, which closes first, so the
               trigger carries the wait. */}
@@ -316,11 +318,12 @@ export function BanksPopover() {
           )}
           Banks
           {attention && (
-            <span
-              className={styles.warningDot}
-              role="img"
-              aria-label="A bank needs attention"
-            />
+            <>
+              <span className={styles.warningDot} aria-hidden />
+              <span id={warningId} hidden>
+                A bank needs attention
+              </span>
+            </>
           )}
         </button>
       }

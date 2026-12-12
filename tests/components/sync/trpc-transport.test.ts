@@ -1,7 +1,9 @@
 import { createTRPCClient } from "@trpc/client";
 import { TRPCError } from "@trpc/server";
+import SuperJSON from "superjson";
 import { ZodError } from "zod";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { startBudget } from "~/components/sync/startup";
 import {
   clientBuild,
   serverOperation,
@@ -35,6 +37,166 @@ const food = (id: string, amount: number) => ({
   categoryId: "food",
   month: "2026-10",
   amount,
+});
+
+// A startup response from the signed-in API identifies the viewer even on a refusal.
+function identifiedFetch(
+  server: FakeServer,
+  viewer: string,
+  handlers?: Handlers,
+): typeof fetch {
+  const serve = componentFetch(server, viewer, handlers);
+  return async (address, init) => {
+    const response = await serve(address, init);
+    response.headers.set("x-caishen-viewer", viewer);
+    return response;
+  };
+}
+
+test("a static Plan reuses the first download only for the viewer the server identified", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const server = new FakeServer(household());
+  for (const viewer of ["alex", "jordan", null]) {
+    const startup = startBudget({
+      url,
+      clientBuild,
+      fetch: viewer
+        ? identifiedFetch(server, viewer)
+        : componentFetch(server, "jordan"),
+    });
+    const fetch = vi.fn(componentFetch(server, "alex"));
+    const client = createTRPCClient<AppRouter>({
+      links: appLinks({ url, fetch, startup, userId: "alex" }),
+    });
+    const input = { since: null, clientBuild };
+    const first = await trpcTransport(client).pull(input);
+    expect(first.rows).toEqual(server.pull("alex", input).rows);
+    expect(fetch).toHaveBeenCalledTimes(viewer === "alex" ? 0 : 1);
+  }
+});
+
+test("remembering a viewer never authorizes an unmarked download", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const server = new FakeServer(household());
+  const startup = startBudget({
+    userId: "alex",
+    clientBuild,
+    url,
+    fetch: componentFetch(server, "jordan"),
+  });
+  const client = createTRPCClient<AppRouter>({
+    links: appLinks({
+      url,
+      startup,
+      userId: "alex",
+      fetch: componentFetch(server, "alex"),
+    }),
+  });
+  const input = { since: null, clientBuild };
+  const result = await trpcTransport(client).pull(input);
+  expect(result.rows).toEqual(server.pull("alex", input).rows);
+});
+
+test("a remembered account cannot send a pull when sign-in confirms someone else", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const fetch = vi.fn(componentFetch(new FakeServer(household()), "jordan"));
+  const client = createTRPCClient<AppRouter>({
+    links: appLinks({
+      url,
+      fetch,
+      userId: "alex",
+      ready: () => Promise.reject(new Error("Signed in as another person")),
+    }),
+  });
+  await expect(
+    client.sync.pull.query({ since: 1, clientBuild }),
+  ).rejects.toThrow("Signed in as another person");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("the first pull uses the download already started for this browser exactly once", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const fetch = vi.fn(identifiedFetch(new FakeServer(household()), "alex"));
+  const startup = startBudget({ userId: "alex", clientBuild, url, fetch });
+  // The app hasn't mounted or requested a pull yet.
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  const client = createTRPCClient<AppRouter>({
+    links: appLinks({ url, fetch, startup, userId: "alex" }),
+  });
+  const transport = trpcTransport(client);
+  const first = await transport.pull({ since: null, clientBuild });
+  expect(first.rows.length).toBeGreaterThan(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await transport.pull({ since: null, clientBuild });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test("switching accounts discards the earlier download even if the first person returns", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const server = new FakeServer(household());
+  const fetch = vi.fn(identifiedFetch(server, "alex"));
+  const startup = startBudget({ userId: "alex", clientBuild, url, fetch });
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  const pull = (userId: string) => {
+    const client = createTRPCClient<AppRouter>({
+      links: appLinks({
+        url,
+        userId,
+        startup,
+        fetch: componentFetch(server, userId),
+      }),
+    });
+    return trpcTransport(client).pull({ since: null, clientBuild });
+  };
+  const other = await pull("jordan");
+  expect(other.rows).toEqual(
+    server.pull("jordan", { since: null, clientBuild }).rows,
+  );
+  server.act("alex", food("new", 1_000));
+  expect((await pull("alex")).revision).toBe(1);
+});
+
+test("the first pull reports an early server refusal without repeating the request", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const fetch = vi.fn(
+    identifiedFetch(new FakeServer(household()), "alex", {
+      "sync.pull": () => {
+        throw new SyncError("noBudget", "Create a budget first.");
+      },
+    }),
+  );
+  const startup = startBudget({ userId: "alex", clientBuild, url, fetch });
+  const client = createTRPCClient<AppRouter>({
+    links: appLinks({ url, fetch, startup, userId: "alex" }),
+  });
+  await expect(
+    trpcTransport(client).pull({ since: null, clientBuild }),
+  ).rejects.toMatchObject({ kind: "noBudget" });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test("the bank overview starts alongside the first pull and reaches the app without another request", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const fetch = vi.fn(identifiedFetch(new FakeServer(household()), "alex"));
+  const startup = startBudget({
+    userId: "alex",
+    clientBuild,
+    url,
+    fetch,
+    overview: SuperJSON.stringify(undefined),
+  });
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  const client = createTRPCClient<AppRouter>({
+    links: appLinks({ url, fetch, startup, userId: "alex" }),
+  });
+  await expect(client.budget.overview.query()).resolves.toMatchObject({
+    status: "ready",
+  });
+  const first = await trpcTransport(client).pull({ since: null, clientBuild });
+  expect(first.rows.length).toBeGreaterThan(0);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await client.budget.overview.query();
+  expect(fetch).toHaveBeenCalledTimes(3);
 });
 
 test("the server reads this browser's build and turns away a build older than its minimum format", async () => {

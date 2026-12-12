@@ -176,7 +176,7 @@ export class SyncController {
     do {
       const page = await this.transport.pull({
         since,
-        cursor,
+        ...(cursor ? { cursor } : {}),
         clientBuild: this.options.clientBuild,
       });
       if (first && page.revision !== first.revision)

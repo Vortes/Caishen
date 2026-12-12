@@ -6,7 +6,6 @@ import {
   type StrokeVariant,
   useChartPart,
 } from "./chart-context";
-import { SeriesContext } from "./series-context";
 
 export type BarProps = {
   dataKey: string;
@@ -46,9 +45,6 @@ export function Bar({
   const band = ctx.bands[dataKey];
   if (!ctx.ready || !band) return null;
 
-  const seed = ctx.seedOf(dataKey);
-  const dimmed =
-    ctx.selectedDataKey !== null && ctx.selectedDataKey !== dataKey;
   const si = ctx.configKeys.indexOf(dataKey);
   const n = ctx.configKeys.length;
   const onClick = () =>
@@ -76,9 +72,7 @@ export function Bar({
             />
           );
         })}
-      <SeriesContext value={{ dataKey, seed, dimmed }}>
-        {children}
-      </SeriesContext>
+      {children}
     </>
   );
 }

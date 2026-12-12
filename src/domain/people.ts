@@ -12,7 +12,6 @@ import {
   type CounterpartyShare,
 } from "./engine";
 import { personKey } from "./person-name";
-import { personRole } from "./person-role";
 
 export { personKey } from "./person-name";
 
@@ -28,30 +27,6 @@ function slug(name: string): string {
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "") || "person"
   );
-}
-
-/** The people in a budget, the partner first, then in the account order. */
-export function peopleOf<
-  T extends Pick<Account, "kind" | "linkedUserId" | "closed">,
->(accounts: T[]): T[] {
-  const people = accounts.filter(isCounterparty);
-  return [
-    ...people.filter(isLinkedPerson),
-    ...people.filter((account) => !isLinkedPerson(account)),
-  ];
-}
-
-/** The person whose name is a payee's, when exactly one is. */
-export function personNamed(
-  accounts: Account[],
-  name: string,
-): Account | undefined {
-  const named = accounts.filter(
-    (account) =>
-      personRole(account) === "person" &&
-      personKey(account.name) === personKey(name),
-  );
-  return named.length === 1 ? named[0] : undefined;
 }
 
 /**

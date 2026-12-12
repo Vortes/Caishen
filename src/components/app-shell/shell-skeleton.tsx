@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useSyncExternalStore, type ReactNode } from "react";
+import { currentMonth, monthName } from "~/components/budget/format";
 import { useMediaQuery } from "~/components/shared/use-media-query";
 import { IconButton } from "~/components/ui/icon-button";
 import { Register } from "~/components/ui/register";
@@ -41,7 +42,7 @@ import { MonthLabel } from "./month-picker";
 import { findPalette, paletteVars } from "./palettes";
 import { ReflectSkeleton } from "./reflect/reflect-view";
 import { SpendingListSkeleton } from "./reflect/spending-list";
-import type { Settings } from "./settings";
+import { defaults, type Settings } from "./settings";
 import { Caret, SettingsNav } from "./sidebar";
 import { registerColumns, registerLayout } from "./views";
 import styles from "./shell.module.css";
@@ -89,9 +90,43 @@ export function ShellSkeleton({
   // The month being opened, like "October 2026".
   month: string;
 }) {
+  const search = useSearchParams();
+  return (
+    <ShellBones
+      settings={settings}
+      month={month}
+      search={new URLSearchParams(search?.toString())}
+    />
+  );
+}
+
+const noSearch = new URLSearchParams();
+
+// The skeleton as the page's static document holds it, for the moment
+// before the app's code runs. The document is the same for every person
+// and every query, so it can't know this device's layout, the month, or
+// what follows the "?"; the skeleton above takes over with all three.
+export function ShellFallback() {
+  return (
+    <ShellBones
+      settings={defaults}
+      month={monthName(currentMonth())}
+      search={noSearch}
+    />
+  );
+}
+
+function ShellBones({
+  settings,
+  month,
+  search,
+}: {
+  settings: Settings;
+  month: string;
+  search: URLSearchParams;
+}) {
   const { sidebar, inspector } = settings;
   const pathname = usePathname() ?? SHELL_PATH;
-  const search = useSearchParams();
   const settingsPage = settingsPageAt(pathname);
   const screen: Screen = screenAt(pathname) ?? { type: "plan" };
   // The month comes from the clock, and the server's render may be days old:
@@ -403,9 +438,7 @@ export function ShellSkeleton({
                 toggleLabel="Hide sidebar"
                 onToggle={ignore}
                 page={settingsPage}
-                returnHref={settingsReturnHref(
-                  new URLSearchParams(search?.toString()),
-                )}
+                returnHref={settingsReturnHref(search)}
                 hrefFor={(page) => settingsHref(page, SHELL_PATH)}
                 onNavigate={ignore}
               />

@@ -5,6 +5,7 @@ import { InvitationLink } from "~/components/partner-invite/invitation";
 import { SHELL_PATH } from "~/components/workspace/routes";
 import { db } from "~/server/db";
 import { openPartnerInvitation } from "~/server/services/partner-invites";
+import { TRPCReactProvider } from "~/trpc/react";
 
 export const metadata: Metadata = {
   title: "Invitation · Caishen",
@@ -28,24 +29,26 @@ export default async function InvitationPage({
   const invitation = await openPartnerInvitation(db, userId, token);
   if (invitation.status === "joined") redirect(SHELL_PATH);
   return (
-    <InvitationLink
-      token={token}
-      path={`/invite/${encodeURIComponent(token)}`}
-      invitation={invitation}
-      visitor={
-        userId
-          ? {
-              signedIn: true,
-              // No budget yet: setting one up accepts the invitation.
-              newcomer: !(await db.workspaceMember.findUnique({
-                where: { clerkUserId: userId },
-              })),
-            }
-          : {
-              signedIn: false,
-              signIn: (await searchParams)["sign-in"] !== undefined,
-            }
-      }
-    />
+    <TRPCReactProvider>
+      <InvitationLink
+        token={token}
+        path={`/invite/${encodeURIComponent(token)}`}
+        invitation={invitation}
+        visitor={
+          userId
+            ? {
+                signedIn: true,
+                // No budget yet: setting one up accepts the invitation.
+                newcomer: !(await db.workspaceMember.findUnique({
+                  where: { clerkUserId: userId },
+                })),
+              }
+            : {
+                signedIn: false,
+                signIn: (await searchParams)["sign-in"] !== undefined,
+              }
+        }
+      />
+    </TRPCReactProvider>
   );
 }

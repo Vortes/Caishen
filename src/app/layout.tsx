@@ -4,7 +4,7 @@ import { ClerkProvider } from "@clerk/nextjs";
 import { type Metadata } from "next";
 import { Geist } from "next/font/google";
 
-import { TRPCReactProvider } from "~/trpc/react";
+import { ClearBudgetOnSignOut } from "~/trpc/react";
 
 const title = "Caishen · A little clarity, every day";
 const description =
@@ -46,7 +46,8 @@ export default function RootLayout({
     <html lang="en" className={geist.variable}>
       <body>
         <ClerkProvider>
-          <TRPCReactProvider>{children}</TRPCReactProvider>
+          <ClearBudgetOnSignOut />
+          {children}
         </ClerkProvider>
       </body>
     </html>

@@ -60,7 +60,7 @@ export function Sidebar({
   sectionOrder: string[];
   onReorderSections: (order: string[]) => void;
 }) {
-  const { accounts, categories, loans, transactions } = useShellData();
+  const { accounts, categories, loans, reviewCount } = useShellData();
   // Settled people stay out of the way until asked for, unless one is open.
   // The partner, on Caishen, always shows.
   const [showSettled, setShowSettled] = useState(false);
@@ -74,7 +74,6 @@ export function Sidebar({
       isSettled(account, floatOf(account.id)) &&
       !(screen.type === "register" && screen.accountId === account.id),
   );
-  const reviewCount = transactions.filter((item) => item.needsReview).length;
   const [closed, setClosed] = useState<string[]>([]);
   const toggle = (id: string) =>
     setClosed((values) =>
@@ -256,7 +255,7 @@ export function Sidebar({
           <NavItem
             icon={ArrowLeftRightIcon}
             label="All accounts"
-            toReview={reviewCount > 0}
+            toReview={reviewCount() > 0}
             current={screen.type === "register" && !screen.accountId}
             href={hrefFor({ type: "register", accountId: null })}
             onNavigate={onNavigate}

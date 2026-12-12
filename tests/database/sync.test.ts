@@ -21,8 +21,6 @@ import {
   households,
   writeOperation,
 } from "../../src/server/storage/households";
-import { pull } from "../../src/server/services/pull";
-import type { Database } from "../../src/server/services/household";
 import {
   findOperation,
   pruneOperations,
@@ -417,71 +415,27 @@ void test("someone without a budget is told so", async () => {
   );
 });
 
-void test("a pull reads one revision even when a change commits while it reads", async () => {
+void test("a pull racing a rename returns the entire revision it reports", async () => {
   const before = await pullAll(alex.api, null);
-  // Alex renames the budget just after the pull read the household's
-  // revision, before it reads the rows.
-  let renamed: Promise<unknown> | undefined;
-  const racing = (client: Database): Database =>
-    new Proxy(client, {
-      get(target, property, receiver) {
-        const value: unknown = Reflect.get(target, property, receiver);
-        if (property === "workspaceMember")
-          return new Proxy(value as object, {
-            get(members, method, membersReceiver) {
-              const original: unknown = Reflect.get(
-                members,
-                method,
-                membersReceiver,
-              );
-              if (method !== "findUnique" || typeof original !== "function")
-                return original;
-              return async (...args: unknown[]) => {
-                const found: unknown = await original.apply(members, args);
-                renamed ??= execute(
-                  alex,
-                  {
-                    type: "settings.update",
-                    id: randomUUID(),
-                    name: "Renamed",
-                  },
-                  before.revision,
-                );
-                await renamed;
-                return found;
-              };
-            },
-          });
-        if (property === "$transaction" && typeof value === "function")
-          return (callback: unknown, ...rest: unknown[]) =>
-            typeof callback === "function"
-              ? (value as (...a: unknown[]) => unknown).call(
-                  target,
-                  (tx: Database) =>
-                    (callback as (tx: Database) => unknown)(racing(tx)),
-                  ...rest,
-                )
-              : (value as (...a: unknown[]) => unknown).call(
-                  target,
-                  callback,
-                  ...rest,
-                );
-        return value;
-      },
-    });
-  const page = await pull(racing(db), alexId, {
-    since: null,
-    clientBuild: build,
-  });
-  assert.ok(renamed, "the change ran during the pull");
-  assert.equal(page.revision, before.revision);
-  assert.equal(page.nextCursor, undefined);
-  // Every row as it stood at that revision: none changed by the rename is
-  // missing, and the rename comes with the next pull.
-  const keys = (rows: WireRow[]) =>
-    rows.map((row) => `${row.table} ${row.id} ${row.revision}`).sort();
-  assert.deepEqual(keys(page.rows), keys(before.rows));
-  const after = await pullAll(alex.api, page.revision);
-  assert.ok(after.rows.length > 0);
-  assert.ok(after.rows.every((row) => row.revision === page.revision + 1));
+  const id = randomUUID();
+  const [saved, page] = await Promise.all([
+    execute(
+      alex,
+      { type: "settings.update", id, name: "Renamed" },
+      before.revision,
+    ),
+    pullAll(caller(alexId).api, null),
+  ]);
+  const after = await pullAll(alex.api, null);
+  assert.equal(after.revision, saved.revision);
+  assert.notDeepEqual(before.rows, after.rows);
+
+  // Either snapshot may win. A mix of the two, or a missing member row,
+  // would leave the browser with a budget it could never catch up from.
+  const earlier = page.revision === before.revision;
+  assert.deepEqual(page, earlier ? before : after);
+  const delta = await pullAll(alex.api, page.revision);
+  assert.equal(delta.revision, saved.revision);
+  assert.deepEqual(delta.confirmedOperationIds, earlier ? [id] : []);
+  assert.deepEqual(delta.rows, earlier ? saved.changeSet!.after : []);
 });

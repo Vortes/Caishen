@@ -13,7 +13,6 @@ import {
 import { Skeleton } from "~/components/ui/skeleton";
 import { ConfirmDialog } from "~/components/ui/dialog";
 import { useUser } from "@clerk/nextjs";
-import { ComposeInvitation } from "~/components/partner-invite/compose";
 import { useShellData } from "~/components/app-shell/shell-data";
 import { money, type Account } from "~/components/app-shell/model";
 import { owedSentence, usePeople } from "~/components/app-shell/people";
@@ -22,6 +21,11 @@ import { useTransactionEntry } from "~/components/app-shell/transaction-entry";
 import { newId } from "~/components/budget/format";
 import { api } from "~/trpc/react";
 import additions from "~/components/entry/settings.module.css";
+
+// Start loading while the sender types. Await the import on submit so
+// a failed download leaves the form open and can be retried.
+const loadCard = () => import("~/components/partner-invite/compose");
+type Card = Awaited<ReturnType<typeof loadCard>>;
 
 // Every person you share costs with (ADR 0014). The one on Caishen sees
 // what you share in their own budget; everyone else is yours alone.
@@ -420,7 +424,8 @@ function InviteForm({
   const send = api.budget.sendInvitation.useMutation();
   const [email, setEmail] = useState(initialEmail);
   const [error, setError] = useState<string | null>(null);
-  const [writing, setWriting] = useState(false);
+  const [card, setCard] = useState<Card | "loading" | "failed" | null>(null);
+  const writing = card !== null && typeof card === "object";
   const input = useRef<HTMLInputElement>(null);
   const own = user?.emailAddresses.map((address) =>
     address.emailAddress.toLowerCase(),
@@ -441,12 +446,19 @@ function InviteForm({
     <>
       <form
         className={additions.inlineForm}
+        onFocus={() => {
+          // A failed preload can be retried when the card opens.
+          void loadCard().catch(() => undefined);
+        }}
         noValidate
         onSubmit={(event) => {
           event.preventDefault();
+          if (writing || card === "loading" || !from) return;
           const problem = check(email);
           setError(problem);
-          if (!problem) setWriting(true);
+          if (problem) return;
+          setCard("loading");
+          void loadCard().then(setCard, () => setCard("failed"));
         }}
       >
         <Field label={label} error={error ?? undefined}>
@@ -457,6 +469,7 @@ function InviteForm({
               value={email}
               onChange={(value) => {
                 setEmail(value);
+                if (card === "failed") setCard(null);
                 // Once wrong, it's checked as they fix it.
                 if (error) setError(check(value));
               }}
@@ -464,19 +477,32 @@ function InviteForm({
             {/* While the invitation is being written, its Send is the
               card's one primary action. */}
             {!writing && (
-              <Button type="submit" variant="primary" disabled={!from}>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={!from || card === "loading"}
+                aria-busy={card === "loading"}
+              >
                 Write invitation
               </Button>
             )}
           </div>
         </Field>
+        {card === "loading" && (
+          <span role="status" className="sr-only">
+            Opening your invitation…
+          </span>
+        )}
+        {card === "failed" && (
+          <FormError>Couldn’t open the invitation. Try again.</FormError>
+        )}
       </form>
       {writing && from && (
         <>
           <SettingsDivider />
-          <ComposeInvitation
+          <card.ComposeInvitation
             from={from}
-            onCancel={() => setWriting(false)}
+            onCancel={() => setCard(null)}
             onSend={async (invitation) => {
               const problem = check(email);
               if (problem) {
