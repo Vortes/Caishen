@@ -225,20 +225,14 @@ export const countsInBudget = (account: Pick<Account, "inactive">) =>
   account.inactive !== "excluded";
 
 /**
- * The archived or excluded card a payment category pays, whose target
- * pauses and which takes no new money.
+ * Whether a category pays an archived or excluded card: its target asks
+ * for nothing and the plan leaves it out once it's empty. Money can still
+ * be assigned to it, such as to cover its overspending.
  */
-export function inactivePaymentAccount(
-  budget: Pick<Budget, "accounts">,
-  category: Pick<Category, "pairedAccountId">,
-): Account | undefined {
-  return budget.accounts.find(
-    (account) => account.id === category.pairedAccountId && account.inactive,
-  );
-}
-
-/** Whether a card payment category's target is paused. */
 export const paymentPaused = (
   budget: Pick<Budget, "accounts">,
   category: Pick<Category, "pairedAccountId">,
-) => inactivePaymentAccount(budget, category) !== undefined;
+) =>
+  budget.accounts.some(
+    (account) => account.id === category.pairedAccountId && account.inactive,
+  );
