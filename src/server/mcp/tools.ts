@@ -149,7 +149,7 @@ export function createCaishenMcpServer(input: {
     {
       title: "Read a budget month",
       description:
-        "The budget for one month: Ready to Assign, every category with its group, assigned, activity, available and target, every account with its balance (people are accounts too: positive means they owe the user), loans, and the user's settings. Defaults to the current month.",
+        "The budget for one month: Ready to Assign, every category with its group, assigned, activity, available and target, every account with its balance and any inactive status (archived and excluded accounts are read-only, and positive People balances mean they owe the user), loans, and the user's settings. Defaults to the current month.",
       inputSchema: { month: month.optional() },
       annotations: read,
     },
@@ -176,7 +176,7 @@ export function createCaishenMcpServer(input: {
     "list_transactions",
     {
       title: "List transactions",
-      description: `Transactions in the user's accounts, newest first, filtered by any of account, category, payee text, or date range. ${CONVENTIONS}`,
+      description: `Transactions in the user's accounts, newest first, filtered by any of account, category, payee text, or date range. Excluded transactions are visible only when you specify their accountId. ${CONVENTIONS}`,
       inputSchema: {
         accountId: z.string().optional(),
         categoryId: z.string().optional(),
@@ -194,11 +194,18 @@ export function createCaishenMcpServer(input: {
     async (filter) => {
       const view = await ready();
       const payee = filter.payee?.toLowerCase();
+      const excluded = new Set(
+        view.budget.accounts
+          .filter((account) => account.inactive === "excluded")
+          .map((account) => account.id),
+      );
       const matches = view.budget.transactions
         .filter(
           (transaction) =>
             !transaction.removed &&
-            (!filter.accountId || transaction.accountId === filter.accountId) &&
+            (filter.accountId
+              ? transaction.accountId === filter.accountId
+              : !excluded.has(transaction.accountId)) &&
             (!filter.categoryId ||
               transaction.categoryId === filter.categoryId ||
               transaction.lines?.some(
