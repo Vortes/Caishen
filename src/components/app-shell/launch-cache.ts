@@ -27,9 +27,18 @@ export function useLaunchCache() {
 
 async function keep() {
   try {
-    await navigator.serviceWorker.register(WORKER, { scope: SHELL_PATH });
-    const { active } = await navigator.serviceWorker.ready;
-    active?.postMessage({ type: "refresh" });
+    const workers = navigator.serviceWorker;
+    const controller = workers.controller;
+    const registration = await workers.register(WORKER, { scope: SHELL_PATH });
+    // A new worker fills its cache during install, even if the previous
+    // worker still controls this page. Only a continuing worker needs a nudge.
+    if (
+      controller &&
+      controller === registration.active &&
+      !registration.installing &&
+      !registration.waiting
+    )
+      controller.postMessage({ type: "refresh" });
   } catch {
     // Without the worker the shell loads from the network, as it always has.
   }

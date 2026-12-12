@@ -63,6 +63,9 @@ worker.addEventListener("install", (/** @type {Installing} */ event) => {
         ])
         .catch(() => undefined),
     );
+  // During an upgrade the old page can send its refresh to the old worker.
+  // Prepare our own offline page before activation retires the old cache.
+  event.waitUntil(refresh().catch(() => undefined));
   void worker.skipWaiting();
 });
 
@@ -123,7 +126,7 @@ worker.addEventListener("message", (/** @type {Messaging} */ event) => {
   event.waitUntil(refreshing);
 });
 
-/** @param {string | undefined} clientId */
+/** @param {string} [clientId] */
 async function refresh(clientId) {
   const cache = await caches.open(CACHE);
   if (clientId) await prune(cache, clientId);
@@ -132,7 +135,16 @@ async function refresh(clientId) {
     credentials: "omit",
   });
   if (response.status === 404 || response.status === 410) return retire();
+  // The sign-in page may outlive the worker. Only a confirmed removal
+  // retires the cache. On transient errors keep the last complete page.
+  const script = await fetch(worker.location.href, {
+    method: "HEAD",
+    cache: "no-store",
+    redirect: "error",
+  });
+  if (script.status === 404 || script.status === 410) return retire();
   if (
+    script.status !== 200 ||
     !response.ok ||
     response.redirected ||
     !(response.headers.get("content-type") ?? "").includes("text/html") ||
