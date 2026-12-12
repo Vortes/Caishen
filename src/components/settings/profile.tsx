@@ -2,8 +2,7 @@
 
 import { useUser } from "@clerk/nextjs";
 import { isClerkAPIResponseError } from "@clerk/nextjs/errors";
-import dynamic from "next/dynamic";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { TextInput } from "~/components/ui/text-input";
 import {
@@ -22,11 +21,10 @@ import { useShellData } from "~/components/app-shell/shell-data";
 import { UserAvatar } from "~/components/app-shell/user-avatar";
 import additions from "~/components/entry/settings.module.css";
 
-const PhotoCropDialog = dynamic(() =>
-  import("~/components/app-shell/photo-crop-dialog").then(
-    (m) => m.PhotoCropDialog,
-  ),
-);
+const PhotoCropDialog = lazy(async () => ({
+  default: (await import("~/components/app-shell/photo-crop-dialog"))
+    .PhotoCropDialog,
+}));
 
 // Clerk accepts these formats for a profile image.
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -151,7 +149,9 @@ function ProfilePicture() {
           if (file) pick(file);
         }}
       />
-      <PhotoCropDialog src={picked} onSave={upload} onCancel={closeCrop} />
+      <Suspense fallback={null}>
+        <PhotoCropDialog src={picked} onSave={upload} onCancel={closeCrop} />
+      </Suspense>
     </SettingRow>
   );
 }

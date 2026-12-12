@@ -1,7 +1,6 @@
 "use client";
 
-import dynamic from "next/dynamic";
-import { useRef, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Field, FormError } from "~/components/ui/field";
 import { TextInput } from "~/components/ui/text-input";
@@ -23,12 +22,12 @@ import { newId } from "~/components/budget/format";
 import { api } from "~/trpc/react";
 import additions from "~/components/entry/settings.module.css";
 
-// The 3D card is only used here. Start loading it while the sender types.
-const ComposeInvitation = dynamic(() =>
-  import("~/components/partner-invite/compose").then(
-    (m) => m.ComposeInvitation,
-  ),
-);
+// Load the card while the sender types. Keep Suspense local so opening
+// the card never hides the shell and disconnects its budget client.
+const loadCard = () => import("~/components/partner-invite/compose");
+const ComposeInvitation = lazy(async () => ({
+  default: (await loadCard()).ComposeInvitation,
+}));
 
 // Every person you share costs with (ADR 0014). The one on Caishen sees
 // what you share in their own budget; everyone else is yours alone.
@@ -450,9 +449,7 @@ function InviteForm({
         className={additions.inlineForm}
         onFocus={() => {
           // A failed preload can be retried when the card opens.
-          void import("~/components/partner-invite/compose").catch(
-            () => undefined,
-          );
+          void loadCard().catch(() => undefined);
         }}
         noValidate
         onSubmit={(event) => {
@@ -485,7 +482,13 @@ function InviteForm({
         </Field>
       </form>
       {writing && from && (
-        <>
+        <Suspense
+          fallback={
+            <span role="status" className="sr-only">
+              Opening your invitation…
+            </span>
+          }
+        >
           <SettingsDivider />
           <ComposeInvitation
             from={from}
@@ -509,7 +512,7 @@ function InviteForm({
               onSent(sent);
             }}
           />
-        </>
+        </Suspense>
       )}
     </>
   );
