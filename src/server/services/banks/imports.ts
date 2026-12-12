@@ -4,10 +4,7 @@ import { withBankAccountSuccessors } from "../bank-account-rows";
 import { isBankAccountLive } from "~/lib/bank-account-identity";
 import { isCardPaymentOutflow } from "~/lib/card-payment-recognition";
 import { rememberedPaymentDestinations } from "../bank-payment-memory";
-import {
-  keepPausedBalances,
-  pausedProviderAccounts,
-} from "../bank-paused-accounts";
+import { pausedProviderAccounts } from "../bank-paused-accounts";
 import { transferImportCommand } from "~/domain/transfers";
 import { rejectImportChange } from "~/domain/bank-import-rejection";
 
@@ -30,7 +27,11 @@ import { itemHealthChange } from "../bank-connection-status";
 import { isBankConnectionTerminal } from "~/lib/bank-connection-lifecycle";
 import { decryptBankToken } from "~/server/token-crypto";
 import { isDevelopmentSeedBank } from "~/server/dev/seed-banks";
-import { RevisionConflictError, findOperation } from "~/server/storage/rows";
+import {
+  RevisionConflictError,
+  findOperation,
+  writeAtRevision,
+} from "~/server/storage/rows";
 import {
   isPrismaError,
   domainError,
@@ -58,7 +59,6 @@ import { isRejectedSettlementImport } from "~/domain/partner-settlements";
 import { randomUUID } from "node:crypto";
 import { composeChangeSets } from "~/domain/change-sets";
 import type { Prisma } from "~/generated/prisma";
-import type { BankAccount } from "~/server/integrations/plaid";
 import { writeProviderAccounts, writeBankLinks } from "../bank-account-writes";
 import {
   rememberedCategory,
@@ -314,7 +314,10 @@ async function applyBankUpdate(
     readImportStates(opened.household.rows, userId),
   );
   if (old.disconnectedAt) return { imported: 0, updated: 0 };
-  accounts.accounts = currentProviderAccounts(fresh, accounts.accounts);
+  accounts = {
+    ...accounts,
+    accounts: currentProviderAccounts(fresh, accounts.accounts),
+  };
   const identity = followAccountIdentities(
     old.accounts,
     accounts.accounts,
@@ -342,17 +345,6 @@ async function applyBankUpdate(
       .map((account) => account.providerAccountId),
     ...pausedProviders,
   ]);
-  if (pausedProviders.size) {
-    const keep = (reported: BankAccount[]) =>
-      keepPausedBalances(
-        reported,
-        old.accounts,
-        identity.decisions,
-        pausedProviders,
-      );
-    accounts.accounts = keep(accounts.accounts);
-    delta = { ...delta, accounts: keep(delta.accounts) };
-  }
   if (heldBack.size) {
     const allowed = (record: { providerAccountId: string }) =>
       !heldBack.has(record.providerAccountId);
@@ -644,8 +636,7 @@ async function applyBankUpdate(
       changeSet,
       alongside: saveConnection,
     });
-  else
-    await db.$transaction(saveConnection, { timeout: 30_000, maxWait: 10_000 });
+  else await writeAtRevision(db, opened.household, saveConnection);
   return {
     imported: plan.changes.filter((c) => !c.before).length,
     updated: operations.length,

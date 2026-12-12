@@ -35,23 +35,28 @@ export async function writeProviderAccounts(
     );
     if (old?.status === "retired") continue;
     const { accountId, persistentAccountId, ...details } = account;
+    const from = identities.find((identity) => identity.to === accountId)?.from;
     const predecessor =
-      old ??
-      previous.find(
-        (row) =>
-          row.providerAccountId ===
-          identities.find((identity) => identity.to === accountId)?.from,
-      );
+      old ?? previous.find((row) => row.providerAccountId === from);
     const data = {
       ...details,
       persistentAccountId:
         persistentAccountId ?? old?.persistentAccountId ?? null,
       status: "shared",
-      historyComplete: readyIds.includes(accountId),
       lastSeenAt: new Date(),
-      balancesAsOf: paused.has(accountId)
-        ? (predecessor?.balancesAsOf ?? null)
-        : new Date(),
+      // Apply this once to the final catalog. A balance can come from
+      // /accounts/get even when /transactions/sync omitted the account.
+      ...(paused.has(accountId)
+        ? {
+            currentBalance: predecessor?.currentBalance ?? null,
+            availableBalance: predecessor?.availableBalance ?? null,
+            balancesAsOf: predecessor?.balancesAsOf ?? null,
+            historyComplete: predecessor?.historyComplete ?? false,
+          }
+        : {
+            balancesAsOf: new Date(),
+            historyComplete: readyIds.includes(accountId),
+          }),
     };
     await tx.bankAccount.upsert({
       where: {

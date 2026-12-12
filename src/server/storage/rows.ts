@@ -637,6 +637,31 @@ export const changeSetSchema = z.object({
 }) as unknown as z.ZodType<ChangeSet, z.ZodTypeDef, unknown>;
 export const operationCommandSchema = z.record(z.unknown());
 
+/**
+ * Write outside the ledger using a decision made from its rows. A bank
+ * snapshot that changes no imports doesn't bump the household revision,
+ * but must still respect an account paused since the snapshot was planned.
+ * Lock the household before the connection, as writeChangeSet does.
+ */
+export async function writeAtRevision(
+  db: PrismaClient,
+  household: { workspaceId: string; revision: number },
+  save: (tx: Prisma.TransactionClient) => Promise<void>,
+) {
+  await db.$transaction(
+    async (tx) => {
+      const [workspace] = await tx.$queryRaw<{ revision: number }[]>`
+      SELECT "revision" FROM "Workspace"
+      WHERE "id" = ${household.workspaceId} FOR SHARE
+    `;
+      if (workspace?.revision !== household.revision)
+        throw new RevisionConflictError(workspace?.revision ?? 0);
+      await save(tx);
+    },
+    { timeout: 30_000, maxWait: 10_000 },
+  );
+}
+
 /** A member's household id, revision, and reset revision, or null. */
 export async function readHouseholdRevision(db: Database, userId: string) {
   const member = await db.workspaceMember.findUnique({

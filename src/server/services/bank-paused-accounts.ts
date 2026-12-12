@@ -8,7 +8,6 @@ import {
 import { readImportStates } from "./bank-import-rows";
 import { bankInboxItems, readBankConnection } from "./banks/inbox";
 import type { Database, OpenLedger } from "./household";
-import type { BankAccount } from "~/server/integrations/plaid";
 
 /**
  * Budget accounts whose bank feed is paused because the user archived or
@@ -28,7 +27,7 @@ export function pausedAccountIds(
 /** Provider accounts that feed a paused budget account, by provider id. */
 export function pausedProviderAccounts(
   feeds: Readonly<Record<string, { accountId: string }>>,
-  budget: Pick<Budget, "accounts"> | undefined,
+  budget: Pick<Budget, "accounts">,
 ): ReadonlySet<string> {
   const paused = pausedAccountIds(budget);
   return new Set(
@@ -36,30 +35,6 @@ export function pausedProviderAccounts(
       paused.has(feed.accountId) ? [providerId] : [],
     ),
   );
-}
-
-/**
- * The reported accounts with each paused one keeping the balances it had
- * when it was paused, including when the bank reports it under a new id.
- */
-export function keepPausedBalances(
-  reported: BankAccount[],
-  previous: readonly BankAccount[],
-  identities: readonly { from: string; to: string }[],
-  paused: ReadonlySet<string>,
-): BankAccount[] {
-  return reported.map((account) => {
-    if (!paused.has(account.accountId)) return account;
-    const from =
-      identities.find((identity) => identity.to === account.accountId)?.from ??
-      account.accountId;
-    const saved = previous.find((item) => item.accountId === from);
-    return {
-      ...account,
-      currentBalance: saved?.currentBalance ?? null,
-      availableBalance: saved?.availableBalance ?? null,
-    };
-  });
 }
 
 /**
