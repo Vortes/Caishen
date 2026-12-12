@@ -352,8 +352,6 @@ export const commandSchema = z.discriminatedUnion("type", [
     // the difference.
     adjustmentId: identifier.optional(),
   }),
-  // Accounts in sidebar order, top first. They trade places among
-  // themselves; accounts it leaves out keep theirs.
   // Archives or excludes a cash, credit or tracking account, or restores it
   // (src/domain/account-status.ts). The adjustment and money move are the
   // user's explicit choices on leaving active, never made silently.
@@ -364,6 +362,8 @@ export const commandSchema = z.discriminatedUnion("type", [
     status: z.enum(["active", "archived", "excluded"]),
     date: daySchema,
     adjustmentId: identifier.optional(),
+    // A prior closing date does not backdate a payment allocation.
+    adjustmentDate: daySchema.optional(),
     // The signed change that brings the balance to zero.
     adjustment: cents.optional(),
     // Moves what the card's payment category holds; null is Ready to Assign.
@@ -371,6 +371,8 @@ export const commandSchema = z.discriminatedUnion("type", [
       .object({ amount: positiveCents, toCategoryId: identifier.nullable() })
       .optional(),
   }),
+  // Accounts in sidebar order, top first. They trade places among
+  // themselves; accounts it leaves out keep theirs.
   z.object({
     type: z.literal("account.reorder"),
     id: identifier,
@@ -4252,6 +4254,8 @@ function applyCommand(
     case "account.status": {
       requireDate(budget, command.date);
       const account = getAccount(budget, command.accountId);
+      if (command.adjustmentDate && !command.adjustmentId)
+        fail("Choose an adjustment before setting its date");
       const issue =
         statusChangeIssue(account, command.status, {
           adjustment:
@@ -4261,28 +4265,36 @@ function applyCommand(
         }) ?? statusBlockersIssue(budget, account, command.status);
       if (issue) fail(issue);
       if (command.status === "archived") {
-        const balance = sum(
-          budget.transactions
-            .filter((item) => active(item) && item.accountId === account.id)
-            .map((item) => item.amount),
+        const entries = budget.transactions.filter(
+          (item) => active(item) && item.accountId === account.id,
         );
+        const balance = sum(entries.map((item) => item.amount));
         const issue = archiveAdjustmentIssue(account, balance, {
           id: command.adjustmentId,
           amount: command.adjustment,
         });
         if (issue) fail(issue);
-        if (command.adjustmentId)
+        const closingDate = command.adjustmentDate ?? command.date;
+        if (command.adjustmentId) {
+          requireDate(budget, closingDate);
+          if (closingDate > command.date)
+            fail("The adjustment date can’t be in the future.");
+          if (entries.some((item) => item.date > closingDate))
+            fail(
+              "Choose a date on or after the last transaction in this account.",
+            );
           appendTransaction(changes, budget, command.id, {
             id: command.adjustmentId,
             accountId: account.id,
-            date: command.date,
+            date: closingDate,
             amount: -balance,
             payee: "Closing balance adjustment",
             status: "posted",
             cleared: true,
-            expenseMonth: monthOf(command.date),
+            expenseMonth: monthOf(closingDate),
             kind: "adjustment",
           });
+        }
       }
       if (command.status === "active")
         delete changes.account(budget, account).inactive;

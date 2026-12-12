@@ -1,4 +1,4 @@
-import { isCleared } from "./cleared";
+import { isCleared, isPending } from "./cleared";
 import { counterpartyLines } from "./counterparty";
 import type { Account, Budget, Category, Transaction } from "./engine";
 import { isTransfer, transferCounterparts } from "./transfers";
@@ -63,9 +63,9 @@ type BlockerBudget = Pick<Budget, "transactions" | "accounts" | "loans">;
  * status, each with what the user has to resolve. Archiving waits for
  * activity the bank hasn't finished or the user hasn't approved. Excluding
  * waits for every link to another record, since taking the account out of
- * the budget would change that record's numbers too, and for approval, which
- * an excluded account's records could never get. Bank imports not yet
- * recorded are the bank connection's to check.
+ * the budget would change that record's numbers too. Unlinked entries can
+ * wait for review until restoration. The bank connection checks imports
+ * that have not been recorded yet.
  */
 export function accountStatusBlockers(
   budget: BlockerBudget,
@@ -83,7 +83,7 @@ export function accountStatusBlockers(
 
 // What archiving waits for on one of the account's transactions.
 function unfinished(transaction: Transaction): string | null {
-  if (transaction.status === "pending") return "Still pending at the bank";
+  if (isPending(transaction)) return "Still pending at the bank";
   if (!isCleared(transaction)) return "Not cleared yet";
   if (!transaction.reviewed) return "Not approved yet";
   return null;
@@ -117,7 +117,7 @@ const link =
       (line) => line.counterpartyShare,
     )?.counterpartyShare;
     if (share) return `Shared with ${name(share.accountId) ?? "a person"}`;
-    return transaction.reviewed ? null : "Not approved yet";
+    return null;
   };
 
 /** The refusal for an account whose transactions block the status. */
@@ -163,6 +163,27 @@ export function inactiveRevertIssue(
       (!row.deleted && row.table === "account" && Boolean(row.data?.inactive))
     );
   };
+  // Undoing a restore can make an account inactive again after newer
+  // activity. The resulting ledger must still be safe to leave inactive.
+  for (const row of changeSet.after) {
+    if (row.table !== "account" || row.deleted || !row.data?.inactive) continue;
+    const account = row.data;
+    if (wasInactive(account.userId, account.id)) continue;
+    const budget = budgetOf(account.userId);
+    if (!budget) continue;
+    const blocked = statusBlockersIssue(budget, account, row.data.inactive);
+    if (blocked) return blocked;
+    if (account.inactive === "archived") {
+      const balance = budget.transactions.reduce(
+        (sum, item) =>
+          item.accountId === account.id && !item.removed
+            ? sum + item.amount
+            : sum,
+        0,
+      );
+      if (balance) return archiveAdjustmentIssue(account, balance, {});
+    }
+  }
   for (const row of [...changeSet.before, ...changeSet.after]) {
     let budget: Budget | undefined;
     let accountId: string | undefined;

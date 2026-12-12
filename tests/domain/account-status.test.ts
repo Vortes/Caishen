@@ -698,7 +698,7 @@ void test("an account linked to other records can't be excluded, and nothing is 
     payee: "Cafe",
     categoryId: "food",
   });
-  // Excluded, it could never be approved, and would wait in review forever.
+  // An ordinary unapproved purchase can wait for review until restoration.
   setup.run({
     ...savings,
     type: "transaction.upsert",
@@ -721,7 +721,6 @@ void test("an account linked to other records can't be excluded, and nothing is 
     { transactionId: "noodles", reason: "Shared with Mom" },
     { transactionId: "market", reason: "Shared with Mom" },
     { transactionId: receipt.id, reason: "Repayment from Mom" },
-    { transactionId: "unapproved", reason: "Not approved yet" },
   ]);
   assert.deepEqual(
     accountStatusBlockers(view.budget, "visa", "excluded").map(
@@ -741,7 +740,7 @@ void test("an account linked to other records can't be excluded, and nothing is 
         status: "excluded",
         date: "2026-10-07",
       }),
-    /Resolve 7 transactions in Savings before excluding it/,
+    /Resolve 6 transactions in Savings before excluding it/,
   );
   assert.equal(setup.book(), before);
 });
@@ -1111,4 +1110,137 @@ void test("a budget view previews each status change exactly as it runs", () => 
       /now holds|keeps the account's balance/,
     );
   }
+});
+
+void test("a closing adjustment can be dated to the last statement while the payment money moves this month", () => {
+  const setup = budget();
+  setup.run({
+    type: "account.add",
+    accountId: "card",
+    name: "Old card",
+    kind: "credit",
+    date: "2026-09-01",
+    openingBalance: -7_500,
+  });
+  setup.run({ type: "assign", categoryId: "card:card", month, amount: 2_500 });
+  setup.run({
+    type: "account.status",
+    status: "archived",
+    accountId: "card",
+    date: "2026-10-07",
+    adjustmentDate: "2026-09-30",
+    adjustmentId: "closing",
+    adjustment: 7_500,
+    movePayment: { amount: 2_500, toCategoryId: "food" },
+  });
+  const september = projectBook(setup.book(), "alan", "2026-09");
+  assert.equal(
+    september.accounts.find((item) => item.id === "card")!.balance,
+    0,
+  );
+  assert.equal(
+    september.categories.find((item) => item.id === "food")!.available,
+    0,
+  );
+  assert.equal(setup.category("food")!.available, 8_500);
+  assert.equal(setup.category("card:card"), undefined);
+});
+
+void test("the closing adjustment must follow recorded activity and cannot be in the future", () => {
+  const setup = budget();
+  const archive = (adjustmentDate: string) =>
+    setup.run({
+      type: "account.status",
+      status: "archived",
+      accountId: "checking",
+      date: "2026-10-07",
+      adjustmentDate,
+      adjustmentId: "closing",
+      adjustment: -96_000,
+    });
+  assert.throws(() => archive("2026-10-04"), /last transaction/);
+  assert.throws(() => archive("2026-10-08"), /future/);
+  archive("2026-10-05");
+  assert.equal(setup.account("checking").balance, 0);
+});
+
+void test("a pending entry cleared by hand no longer holds up archiving", () => {
+  const setup = budget();
+  setup.run({
+    type: "transaction.upsert",
+    transactionId: "final",
+    accountId: "savings",
+    date: "2026-10-06",
+    amount: -50_000,
+    payee: "Final withdrawal",
+    categoryId: "food",
+    status: "pending",
+    cleared: true,
+    reviewed: true,
+  });
+  setup.run({
+    type: "account.status",
+    accountId: "savings",
+    date: "2026-10-07",
+    status: "archived",
+  });
+  assert.equal(setup.account("savings").inactive, "archived");
+});
+
+void test("undoing a restore cannot silently archive a new balance", () => {
+  const setup = budget();
+  setup.run({
+    type: "account.status",
+    accountId: "savings",
+    date: "2026-10-07",
+    status: "archived",
+    adjustmentId: "closing",
+    adjustment: -50_000,
+  });
+  setup.run({
+    type: "account.status",
+    accountId: "savings",
+    date: "2026-10-08",
+    status: "active",
+  });
+  setup.run({
+    type: "transaction.upsert",
+    accountId: "savings",
+    transactionId: "interest",
+    date: "2026-10-09",
+    payee: "Interest",
+    amount: 125,
+    status: "posted",
+  });
+  assert.throws(() => setup.undo(2), /balance|holds/);
+  assert.equal(setup.account("savings").inactive, undefined);
+  assert.equal(setup.account("savings").balance, 125);
+});
+
+void test("undoing a restore cannot exclude a transfer recorded since restoration", () => {
+  const setup = budget();
+  setup.run({
+    type: "account.status",
+    accountId: "savings",
+    date: "2026-10-07",
+    status: "excluded",
+  });
+  setup.run({
+    type: "account.status",
+    accountId: "savings",
+    date: "2026-10-08",
+    status: "active",
+  });
+  setup.run({
+    type: "transaction.upsert",
+    accountId: "savings",
+    transferAccountId: "checking",
+    transactionId: "new-transfer",
+    date: "2026-10-09",
+    payee: "Transfer",
+    amount: -500,
+    status: "posted",
+  });
+  assert.throws(() => setup.undo(2), /Resolve 1 transaction in Savings/);
+  assert.equal(setup.account("savings").inactive, undefined);
 });

@@ -405,7 +405,7 @@ void test("a card payment is not matched with a card's saved bank activity while
   );
 });
 
-void test("a card payment is not recorded into an excluded card from where earlier payments went", async (t) => {
+void test("a linked payment blocks exclusion and later payments are not booked onto the archived card", async (t) => {
   const h = await linkedBank(t, { withCard: true });
   h.bank.happen({
     added: [
@@ -425,7 +425,19 @@ void test("a card payment is not recorded into an excluded card from where earli
     id: randomUUID(),
     transactionIds: [paid!.id],
   });
-  await h.setStatus(h.cardId, "excluded");
+  await assert.rejects(
+    h.setStatus(h.cardId, "excluded"),
+    /Resolve 1 transaction in Card/,
+  );
+  await h.run({
+    type: "account.status",
+    id: randomUUID(),
+    accountId: h.cardId,
+    status: "archived",
+    date: h.today,
+    adjustmentId: randomUUID(),
+    adjustment: -10_000,
+  });
   const cardBefore = (await transactions()).filter(
     (transaction) => transaction.accountId === h.cardId,
   );
