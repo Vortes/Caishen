@@ -12,6 +12,8 @@
 // Format 12 funds the linked person's purchases like a credit card's
 // (ADR 0015).
 // Format 13 reads a person's repayment paid straight onto a card.
-export const CLIENT_FORMAT = 13;
-export const MINIMUM_CLIENT_FORMAT = 13;
+// Format 14 understands inactive accounts. Older browsers would count
+// excluded balances and offer the user edits on read-only registers.
+export const CLIENT_FORMAT = 14;
+export const MINIMUM_CLIENT_FORMAT = 14;
 export const CLIENT_FORMAT_HEADER = "x-caishen-client-format";
