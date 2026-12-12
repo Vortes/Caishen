@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Field, FormError } from "~/components/ui/field";
 import { TextInput } from "~/components/ui/text-input";
@@ -22,12 +22,10 @@ import { newId } from "~/components/budget/format";
 import { api } from "~/trpc/react";
 import additions from "~/components/entry/settings.module.css";
 
-// Load the card while the sender types. Keep Suspense local so opening
-// the card never hides the shell and disconnects its budget client.
+// Start loading while the sender types. Await the import on submit so
+// a failed download leaves the form open and can be retried.
 const loadCard = () => import("~/components/partner-invite/compose");
-const ComposeInvitation = lazy(async () => ({
-  default: (await loadCard()).ComposeInvitation,
-}));
+type Card = Awaited<ReturnType<typeof loadCard>>;
 
 // Every person you share costs with (ADR 0014). The one on Caishen sees
 // what you share in their own budget; everyone else is yours alone.
@@ -426,7 +424,8 @@ function InviteForm({
   const send = api.budget.sendInvitation.useMutation();
   const [email, setEmail] = useState(initialEmail);
   const [error, setError] = useState<string | null>(null);
-  const [writing, setWriting] = useState(false);
+  const [card, setCard] = useState<Card | "loading" | "failed" | null>(null);
+  const writing = card !== null && typeof card === "object";
   const input = useRef<HTMLInputElement>(null);
   const own = user?.emailAddresses.map((address) =>
     address.emailAddress.toLowerCase(),
@@ -454,9 +453,12 @@ function InviteForm({
         noValidate
         onSubmit={(event) => {
           event.preventDefault();
+          if (writing || card === "loading" || !from) return;
           const problem = check(email);
           setError(problem);
-          if (!problem) setWriting(true);
+          if (problem) return;
+          setCard("loading");
+          void loadCard().then(setCard, () => setCard("failed"));
         }}
       >
         <Field label={label} error={error ?? undefined}>
@@ -467,6 +469,7 @@ function InviteForm({
               value={email}
               onChange={(value) => {
                 setEmail(value);
+                if (card === "failed") setCard(null);
                 // Once wrong, it's checked as they fix it.
                 if (error) setError(check(value));
               }}
@@ -474,25 +477,32 @@ function InviteForm({
             {/* While the invitation is being written, its Send is the
               card's one primary action. */}
             {!writing && (
-              <Button type="submit" variant="primary" disabled={!from}>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={!from || card === "loading"}
+                aria-busy={card === "loading"}
+              >
                 Write invitation
               </Button>
             )}
           </div>
         </Field>
+        {card === "loading" && (
+          <span role="status" className="sr-only">
+            Opening your invitation…
+          </span>
+        )}
+        {card === "failed" && (
+          <FormError>Couldn’t open the invitation. Try again.</FormError>
+        )}
       </form>
       {writing && from && (
-        <Suspense
-          fallback={
-            <span role="status" className="sr-only">
-              Opening your invitation…
-            </span>
-          }
-        >
+        <>
           <SettingsDivider />
-          <ComposeInvitation
+          <card.ComposeInvitation
             from={from}
-            onCancel={() => setWriting(false)}
+            onCancel={() => setCard(null)}
             onSend={async (invitation) => {
               const problem = check(email);
               if (problem) {
@@ -512,7 +522,7 @@ function InviteForm({
               onSent(sent);
             }}
           />
-        </Suspense>
+        </>
       )}
     </>
   );
