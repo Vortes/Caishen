@@ -24,34 +24,45 @@ const amount = () =>
 const field = () =>
   screen.getByRole("textbox", { name: "Assigned amount for Gifts" });
 
-test("a remembered budget stays hidden while sign-in is pending and when signed out", async () => {
-  const auth = vi.mocked(vi.spyOn(clerk, "useAuth"), { partial: true });
-  auth.mockReturnValue({ isLoaded: false });
-  // The initial document has already read this browser's saved budget.
-  const script: BudgetScript = document.createElement("script");
-  script.id = "budget-start";
-  script.budget = {
-    userId: "owner",
-    current: { revision: 0, rows: bookToRows(budgetFixture()) },
-    responses: new Map(),
-  };
-  document.head.append(script);
-  try {
-    const shell = await renderShell({ plan: false });
-    expect(screen.queryAllByText("Gifts")).toHaveLength(0);
-    expect(screen.queryAllByText("Plan")).toHaveLength(0);
-    expect(screen.queryAllByText("$100.00")).toHaveLength(0);
-    expect(screen.getByText("Checking sign-in…")).toBeTruthy();
+test.each([false, true])(
+  "a remembered budget stays hidden while Clerk loads and after sign-out (signed in at launch: %s)",
+  async (signedInAtLaunch) => {
+    const auth = vi.mocked(vi.spyOn(clerk, "useAuth"), { partial: true });
+    auth.mockReturnValue({ isLoaded: false });
+    // The initial document has already read this browser's saved budget.
+    const script: BudgetScript = document.createElement("script");
+    script.id = "budget-start";
+    script.budget = {
+      userId: "owner",
+      current: { revision: 0, rows: bookToRows(budgetFixture()) },
+      responses: new Map(),
+    };
+    document.head.append(script);
+    try {
+      const shell = await renderShell({ plan: false, signedInAtLaunch });
+      expect(screen.queryAllByText("Gifts")).toHaveLength(0);
+      expect(screen.queryAllByText("$100.00")).toHaveLength(0);
+      if (signedInAtLaunch) {
+        expect(screen.getByRole("status").textContent).toBe(
+          "Opening your budget…",
+        );
+        expect(screen.getByText("Ready to Assign")).toBeTruthy();
+        expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
+      } else {
+        expect(screen.getByRole("link", { name: "Sign in" })).toBeTruthy();
+        expect(screen.queryAllByText("Plan")).toHaveLength(0);
+      }
 
-    auth.mockReturnValue({ isLoaded: true, isSignedIn: false, userId: null });
-    await shell.reload();
-    expect(screen.getByRole("link", { name: "Sign in" })).toBeTruthy();
-    expect(screen.queryAllByText("Plan")).toHaveLength(0);
-    expect(screen.queryAllByText("$100.00")).toHaveLength(0);
-  } finally {
-    script.remove();
-  }
-});
+      auth.mockReturnValue({ isLoaded: true, isSignedIn: false, userId: null });
+      await shell.reload();
+      expect(screen.getByRole("link", { name: "Sign in" })).toBeTruthy();
+      expect(screen.queryAllByText("Plan")).toHaveLength(0);
+      expect(screen.queryAllByText("$100.00")).toHaveLength(0);
+    } finally {
+      script.remove();
+    }
+  },
+);
 
 test("an Assigned edit shows at once and saves the month's total", async () => {
   const gate = deferred<void>();

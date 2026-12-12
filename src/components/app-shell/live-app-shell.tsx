@@ -96,9 +96,13 @@ type Overview = RouterOutputs["budget"]["overview"];
 // editing Assigned, adding category groups and categories, editing targets,
 // reviewing and editing transactions, reconciling accounts, and connecting
 // banks use the same command path.
-export function LiveAppShell() {
+export function LiveAppShell({
+  signedInAtLaunch = false,
+}: {
+  signedInAtLaunch?: boolean;
+}) {
   const pathname = usePathname() ?? SHELL_PATH;
-  useLaunchCache(pathname);
+  useLaunchCache();
   const searchParams = useSearchParams();
   const search = new URLSearchParams(searchParams?.toString());
   const returnSearch = new URLSearchParams(
@@ -122,19 +126,27 @@ export function LiveAppShell() {
       `${address.pathname}${address.search}`,
     );
   }, []);
-  return <BudgetSession month={month} onMonthChange={setMonth} />;
+  return (
+    <BudgetSession
+      month={month}
+      onMonthChange={setMonth}
+      signedInAtLaunch={signedInAtLaunch}
+    />
+  );
 }
 
 // Route and filter updates reach AppShell without rerendering the budget session.
 const BudgetSession = memo(function BudgetSession({
   month,
   onMonthChange,
+  signedInAtLaunch,
 }: {
   month: string;
   onMonthChange: (month: string) => void;
+  signedInAtLaunch: boolean;
 }) {
-  // Prepare stored rows while Clerk loads. Only a confirmed session
-  // can display the workspace or even its loading layout.
+  // The request can authorize a skeleton. Only the confirmed browser
+  // account can display saved rows.
   const { userId, confirmed } = useSessionUser();
   const settings = useSavedSettings();
   const renewSession = useRenewSession();
@@ -147,11 +159,11 @@ const BudgetSession = memo(function BudgetSession({
       query.state.data?.status === "maintenance" ? 60_000 : false,
   });
 
-  if (!confirmed) return <CheckingSignIn />;
-  if (!userId) return <SignIn />;
   const skeleton = (
     <ShellSkeleton settings={settings} month={monthName(month)} />
   );
+  if (!confirmed) return signedInAtLaunch ? skeleton : <SignIn />;
+  if (!userId) return <SignIn />;
   // With the stored rows already in memory, the client opened as this
   // render commits shows the plan before the browser paints, so drawing
   // the skeleton first would only delay it.
@@ -1019,20 +1031,13 @@ function message(result: RunResult): string | null {
 
 const SIGN_IN_URL = `/sign-in?redirect_url=${SHELL_PATH}`;
 
-// Also used by the public, cached document before React starts.
-export function CheckingSignIn() {
-  return (
-    <Status icon={<LogInIcon size={18} />}>
-      <strong>Checking sign-in…</strong>
-    </Status>
-  );
-}
-
-function SignIn() {
+export function SignIn() {
   return (
     <Status icon={<LogInIcon size={18} />}>
       <strong>Sign in to see your budget here.</strong>
-      <a href={SIGN_IN_URL}>Sign in</a>
+      <a className={styles.signIn} href={SIGN_IN_URL}>
+        Sign in
+      </a>
     </Status>
   );
 }

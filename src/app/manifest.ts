@@ -10,8 +10,7 @@ export default function manifest(): MetadataRoute.Manifest {
     // "/", by default; kept, so those installs follow the start to /app
     // instead of counting as a different app.
     id: "/",
-    // The shell itself: it opens from the device (public/sw.js), where "/"
-    // has to ask the server who is signed in before sending them here.
+    // Open the shell directly, saving the redirect from home.
     start_url: "/app",
     display: "standalone",
     background_color: "#0c0d1f",
