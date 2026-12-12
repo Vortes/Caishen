@@ -1,6 +1,6 @@
 "use client";
 
-import { useClerk } from "@clerk/nextjs";
+import { SignIn as ClerkSignIn, useClerk } from "@clerk/nextjs";
 import { LogInIcon, RotateCwIcon, WrenchIcon } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -18,6 +18,7 @@ import {
   rememberFaces,
 } from "~/components/auth/remembered-user";
 import { useSessionUser } from "~/components/auth/session-user";
+import { useBrowserValue } from "~/components/shared/use-browser-value";
 import { currentMonth, monthName, newId } from "~/components/budget/format";
 import { Button } from "~/components/ui/button";
 import { Toast, ToastRegion } from "~/components/ui/toast";
@@ -274,9 +275,20 @@ function LiveBudget({
     return () => window.removeEventListener("beforeunload", warn);
   }, [unsaved]);
 
-  // A refused session takes precedence over the last ready snapshot,
-  // including when another device signed this browser out during a save.
-  if (snapshot.signedOut) return <SignIn />;
+  // Clerk still sees an active session here. Mounting its form would
+  // redirect back to the same refused account and could discard edits.
+  if (snapshot.signedOut)
+    return (
+      <Status icon={<LogInIcon size={18} />}>
+        <strong>Your session can’t access this budget.</strong>
+        <a
+          className={styles.signIn}
+          href={`/sign-in?redirect_url=${SHELL_PATH}`}
+        >
+          Sign in
+        </a>
+      </Status>
+    );
   if (overview?.status === "maintenance")
     return (
       <Status icon={<WrenchIcon size={18} />}>
@@ -1029,16 +1041,40 @@ function message(result: RunResult): string | null {
   return result.ok ? null : result.message;
 }
 
-const SIGN_IN_URL = `/sign-in?redirect_url=${SHELL_PATH}`;
-
 export function SignIn() {
+  const offline = useBrowserValue(() => !navigator.onLine);
+  const { theme } = useSavedSettings();
   return (
-    <Status icon={<LogInIcon size={18} />}>
-      <strong>Sign in to see your budget here.</strong>
-      <a className={styles.signIn} href={SIGN_IN_URL}>
-        Sign in
-      </a>
-    </Status>
+    <main className={styles.login} data-theme={theme} aria-label="Sign in">
+      <ClerkSignIn
+        routing="hash"
+        fallbackRedirectUrl={SHELL_PATH}
+        appearance={{
+          elements: {
+            card: {
+              "@media (max-width: 360px)": {
+                paddingInline: "var(--space-card)",
+              },
+            },
+            formFieldInput: {
+              fontSize: "1rem",
+              minHeight: "var(--size-row-lg)",
+            },
+            formButtonPrimary: { minHeight: "var(--size-row-lg)" },
+            socialButtonsBlockButton: { minHeight: "var(--size-row-lg)" },
+          },
+        }}
+        fallback={
+          offline ? (
+            <a className={styles.signIn} href={SHELL_PATH}>
+              Reload when you’re back online
+            </a>
+          ) : (
+            <span role="status">Loading sign-in…</span>
+          )
+        }
+      />
+    </main>
   );
 }
 

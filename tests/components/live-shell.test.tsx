@@ -47,15 +47,16 @@ test.each([false, true])(
           "Opening your budget…",
         );
         expect(screen.getByText("Ready to Assign")).toBeTruthy();
-        expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
+        expect(screen.queryByRole("main", { name: "Sign in" })).toBeNull();
       } else {
-        expect(screen.getByRole("link", { name: "Sign in" })).toBeTruthy();
+        expect(screen.getByRole("main", { name: "Sign in" })).toBeTruthy();
         expect(screen.queryAllByText("Plan")).toHaveLength(0);
       }
 
       auth.mockReturnValue({ isLoaded: true, isSignedIn: false, userId: null });
       await shell.reload();
-      expect(screen.getByRole("link", { name: "Sign in" })).toBeTruthy();
+      expect(screen.getByRole("main", { name: "Sign in" })).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
       expect(screen.queryAllByText("Plan")).toHaveLength(0);
       expect(screen.queryAllByText("$100.00")).toHaveLength(0);
     } finally {

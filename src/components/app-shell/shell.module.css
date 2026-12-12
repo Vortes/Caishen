@@ -1567,12 +1567,22 @@ button.actionItem:disabled {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-.empty .signIn {
+.login {
+  display: flex;
+  min-height: 100dvh;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-app);
+  color: var(--text-secondary);
+  font-size: var(--type-body);
+}
+.signIn {
   display: inline-flex;
   align-items: center;
   min-height: var(--size-row-lg);
+  text-decoration: underline;
 }
-.empty .signIn:hover {
+.signIn:hover {
   color: var(--text-primary);
 }
 .empty > .spin {
