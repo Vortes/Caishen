@@ -4,6 +4,10 @@ import { withBankAccountSuccessors } from "../bank-account-rows";
 import { isBankAccountLive } from "~/lib/bank-account-identity";
 import { isCardPaymentOutflow } from "~/lib/card-payment-recognition";
 import { rememberedPaymentDestinations } from "../bank-payment-memory";
+import {
+  keepPausedBalances,
+  pausedProviderAccounts,
+} from "../bank-paused-accounts";
 import { transferImportCommand } from "~/domain/transfers";
 import { rejectImportChange } from "~/domain/bank-import-rejection";
 
@@ -54,6 +58,7 @@ import { isRejectedSettlementImport } from "~/domain/partner-settlements";
 import { randomUUID } from "node:crypto";
 import { composeChangeSets } from "~/domain/change-sets";
 import type { Prisma } from "~/generated/prisma";
+import type { BankAccount } from "~/server/integrations/plaid";
 import { writeProviderAccounts, writeBankLinks } from "../bank-account-writes";
 import {
   rememberedCategory,
@@ -320,18 +325,37 @@ async function applyBankUpdate(
     ...readBankAccountRows(fresh)?.importMappings,
     ...mappings,
   };
-  const revoked = new Set(
-    fresh.bankAccounts
+  // No new activity is saved for a revoked provider account, or for one
+  // feeding a budget account the user archived or excluded. A paused feed
+  // keeps the balances it had when it was paused.
+  const pausedProviders = pausedProviderAccounts(
+    importMappings,
+    opened.ledger.budget,
+  );
+  const heldBack = new Set([
+    ...fresh.bankAccounts
       .filter(
         (account) =>
           account.status === "revoked" &&
           !isBankAccountLive(accounts, account.providerAccountId),
       )
       .map((account) => account.providerAccountId),
-  );
-  if (revoked.size) {
+    ...pausedProviders,
+  ]);
+  if (pausedProviders.size) {
+    const keep = (reported: BankAccount[]) =>
+      keepPausedBalances(
+        reported,
+        old.accounts,
+        identity.decisions,
+        pausedProviders,
+      );
+    accounts.accounts = keep(accounts.accounts);
+    delta = { ...delta, accounts: keep(delta.accounts) };
+  }
+  if (heldBack.size) {
     const allowed = (record: { providerAccountId: string }) =>
-      !revoked.has(record.providerAccountId);
+      !heldBack.has(record.providerAccountId);
     delta = {
       ...delta,
       added: delta.added.filter(allowed),
@@ -344,7 +368,7 @@ async function applyBankUpdate(
               removed.providerTransactionId,
             ),
           )?.current.providerAccountId;
-        return !accountId || !revoked.has(accountId);
+        return !accountId || !heldBack.has(accountId);
       }),
       skipped: {
         ...delta.skipped,
@@ -595,6 +619,7 @@ async function applyBankUpdate(
       ),
       state.synchronizedAccountIds,
       identity.decisions,
+      pausedProviders,
     );
     await writeBankLinks(
       tx,
@@ -766,6 +791,23 @@ export async function resolveImport(
         };
     }
     const record = state.records.find((r) => r.id === input.logicalId);
+    const feeds =
+      readBankAccountRows(connection)?.importMappings ?? mappings(connection);
+    const providerAccountId =
+      record?.current.providerAccountId ??
+      readQuarantine(state.reviews, input.logicalId)?.transaction
+        .providerAccountId;
+    const paused = providerAccountId
+      ? ledger.budget.accounts.find(
+          (account) =>
+            account.inactive &&
+            account.id === feeds[providerAccountId]?.accountId,
+        )
+      : undefined;
+    if (paused)
+      throw new Error(
+        `Restore ${paused.name} before changing its bank activity.`,
+      );
     if (!record) {
       const quarantined = readQuarantine(state.reviews, input.logicalId);
       if (!quarantined) throw new TRPCError({ code: "NOT_FOUND" });
@@ -814,8 +856,7 @@ export async function resolveImport(
         "Your bank updated this transaction. Reopen it before saving.",
         household.revision,
       );
-    const mapping = (readBankAccountRows(connection)?.importMappings ??
-      mappings(connection))[record.current.providerAccountId];
+    const mapping = feeds[record.current.providerAccountId];
     let operationId: string =
       input.ignore && input.operationId ? input.operationId : randomUUID();
     let submitted: unknown =

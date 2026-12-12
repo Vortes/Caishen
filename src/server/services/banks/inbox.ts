@@ -50,6 +50,7 @@ import {
   type ImportEligibility,
 } from "~/domain/register-entry";
 import { cardPaymentPairs, unrecordedImports } from "../bank-card-payments";
+import { pausedAccountIds } from "../bank-paused-accounts";
 import { rememberedPaymentDestinations } from "../bank-payment-memory";
 import {
   quarantinedTransactions,
@@ -344,6 +345,7 @@ export function bankInboxItems(
   const cardPayments = budget
     ? pendingCardPayments(connections, budget)
     : new Map<string, string>();
+  const paused = pausedAccountIds(budget);
   const items = connections.flatMap((read) => {
     if (read.status === "maintenance") return [];
     const { connection, state } = read;
@@ -351,7 +353,7 @@ export function bankInboxItems(
     const imports = state.records
       .filter((record) => {
         const mapping = mappings[record.current.providerAccountId];
-        if (!mapping) return false;
+        if (!mapping || paused.has(mapping.accountId)) return false;
         const eligibility = bankImportEligibility(mapping, record);
         const resolution = state.resolved[record.id];
         return (
@@ -420,6 +422,9 @@ export function bankInboxItems(
       .filter(
         (review) =>
           mappings[review.transaction.providerAccountId] &&
+          !paused.has(
+            mappings[review.transaction.providerAccountId]!.accountId,
+          ) &&
           state.resolved[review.logicalTransactionId]?.fingerprint !==
             quarantineFingerprint(review.transaction),
       )

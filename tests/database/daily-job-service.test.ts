@@ -284,6 +284,29 @@ void test("the real inbox counts posted imports and matching problems but exclud
   assert.equal((await runDailyJob(h.db, now, h.dependencies)).scheduled, 1);
   assert.match(h.sent[0]!.message.text, /2 unresolved items are/);
 });
+void test("an excluded account's unreviewed transactions are left out of the daily review", async (t) => {
+  const h = await fixture(t);
+  await h.run({
+    type: "transaction.upsert",
+    id: randomUUID(),
+    transactionId: randomUUID(),
+    accountId: "checking",
+    date: "2026-10-16",
+    amount: -1200,
+    payee: "Booked overnight",
+    status: "posted",
+    reviewed: false,
+  });
+  await h.run({
+    type: "account.status",
+    id: randomUUID(),
+    accountId: "checking",
+    status: "excluded",
+    date: "2026-10-17",
+  });
+  assert.equal((await runDailyJob(h.db, now, h.dependencies)).scheduled, 1);
+  assert.match(h.sent[0]!.message.text, /^0 unresolved items are/);
+});
 void test("old statement discrepancies do not count as inbox items", async (t) => {
   const h = await fixture(t);
   await base.reviewEvidence.create({

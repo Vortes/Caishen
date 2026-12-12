@@ -4,7 +4,11 @@ import { Prisma } from "~/generated/prisma";
 import type { BankAccount } from "~/server/integrations/plaid";
 import { lockBankConnections } from "./bank-account-rows";
 
-/** Persist the latest reported accounts; omission cannot undo a revocation. */
+/**
+ * Persist the latest reported accounts; omission cannot undo a revocation.
+ * A paused account's balances are the ones it had when it was paused, so
+ * they keep the time they were reported.
+ */
 export async function writeProviderAccounts(
   tx: Prisma.TransactionClient,
   userId: string,
@@ -12,6 +16,7 @@ export async function writeProviderAccounts(
   accounts: BankAccount[],
   readyIds: string[],
   identities: { from: string; to: string }[] = [],
+  paused: ReadonlySet<string> = new Set(),
 ) {
   await lockBankConnections(tx, userId, [connectionId]);
   const previous = await tx.bankAccount.findMany({ where: { connectionId } });
@@ -30,6 +35,13 @@ export async function writeProviderAccounts(
     );
     if (old?.status === "retired") continue;
     const { accountId, persistentAccountId, ...details } = account;
+    const predecessor =
+      old ??
+      previous.find(
+        (row) =>
+          row.providerAccountId ===
+          identities.find((identity) => identity.to === accountId)?.from,
+      );
     const data = {
       ...details,
       persistentAccountId:
@@ -37,7 +49,9 @@ export async function writeProviderAccounts(
       status: "shared",
       historyComplete: readyIds.includes(accountId),
       lastSeenAt: new Date(),
-      balancesAsOf: new Date(),
+      balancesAsOf: paused.has(accountId)
+        ? (predecessor?.balancesAsOf ?? null)
+        : new Date(),
     };
     await tx.bankAccount.upsert({
       where: {

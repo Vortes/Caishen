@@ -990,6 +990,14 @@ export async function setupBankAccounts(
           code: "PRECONDITION_FAILED",
           message: `The bank is still preparing a matching balance and transaction history for ${provider.name}. Update accounts and try again before adding it.`,
         });
+      const paused = budget.accounts.find(
+        (account) =>
+          account.id === selected.existingAccountId && account.inactive,
+      );
+      if (paused)
+        throw new Error(
+          `Restore ${paused.name} before linking a bank account to it.`,
+        );
       if (activeMappings.some((saved) => saved[selected.providerAccountId]))
         throw new Error(
           "This bank account is already added. Refresh to see its existing account.",

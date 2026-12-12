@@ -7,6 +7,7 @@ import {
   dailyReviewSchedule,
 } from "~/server/integrations/daily-review";
 import { bankInbox, syncBanks } from "./banks";
+import { pausedAccountIds } from "./bank-paused-accounts";
 import type { BankUpdateOutcome } from "./banks/imports";
 import { purgeBankProviderEvents } from "./bank-provider-events";
 import {
@@ -96,9 +97,14 @@ async function preparePayload(
   const { budget } = read;
   if (!budget.settings.emailEnabled)
     throw new Error("Daily email has been disabled.");
+  // An archived or excluded account takes no review, like its bank activity.
+  const paused = pausedAccountIds(budget);
   const inboxCount =
     budget.transactions.filter(
-      (transaction) => !transaction.removed && !transaction.reviewed,
+      (transaction) =>
+        !transaction.removed &&
+        !transaction.reviewed &&
+        !paused.has(transaction.accountId),
     ).length + imports.filter(bankImportNeedsReview).length;
   const allUpdated =
     freshness.length > 0 &&

@@ -10,6 +10,7 @@ import {
   transferImportCommand,
 } from "~/domain/transfers";
 import { rememberedPaymentDestinations } from "./bank-payment-memory";
+import { pausedAccountIds } from "./bank-paused-accounts";
 import {
   cardPaymentPairs,
   type ImportCandidate,
@@ -257,6 +258,7 @@ async function settleOnce(db: Database, userId: string) {
     const other = budget.accounts.find((account) => account.id === accounts[0]);
     if (
       !other ||
+      other.inactive ||
       !(
         (candidate.accountKind === "cash" &&
           candidate.amount < 0 &&
@@ -340,10 +342,13 @@ async function settleOnce(db: Database, userId: string) {
     }
   }
 
-  // Fill only empty purchases whose payee already names a reimbursement person.
+  // Fill only empty purchases whose payee already names a reimbursement
+  // person, in accounts the user hasn't archived or excluded.
+  const paused = pausedAccountIds(budgetOf(book, userId));
   for (const transaction of budgetOf(book, userId).transactions) {
     if (
       transaction.removed ||
+      paused.has(transaction.accountId) ||
       transaction.kind !== "purchase" ||
       transaction.status !== "posted" ||
       transaction.categoryId ||

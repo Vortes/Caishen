@@ -47,6 +47,7 @@ import {
 } from "./bank-account-setup";
 import { bankImportColumnSchemas, readImportStates } from "./bank-import-rows";
 import { addCounterpartyAccounts } from "./household-operations";
+import { ensureBankActivityReviewedBeforeArchiving } from "./bank-paused-accounts";
 import { matchesSavedOperation, operationHash } from "./safety";
 import { refusal } from "./sync-refusal";
 
@@ -410,6 +411,12 @@ export async function executeCommand(
         actorId,
         command,
         submitted,
+      );
+      await ensureBankActivityReviewedBeforeArchiving(
+        db,
+        opened,
+        actorId,
+        changeSet,
       );
     } catch (error) {
       if (!(error instanceof AccountingError) && !isZodError(error))

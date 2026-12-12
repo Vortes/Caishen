@@ -4,6 +4,7 @@ import { withBankAccountSuccessors } from "../bank-account-rows";
 import { IntegrationError } from "~/server/integrations/validation";
 import {
   type Database,
+  openHousehold,
   writeServerOperation,
   requireHousehold,
   type OperationResult,
@@ -14,7 +15,12 @@ import { connectionMaintenance } from "../stored-data";
 import {
   bankAccountRowsSelection,
   lockBankConnections,
+  readBankAccountRows,
 } from "../bank-account-rows";
+import {
+  keepPausedBalances,
+  pausedProviderAccounts,
+} from "../bank-paused-accounts";
 import { TRPCError } from "@trpc/server";
 import { encryptBankToken, decryptBankToken } from "~/server/token-crypto";
 import { isDevelopmentSeedBank } from "~/server/dev/seed-banks";
@@ -424,6 +430,21 @@ async function refreshBankAccounts(
     accounts.accounts,
     mappings(requested),
   );
+  // An archived or excluded account keeps the balances it was paused with.
+  const opened = await openHousehold(db, userId);
+  const paused = pausedProviderAccounts(
+    {
+      ...readBankAccountRows(requested)?.importMappings,
+      ...identity.mappings,
+    },
+    opened?.ledger.status === "ready" ? opened.ledger.budget : undefined,
+  );
+  accounts.accounts = keepPausedBalances(
+    accounts.accounts,
+    column.accounts,
+    identity.decisions,
+    paused,
+  );
   // Saved only over the connection the response was requested for, so an
   // older response cannot overwrite a newer update.
   const save = async (tx: Prisma.TransactionClient) => {
@@ -458,6 +479,7 @@ async function refreshBankAccounts(
       accounts.accounts,
       [],
       identity.decisions,
+      paused,
     );
     const household = await readHouseholdRevision(db, userId);
     if (household)
