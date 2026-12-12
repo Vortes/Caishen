@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { TRPCError } from "@trpc/server";
 import * as clerk from "@clerk/nextjs";
 import { expect, test, vi } from "vitest";
@@ -47,15 +47,16 @@ test.each([false, true])(
           "Opening your budget…",
         );
         expect(screen.getByText("Ready to Assign")).toBeTruthy();
-        expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
+        expect(screen.queryByRole("main", { name: "Sign in" })).toBeNull();
       } else {
-        expect(screen.getByRole("link", { name: "Sign in" })).toBeTruthy();
+        expect(screen.getByRole("main", { name: "Sign in" })).toBeTruthy();
         expect(screen.queryAllByText("Plan")).toHaveLength(0);
       }
 
       auth.mockReturnValue({ isLoaded: true, isSignedIn: false, userId: null });
       await shell.reload();
-      expect(screen.getByRole("link", { name: "Sign in" })).toBeTruthy();
+      expect(screen.getByRole("main", { name: "Sign in" })).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
       expect(screen.queryAllByText("Plan")).toHaveLength(0);
       expect(screen.queryAllByText("$100.00")).toHaveLength(0);
     } finally {
@@ -63,6 +64,23 @@ test.each([false, true])(
     }
   },
 );
+
+test("the sign-in fallback follows connection changes while Clerk loads", async () => {
+  const auth = vi.mocked(vi.spyOn(clerk, "useAuth"), { partial: true });
+  auth.mockReturnValue({ isLoaded: false });
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+  await renderShell({ plan: false });
+  const login = within(screen.getByRole("main", { name: "Sign in" }));
+  expect(login.getByRole("status").textContent).toBe("Loading sign-in…");
+
+  online.mockReturnValue(false);
+  fireEvent(window, new Event("offline"));
+  expect(login.getByRole("link", { name: /Reload/ })).toBeTruthy();
+
+  online.mockReturnValue(true);
+  fireEvent(window, new Event("online"));
+  expect(login.getByRole("status").textContent).toBe("Loading sign-in…");
+});
 
 test("an Assigned edit shows at once and saves the month's total", async () => {
   const gate = deferred<void>();

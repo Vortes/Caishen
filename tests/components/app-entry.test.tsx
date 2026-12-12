@@ -53,9 +53,11 @@ async function initialApp(path: string, userId: string | null) {
 
 test("a signed-out app request shows sign-in in the first HTML without a budget layout", async () => {
   const body = await initialApp("/app?month=2026-09", null);
-  expect(body.querySelector('a[href^="/sign-in"]')?.textContent).toBe(
-    "Sign in",
+  const login = body.querySelector('main[aria-label="Sign in"]');
+  expect(login?.querySelector('[role="status"]')?.textContent).toBe(
+    "Loading sign-in…",
   );
+  expect(body.querySelector('a[href^="/sign-in"]')).toBeNull();
   expect(body.textContent).not.toContain("Plan");
   expect(body.textContent).not.toContain("Ready to Assign");
   expect(body.querySelector('[aria-busy="true"]')).toBeNull();
@@ -74,6 +76,6 @@ test("signed-in requests start with the skeleton for the requested screen", asyn
     expect(body.querySelector('[aria-busy="true"]')?.textContent).toContain(
       label,
     );
-    expect(body.querySelector('a[href^="/sign-in"]')).toBeNull();
+    expect(body.querySelector('main[aria-label="Sign in"]')).toBeNull();
   }
 });
