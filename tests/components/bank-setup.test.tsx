@@ -473,9 +473,9 @@ test("a refused save's error stays while the bank keeps preparing other accounts
     within(dialog).getByText("Your bank changed these accounts."),
   ).toBeTruthy();
 
-  // The bank is checked again for the account still preparing.
+  // The timer starts the check. The batched request arrives on a later tick.
   await vi.advanceTimersByTimeAsync(30_000);
-  expect(checks).toHaveLength(2);
+  await vi.waitFor(() => expect(checks).toHaveLength(2));
   checks[1]!.resolve();
   await vi.advanceTimersByTimeAsync(0);
   expect(
@@ -494,7 +494,7 @@ test("checking the bank again in the background leaves the ready accounts editab
   const name = within(dialog).getByRole("textbox", { name: "Name" });
 
   await vi.advanceTimersByTimeAsync(30_000);
-  expect(checks).toHaveLength(2);
+  await vi.waitFor(() => expect(checks).toHaveLength(2));
   expect(name.hasAttribute("disabled")).toBe(false);
   expect(
     within(dialog).getByText(/Some accounts are still preparing/),
