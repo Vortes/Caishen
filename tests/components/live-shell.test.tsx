@@ -185,7 +185,7 @@ test("a change the server can't read comes off the screen and isn't sent again",
   expect(screen.queryByText(/^Saving paused/)).toBeNull();
 });
 
-test("signing out elsewhere hides the Plan and stops saving", async () => {
+test("signing out elsewhere hides Plan, stops saving, and still warns before losing an edit", async () => {
   controlClock();
   // Clerk has no session left to renew.
   vi.spyOn(clerk.useClerk().session!, "getToken").mockResolvedValue(null);
@@ -202,6 +202,10 @@ test("signing out elsewhere hides the Plan and stops saving", async () => {
   expect(
     screen.queryByRole("navigation", { name: "Budget navigation" }),
   ).toBeNull();
+  // Following the sign-in link would discard the edit that failed to save.
+  const leaving = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(leaving);
+  expect(leaving.defaultPrevented).toBe(true);
   await pass(60_000);
   expect(shell.execute).toHaveBeenCalledTimes(1);
 });

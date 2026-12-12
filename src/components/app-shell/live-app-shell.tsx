@@ -252,6 +252,16 @@ function LiveBudget({
     if (snapshot.staleClient) void dropLaunchCache();
   }, [snapshot.staleClient]);
 
+  // Pending edits live only in this tab, even when the sign-in prompt
+  // has replaced the workspace. Warn before following its link, too.
+  const unsaved = snapshot.pending.length > 0;
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved]);
+
   // A refused session takes precedence over the last ready snapshot,
   // including when another device signed this browser out during a save.
   if (snapshot.signedOut) return <SignIn />;
@@ -451,15 +461,6 @@ function LiveWorkspace({
       }),
     [client, notify],
   );
-
-  // Unsaved changes live only in this tab until the server has them.
-  const unsaved = snapshot.pending.length > 0;
-  useEffect(() => {
-    if (!unsaved) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [unsaved]);
 
   // Shows the change at once and confirms it once saved. Returns why the
   // change can't apply here, or null once it's on its way.
