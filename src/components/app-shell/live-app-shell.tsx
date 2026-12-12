@@ -11,6 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import {
@@ -18,7 +19,6 @@ import {
   rememberFaces,
 } from "~/components/auth/remembered-user";
 import { useSessionUser } from "~/components/auth/session-user";
-import { useBrowserValue } from "~/components/shared/use-browser-value";
 import { currentMonth, monthName, newId } from "~/components/budget/format";
 import { Button } from "~/components/ui/button";
 import { Toast, ToastRegion } from "~/components/ui/toast";
@@ -1041,8 +1041,31 @@ function message(result: RunResult): string | null {
   return result.ok ? null : result.message;
 }
 
+function subscribeToConnection(notify: () => void) {
+  window.addEventListener("online", notify);
+  window.addEventListener("offline", notify);
+  return () => {
+    window.removeEventListener("online", notify);
+    window.removeEventListener("offline", notify);
+  };
+}
+
+function SignInFallback() {
+  const offline = useSyncExternalStore(
+    subscribeToConnection,
+    () => !navigator.onLine,
+    () => false,
+  );
+  return offline ? (
+    <a className={styles.signIn} href={SHELL_PATH}>
+      Reload when you’re back online
+    </a>
+  ) : (
+    <span role="status">Loading sign-in…</span>
+  );
+}
+
 export function SignIn() {
-  const offline = useBrowserValue(() => !navigator.onLine);
   const { theme } = useSavedSettings();
   return (
     <main className={styles.login} data-theme={theme} aria-label="Sign in">
@@ -1064,15 +1087,7 @@ export function SignIn() {
             socialButtonsBlockButton: { minHeight: "var(--size-row-lg)" },
           },
         }}
-        fallback={
-          offline ? (
-            <a className={styles.signIn} href={SHELL_PATH}>
-              Reload when you’re back online
-            </a>
-          ) : (
-            <span role="status">Loading sign-in…</span>
-          )
-        }
+        fallback={<SignInFallback />}
       />
     </main>
   );
