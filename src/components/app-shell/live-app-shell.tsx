@@ -1,17 +1,24 @@
 "use client";
 
-import { useAuth, useClerk } from "@clerk/nextjs";
+import { useClerk } from "@clerk/nextjs";
 import { LogInIcon, RotateCwIcon, WrenchIcon } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
+import {
+  rememberedFaces,
+  rememberedUser,
+  rememberFaces,
+} from "~/components/auth/remembered-user";
+import { useSessionUser } from "~/components/auth/session-user";
 import { currentMonth, monthName, newId } from "~/components/budget/format";
 import { Button } from "~/components/ui/button";
 import { Toast, ToastRegion } from "~/components/ui/toast";
@@ -36,6 +43,10 @@ import {
   useBudgetSelector,
 } from "~/components/sync/hooks";
 import {
+  readStoredBudget,
+  type StoredBudgetRead,
+} from "~/components/sync/stored-budget";
+import {
   clientBuild,
   serverOperation,
   trpcTransport,
@@ -59,6 +70,7 @@ import {
   showsEveryMonth,
 } from "~/components/workspace/routes";
 import { AssignMoneyProvider, type AssignMoney } from "./assigned";
+import { dropLaunchCache, useLaunchCache } from "./launch-cache";
 import type { ServerRunner } from "~/components/banks/bank-account-setup";
 import {
   BankConnectionsProvider,
@@ -82,6 +94,25 @@ import { BudgetLoadError } from "~/components/entry/load-error";
 
 type Overview = RouterOutputs["budget"]["overview"];
 
+// The remembered person's stored rows, read from the moment this code
+// loads: before React renders the shell, and long before Clerk says who
+// is signed in.
+let earlyRead: StoredBudgetRead | undefined = startEarlyRead();
+
+function startEarlyRead() {
+  const userId = rememberedUser();
+  return userId ? readStoredBudget(userId, clientBuild) : undefined;
+}
+
+// Hands the read to the budget client of the person it was made for, once.
+// Anyone else, or no one, closes it.
+function takeEarlyRead(userId: string | null) {
+  const read = earlyRead;
+  earlyRead = undefined;
+  if (read?.userId === userId) return read;
+  read?.discard();
+}
+
 // The signed-in budget, kept in this browser by the budget client (ADR 0006):
 // stored rows show at once, every change applies on screen as it's made and
 // saves in the background, and undo covers this browser load. Moving money,
@@ -89,6 +120,7 @@ type Overview = RouterOutputs["budget"]["overview"];
 // reviewing and editing transactions, reconciling accounts, and connecting
 // banks use the same command path.
 export function LiveAppShell() {
+  useLaunchCache();
   const pathname = usePathname() ?? SHELL_PATH;
   const searchParams = useSearchParams();
   const search = new URLSearchParams(searchParams?.toString());
@@ -124,7 +156,9 @@ const BudgetSession = memo(function BudgetSession({
   month: string;
   onMonthChange: (month: string) => void;
 }) {
-  const { isLoaded, userId } = useAuth();
+  // A returning person's stored rows show before Clerk has loaded; what
+  // the client asks the server waits until Clerk confirms them.
+  const { userId, confirmed } = useSessionUser();
   const settings = useSavedSettings();
   const renewSession = useRenewSession();
   const client = useBudgetClientFor(userId, renewSession);
@@ -136,11 +170,21 @@ const BudgetSession = memo(function BudgetSession({
       query.state.data?.status === "maintenance" ? 60_000 : false,
   });
 
-  if (isLoaded && !userId) return <SignIn />;
+  useEffect(() => {
+    if (confirmed && !userId) takeEarlyRead(null);
+  }, [confirmed, userId]);
+
+  if (confirmed && !userId) return <SignIn />;
   const skeleton = (
     <ShellSkeleton settings={settings} month={monthName(month)} />
   );
-  if (!client) return skeleton;
+  // With the stored rows already in memory, the client opened as this
+  // render commits shows the plan before the browser paints, so drawing
+  // the skeleton first would only delay it.
+  if (!client)
+    return userId && earlyRead?.userId === userId && earlyRead.current()
+      ? null
+      : skeleton;
   return (
     <BudgetClientProvider client={client}>
       <LiveBudget
@@ -179,12 +223,14 @@ function useBudgetClientFor(
 ) {
   const trpc = api.useUtils().client;
   const [client, setClient] = useState<BudgetClient | null>(null);
-  useEffect(() => {
+  // Before the browser paints, so stored rows show in the first frame.
+  useLayoutEffect(() => {
     if (!userId) return;
     const opened = openBudgetClient({
       userId,
       transport: trpcTransport(trpc, renewSession),
       clientBuild,
+      early: takeEarlyRead(userId),
     });
     const stop = serverRevisions.subscribe((hint) => opened.signal.emit(hint));
     setClient(opened);
@@ -227,6 +273,10 @@ function LiveBudget({
     if (previous !== null && previous !== snapshot.revision)
       void utils.budget.invalidate();
   }, [snapshot.revision, utils]);
+  // A build the server refuses must not be the one this device opens next.
+  useEffect(() => {
+    if (snapshot.staleClient) void dropLaunchCache();
+  }, [snapshot.staleClient]);
 
   if (overview?.status === "maintenance")
     return (
@@ -381,8 +431,20 @@ function LiveWorkspace({
     });
   }, [allImports]);
   const ready = overview?.status === "ready" ? overview : undefined;
-  const partnerFirstName = ready?.partnerFirstName ?? undefined;
-  const partnerImageUrl = ready?.partnerImageUrl ?? undefined;
+  // Until the overview arrives, the partner as it last named them, so the
+  // stored plan opens with the name and photo it will keep.
+  const userId = client.store.userId;
+  const [remembered] = useState(() => rememberedFaces(userId));
+  const partnerFirstName = (ready ?? remembered).partnerFirstName ?? undefined;
+  const partnerImageUrl = (ready ?? remembered).partnerImageUrl ?? undefined;
+  const known = Boolean(ready);
+  useEffect(() => {
+    if (known)
+      rememberFaces(userId, {
+        partnerFirstName: partnerFirstName ?? null,
+        partnerImageUrl: partnerImageUrl ?? null,
+      });
+  }, [known, userId, partnerFirstName, partnerImageUrl]);
   const data = useMemo(
     () =>
       toShellData({

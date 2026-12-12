@@ -2,8 +2,13 @@ import type { Command } from "~/domain/engine";
 import { BudgetStore, type RunOptions, type RunResult } from "./budget-store";
 import { Outbox } from "./outbox";
 import { openPersistence } from "./indexed-db";
-import { MemoryPersistence, type Persistence } from "./persistence";
+import {
+  MemoryPersistence,
+  type Persistence,
+  type StoredBudget,
+} from "./persistence";
 import { RevisionSignal, watchFocusAndOnline } from "./revision-signal";
+import type { StoredBudgetRead } from "./stored-budget";
 import { SyncController } from "./sync-controller";
 import { connectTabs, tabChannelName } from "./tabs";
 import type { ExecuteResult, SyncTransport } from "./transport";
@@ -17,6 +22,12 @@ export type BudgetClientOptions = {
   /** The running app's build, which the server checks on every pull. */
   clientBuild: string;
   persistence?: Persistence | Promise<Persistence>;
+  /**
+   * What `persistence` holds, when it has been read already: the client
+   * shows it instead of reading again, and rows given outright (no promise)
+   * show from the moment the client exists. Null when it holds nothing.
+   */
+  stored?: StoredBudget | null | Promise<StoredBudget | null>;
   signal?: RevisionSignal;
   clientId?: string;
   now?: () => Date;
@@ -90,11 +101,17 @@ export function createBudgetClient(options: BudgetClientOptions): BudgetClient {
     if (store.getSnapshot().savingPaused) sender.retryNow();
   });
 
-  const ready = (async () => {
-    const stored = await persistence
-      .then((storage) => storage.load())
-      .catch(() => null);
+  const show = (stored: StoredBudget | null) => {
     if (stored) store.hydrate(stored.revision, stored.rows);
+  };
+  const read = options.stored;
+  if (read && !(read instanceof Promise)) show(read);
+  const ready = (async () => {
+    if (read === undefined)
+      show(
+        await persistence.then((storage) => storage.load()).catch(() => null),
+      );
+    else if (read instanceof Promise) show(await read);
     await controller.request();
     void sender.flush();
   })();
@@ -149,14 +166,26 @@ export function createBudgetClient(options: BudgetClientOptions): BudgetClient {
  * tabs of the same user told what the server confirmed, and a pull
  * whenever the page regains focus or the network.
  */
-export function openBudgetClient(
-  options: Omit<BudgetClientOptions, "persistence" | "signal">,
-): BudgetClient {
+export function openBudgetClient({
+  early,
+  ...options
+}: Omit<BudgetClientOptions, "persistence" | "signal" | "stored"> & {
+  /** A read of this user's storage begun earlier; the client takes it over. */
+  early?: StoredBudgetRead;
+}): BudgetClient {
   const signal = new RevisionSignal();
   const client = createBudgetClient({
     ...options,
     signal,
-    persistence: openPersistence(options.userId, options.clientBuild),
+    ...(early
+      ? {
+          persistence: early.persistence,
+          stored:
+            early.current() === undefined ? early.stored : early.current(),
+        }
+      : {
+          persistence: openPersistence(options.userId, options.clientBuild),
+        }),
   });
   const disconnect = [
     watchFocusAndOnline(signal),

@@ -22,6 +22,17 @@ const settingsPages: Record<SettingsPage, string> = {
   people: `${SETTINGS_PATH}/people`,
 };
 
+// Every shell address that names no account or loan. Their documents are
+// built ahead; one that does name an item is built the first time it's
+// opened.
+export const fixedShellPaths = [
+  SHELL_PATH,
+  `${SHELL_PATH}/reflect`,
+  `${SHELL_PATH}/accounts`,
+  `${SHELL_PATH}/loans`,
+  ...Object.values(settingsPages),
+];
+
 // The settings page an address shows, or null for the shell itself. The
 // Partner page became People; its old address still opens it.
 export function settingsPageAt(pathname: string) {

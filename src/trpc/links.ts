@@ -3,6 +3,7 @@ import {
   httpBatchStreamLink,
   httpLink,
   splitLink,
+  TRPCClientError,
   type TRPCLink,
 } from "@trpc/client";
 import { observable } from "@trpc/server/observable";
@@ -54,15 +55,49 @@ const revisionLink: TRPCLink<AppRouter> =
       });
     });
 
+// Holds every call until `ready` resolves, and fails it when `ready`
+// rejects. Nothing has been sent then, so a caller may send it again.
+const waitLink =
+  (ready: () => Promise<void>): TRPCLink<AppRouter> =>
+  () =>
+  ({ next, op }) =>
+    observable((observer) => {
+      let cancelled = false;
+      let sent: { unsubscribe: () => void } | undefined;
+      ready().then(
+        () => {
+          if (!cancelled) sent = next(op).subscribe(observer);
+        },
+        (cause: unknown) => {
+          if (!cancelled)
+            observer.error(
+              TRPCClientError.from(
+                cause instanceof Error ? cause : new Error(String(cause)),
+              ),
+            );
+        },
+      );
+      return () => {
+        cancelled = true;
+        sent?.unsubscribe();
+      };
+    });
+
 /** The calls whose answers the budget client reads revisions from. */
 const syncPaths = new Set(["budget.execute", "sync.pull"]);
 
 export function appLinks({
   url,
   fetch,
+  ready,
 }: {
   url: string;
   fetch?: typeof globalThis.fetch;
+  /**
+   * Asked before every call, which waits for it: the shell opens on a
+   * remembered sign-in and may only reach the server once it's confirmed.
+   */
+  ready?: () => Promise<void>;
 }): TRPCLink<AppRouter>[] {
   const options = {
     transformer: SuperJSON,
@@ -74,6 +109,7 @@ export function appLinks({
     }),
   };
   return [
+    ...(ready ? [waitLink(ready)] : []),
     revisionLink,
     splitLink({
       condition: (op) => syncPaths.has(op.path),
