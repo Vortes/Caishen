@@ -897,3 +897,162 @@ void test("excluding a card gives its purchases' money back to their categories 
   assert.equal(setup.view().readyToAssign, before.readyToAssign);
   assert.equal(setup.view().personalSpending, 4_000);
 });
+
+void test("an inactive card's payment target pauses and asks for nothing until the card is restored", () => {
+  const setup = withVisa();
+  setup.run({
+    type: "target.set",
+    categoryId: "card:visa",
+    target: {
+      cadence: "card-monthly",
+      behavior: "contribution",
+      amount: 5_000,
+      startMonth: month,
+    },
+  });
+  const active = setup.category("card:visa")!.targetProgress!;
+  assert.equal(active.needed, 5_000);
+  const costToBeMe = setup.view().costToBeMe;
+
+  setup.run({
+    type: "account.status",
+    accountId: "visa",
+    status: "archived",
+    date: "2026-10-07",
+    adjustmentId: "closing",
+    adjustment: 13_000,
+  });
+
+  const paused = setup.category("card:visa")!;
+  assert.equal(paused.available, 3_000);
+  assert.deepEqual(paused.targetProgress, {
+    needed: 0,
+    required: 0,
+    funded: 3_000,
+    total: 0,
+    snoozed: false,
+    paused: true,
+    monthsRemaining: 0,
+  });
+  assert.equal(setup.view().costToBeMe, costToBeMe - active.needed);
+  assert.equal(
+    setup.view().budget.categories.find((item) => item.id === "card:visa")!
+      .target!.cadence,
+    "card-monthly",
+  );
+
+  setup.run({
+    type: "account.status",
+    accountId: "visa",
+    status: "active",
+    date: "2026-10-08",
+  });
+  assert.deepEqual(setup.category("card:visa")!.targetProgress, active);
+});
+
+void test("the plan leaves out an inactive card's payment category once it's empty, and keeps one that still holds money", () => {
+  const setup = withVisa();
+  setup.run({
+    type: "account.status",
+    accountId: "visa",
+    status: "excluded",
+    date: "2026-10-07",
+  });
+  assert.equal(setup.category("card:visa"), undefined);
+  assert.ok(
+    setup.view().budget.categories.some((item) => item.id === "card:visa"),
+  );
+  assert.equal(
+    projectBook(setup.book(), "alan", "2026-09").categories.find(
+      (item) => item.id === "card:visa",
+    ),
+    undefined,
+  );
+
+  const funded = withVisa();
+  funded.run({ type: "assign", categoryId: "card:visa", month, amount: 1_000 });
+  funded.run({
+    type: "account.status",
+    accountId: "visa",
+    status: "excluded",
+    date: "2026-10-07",
+  });
+  assert.equal(funded.category("card:visa")!.available, 1_000);
+});
+
+void test("archiving a card can move what its payment category holds, exactly as much as it holds, to a category or Ready to Assign", () => {
+  const archive = (
+    setup: ReturnType<typeof withVisa>,
+    movePayment: { amount: number; toCategoryId: string | null },
+  ) =>
+    setup.run({
+      type: "account.status",
+      accountId: "visa",
+      status: "archived",
+      date: "2026-10-07",
+      adjustmentId: "closing",
+      adjustment: 13_000,
+      movePayment,
+    });
+  const refused = withVisa();
+  refused.run({ type: "category.add", categoryId: "fun", name: "Fun" });
+  for (const [move, message] of [
+    [{ amount: 2_000, toCategoryId: null }, /Visa payment now holds \$30\.00/],
+    [{ amount: 3_000, toCategoryId: "card:visa" }, /Choose another category/],
+    [{ amount: 3_000, toCategoryId: "nowhere" }, /Category access denied/],
+  ] as const)
+    assert.throws(() => archive(refused, move), message);
+  assert.throws(
+    () =>
+      refused.run({
+        type: "account.status",
+        accountId: "savings",
+        status: "archived",
+        date: "2026-10-07",
+        adjustmentId: "closing",
+        adjustment: -50_000,
+        movePayment: { amount: 3_000, toCategoryId: null },
+      }),
+    /Only a credit card has a payment category to move/,
+  );
+
+  const toReady = withVisa();
+  const before = toReady.view().readyToAssign;
+  archive(toReady, { amount: 3_000, toCategoryId: null });
+  assert.equal(toReady.category("card:visa"), undefined);
+  assert.equal(toReady.view().readyToAssign, before + 3_000);
+
+  const toFood = withVisa();
+  archive(toFood, { amount: 3_000, toCategoryId: "food" });
+  assert.equal(toFood.category("food")!.available, 6_000);
+  assert.equal(toFood.view().readyToAssign, before);
+
+  toFood.run({
+    type: "account.status",
+    accountId: "visa",
+    status: "active",
+    date: "2026-10-08",
+  });
+  assert.equal(toFood.category("card:visa")!.available, 0);
+  assert.equal(toFood.category("food")!.available, 6_000);
+});
+
+void test("excluding a card moves what its payment category holds once its purchases no longer count", () => {
+  const setup = withVisa();
+  setup.run({ type: "assign", categoryId: "card:visa", month, amount: 1_000 });
+  const exclude = (amount: number) =>
+    setup.run({
+      type: "account.status",
+      accountId: "visa",
+      status: "excluded",
+      date: "2026-10-07",
+      movePayment: { amount, toCategoryId: null },
+    });
+  assert.throws(() => exclude(4_000), /Visa payment now holds \$10\.00/);
+  const before = setup.view().readyToAssign;
+
+  exclude(1_000);
+
+  assert.equal(setup.category("card:visa"), undefined);
+  assert.equal(setup.view().readyToAssign, before + 1_000);
+});

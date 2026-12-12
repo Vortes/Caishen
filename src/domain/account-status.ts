@@ -1,6 +1,6 @@
 import { isCleared } from "./cleared";
 import { counterpartyLines } from "./counterparty";
-import type { Account, Budget, Transaction } from "./engine";
+import type { Account, Budget, Category, Transaction } from "./engine";
 import { isTransfer, transferCounterparts } from "./transfers";
 import type { ChangeSet } from "./rows";
 import { isPersonalLedger, type AccountingState } from "./shared-ledger";
@@ -222,3 +222,22 @@ export function archiveAdjustmentIssue(
  */
 export const countsInBudget = (account: Pick<Account, "inactive">) =>
   account.inactive !== "excluded";
+
+/**
+ * The archived or excluded card a payment category pays, whose target
+ * pauses and which takes no new money.
+ */
+export function inactivePaymentAccount(
+  budget: Pick<Budget, "accounts">,
+  category: Pick<Category, "pairedAccountId">,
+): Account | undefined {
+  return budget.accounts.find(
+    (account) => account.id === category.pairedAccountId && account.inactive,
+  );
+}
+
+/** Whether a card payment category's target is paused. */
+export const paymentPaused = (
+  budget: Pick<Budget, "accounts">,
+  category: Pick<Category, "pairedAccountId">,
+) => inactivePaymentAccount(budget, category) !== undefined;

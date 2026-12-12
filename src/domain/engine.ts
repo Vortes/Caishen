@@ -74,7 +74,9 @@ import { foldAssignments, type ChangeSet } from "./rows";
 import {
   archiveAdjustmentIssue,
   countsInBudget,
+  dollars,
   inactiveAccountMessage,
+  paymentPaused,
   statusBlockersIssue,
   statusChangeIssue,
   type InactiveStatus,
@@ -2784,6 +2786,9 @@ export type TargetProgress = {
   funded: number;
   total: number;
   snoozed: boolean;
+  // A card's payment target while the card is archived or excluded: it
+  // asks for nothing until the card is restored.
+  paused?: true;
   dueMonth?: string;
   monthsRemaining: number;
 };
@@ -3107,8 +3112,11 @@ function projectAccountingState(
     month,
     readyToAssign: calculated.readyToAssign,
     cash: calculated.cash,
-    categories: budget.categories.map((category) => {
+    // An inactive card's payment category leaves the plan in a month it
+    // ends empty; money it holds, or overspending, keeps it there.
+    categories: budget.categories.flatMap((category) => {
       const state = calculated.categories.get(category.id)!;
+      if (paymentPaused(budget, category) && !state.available) return [];
       return {
         ...structuredClone(category),
         ...state,
@@ -3127,25 +3135,37 @@ function projectAccountingState(
                 state.cashActivity,
             ),
         history: categoryHistory(calculated.snapshots, category.id, month),
-        targetProgress: category.target
-          ? targetProgress(
-              category.target,
-              category,
-              state,
-              month,
-              currentMonth,
-              calculated.snapshots,
-              category.pairedAccountId
-                ? calculated.accounts.get(category.pairedAccountId)!.balance
-                : 0,
-              category.pairedAccountId
-                ? payoffBalances.get(category.pairedAccountId)!
-                : 0,
-              category.pairedLoanId
-                ? budget.loans.find((loan) => loan.id === category.pairedLoanId)
-                : undefined,
-            )
-          : undefined,
+        targetProgress: !category.target
+          ? undefined
+          : paymentPaused(budget, category)
+            ? {
+                needed: 0,
+                required: 0,
+                funded: Math.max(0, state.available),
+                total: 0,
+                snoozed: false,
+                paused: true as const,
+                monthsRemaining: 0,
+              }
+            : targetProgress(
+                category.target,
+                category,
+                state,
+                month,
+                currentMonth,
+                calculated.snapshots,
+                category.pairedAccountId
+                  ? calculated.accounts.get(category.pairedAccountId)!.balance
+                  : 0,
+                category.pairedAccountId
+                  ? payoffBalances.get(category.pairedAccountId)!
+                  : 0,
+                category.pairedLoanId
+                  ? budget.loans.find(
+                      (loan) => loan.id === category.pairedLoanId,
+                    )
+                  : undefined,
+              ),
       };
     }),
     accounts: budget.accounts.map((account) => ({
@@ -3360,6 +3380,52 @@ export function previewBudgetProjection(
     view.month,
     currentMonth,
   );
+}
+
+// Moves what an archived or excluded card's payment category holds in the
+// month of the status change, once the change counts: excluding gives its
+// purchases' money back to their categories first. The amount must be what
+// it holds, so a stale amount is refused rather than leaving money behind.
+function movePaymentMoney(
+  book: AccountingState,
+  budget: Budget,
+  account: Account,
+  command: Extract<ParsedCommand, { type: "account.status" }>,
+  changes: Changes,
+): void {
+  const { amount, toCategoryId } = command.movePayment!;
+  const payment =
+    budget.categories.find((item) => item.pairedAccountId === account.id) ??
+    fail("Only a credit card has a payment category to move");
+  const destination =
+    toCategoryId === null ? undefined : getCategory(budget, toCategoryId);
+  if (destination && paymentPaused(budget, destination))
+    fail("Choose another category for the payment money");
+  const month = monthOf(command.date);
+  const holds = materialize(book, budget.userId, month).categories.get(
+    payment.id,
+  )!.available;
+  if (amount !== holds)
+    fail(
+      `${payment.name} now holds ${dollars(holds)}. Review the amount to move`,
+    );
+  addAssignment(
+    changes,
+    budget,
+    payment.id,
+    month,
+    -amount,
+    `${command.id}:from`,
+  );
+  if (destination)
+    addAssignment(
+      changes,
+      budget,
+      destination.id,
+      month,
+      amount,
+      `${command.id}:to`,
+    );
 }
 
 function validateCardPayment(
@@ -4221,6 +4287,8 @@ function applyCommand(
       if (command.status === "active")
         delete changes.account(budget, account).inactive;
       else changes.account(budget, account).inactive = command.status;
+      if (command.movePayment)
+        movePaymentMoney(book, budget, account, command, changes);
       break;
     }
     case "account.reorder": {
