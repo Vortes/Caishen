@@ -71,6 +71,13 @@ import { payeeKey, rememberCategorizations } from "./payee-memory";
 import { personKey } from "./person-name";
 import { keepsCardRules, personRole } from "./person-role";
 import { foldAssignments, type ChangeSet } from "./rows";
+import {
+  archiveAdjustmentIssue,
+  inactiveAccountMessage,
+  statusBlockersIssue,
+  statusChangeIssue,
+  type InactiveStatus,
+} from "./account-status";
 
 const identifier = z.string().min(1).max(160);
 const cents = z.number().int().safe();
@@ -344,6 +351,23 @@ export const commandSchema = z.discriminatedUnion("type", [
   }),
   // Accounts in sidebar order, top first. They trade places among
   // themselves; accounts it leaves out keep theirs.
+  // Archives or excludes a cash, credit or tracking account, or restores it
+  // (src/domain/account-status.ts). The adjustment and money move are the
+  // user's explicit choices on leaving active, never made silently.
+  z.object({
+    type: z.literal("account.status"),
+    id: identifier,
+    accountId: identifier,
+    status: z.enum(["active", "archived", "excluded"]),
+    date: daySchema,
+    adjustmentId: identifier.optional(),
+    // The signed change that brings the balance to zero.
+    adjustment: cents.optional(),
+    // Moves what the card's payment category holds; null is Ready to Assign.
+    movePayment: z
+      .object({ amount: positiveCents, toCategoryId: identifier.nullable() })
+      .optional(),
+  }),
   z.object({
     type: z.literal("account.reorder"),
     id: identifier,
@@ -603,6 +627,9 @@ export type Account = {
   linkedUserId?: string;
   // When a former partner's account was closed, and who disconnected.
   closed?: { at: string; by: string };
+  // An archived or excluded account (src/domain/account-status.ts); an
+  // account without it is active.
+  inactive?: InactiveStatus;
 };
 // Counterparty kinds stored before every counterparty became a person.
 export type LegacyCounterpartyKind =
@@ -910,6 +937,7 @@ export const budgetShape = z.object({
       closed: z
         .object({ at: z.string().datetime(), by: storedIdentifier })
         .optional(),
+      inactive: z.enum(["archived", "excluded"]).optional(),
     }),
   ),
   groups: z.array(z.string()).optional(),
@@ -1408,6 +1436,48 @@ function refuseFrozenChanges(book: AccountingState, changes: Changes): void {
     for (const { before, after } of changes.transactionEdits(budget))
       if (frozenFacts(budget, before) !== frozenFacts(budget, after))
         fail(frozenLedgerMessage);
+  }
+}
+
+// The accounts each budget held inactive before a command ran, by user.
+function inactiveAccountIds(book: AccountingState): Map<string, Set<string>> {
+  return new Map(
+    (isPersonalLedger(book) ? [book.budget] : Object.values(book.budgets)).map(
+      (budget) => [
+        budget.userId,
+        new Set(
+          budget.accounts
+            .filter((account) => account.inactive)
+            .map((account) => account.id),
+        ),
+      ],
+    ),
+  );
+}
+
+// An archived or excluded account is read-only: no command changes its
+// transactions, including one made through another account, like a
+// transfer's other side or a category's history moving. Only changing its
+// status, which adds the closing adjustment, writes to it.
+function refuseInactiveChanges(
+  book: AccountingState,
+  inactiveBefore: Map<string, Set<string>>,
+  changes: Changes,
+): void {
+  for (const budget of isPersonalLedger(book)
+    ? [book.budget]
+    : Object.values(book.budgets)) {
+    const inactive = inactiveBefore.get(budget.userId);
+    if (!inactive?.size) continue;
+    for (const { before, after } of changes.transactionEdits(budget)) {
+      if (canonicalJson(before ?? null) === canonicalJson(after ?? null))
+        continue;
+      for (const id of [before?.accountId, after?.accountId]) {
+        const account = budget.accounts.find((item) => item.id === id);
+        if (account?.inactive && inactive.has(account.id))
+          fail(inactiveAccountMessage(account));
+      }
+    }
   }
 }
 
@@ -3497,6 +3567,7 @@ function executeAccountingState<T extends AccountingState>(
     "account.add",
     "account.reconcile",
     "account.reorder",
+    "account.status",
     "group.add",
     "group.reorder",
     "group.rename",
@@ -3525,6 +3596,7 @@ function executeAccountingState<T extends AccountingState>(
     folded.assignments = foldAssignments(folded.assignments);
   const budget = ownBudget(book, actorId);
   const changes = new Changes(book);
+  const inactiveBefore = inactiveAccountIds(book);
   applyCommand(book, budget, command, source, changes);
   synchronizePartnerEntries(book, changes, {
     actorId,
@@ -3533,6 +3605,7 @@ function executeAccountingState<T extends AccountingState>(
   });
   ensureNoCounterpartyEntries(budget);
   refuseFrozenChanges(book, changes);
+  refuseInactiveChanges(book, inactiveBefore, changes);
   if (source === "user")
     rememberCategorizations(
       budget,
@@ -4106,6 +4179,46 @@ function applyCommand(
         });
       break;
     }
+    case "account.status": {
+      requireDate(budget, command.date);
+      const account = getAccount(budget, command.accountId);
+      const issue =
+        statusChangeIssue(account, command.status, {
+          adjustment:
+            command.adjustment !== undefined ||
+            command.adjustmentId !== undefined,
+          movePayment: command.movePayment !== undefined,
+        }) ?? statusBlockersIssue(budget, account, command.status);
+      if (issue) fail(issue);
+      if (command.status === "archived") {
+        const balance = sum(
+          budget.transactions
+            .filter((item) => active(item) && item.accountId === account.id)
+            .map((item) => item.amount),
+        );
+        const issue = archiveAdjustmentIssue(account, balance, {
+          id: command.adjustmentId,
+          amount: command.adjustment,
+        });
+        if (issue) fail(issue);
+        if (command.adjustmentId)
+          appendTransaction(changes, budget, command.id, {
+            id: command.adjustmentId,
+            accountId: account.id,
+            date: command.date,
+            amount: -balance,
+            payee: "Closing balance adjustment",
+            status: "posted",
+            cleared: true,
+            expenseMonth: monthOf(command.date),
+            kind: "adjustment",
+          });
+      }
+      if (command.status === "active")
+        delete changes.account(budget, account).inactive;
+      else changes.account(budget, account).inactive = command.status;
+      break;
+    }
     case "account.reorder": {
       budget.accounts = reorder(budget.accounts, command.accountIds, (item) =>
         changes.account(budget, item),
@@ -4121,6 +4234,7 @@ function applyCommand(
     case "account.reconcile": {
       requireDate(budget, command.date);
       const account = getAccount(budget, command.accountId);
+      if (account.inactive) fail(inactiveAccountMessage(account));
       const difference = safe(
         command.balance - clearedBalance(budget, account),
       );

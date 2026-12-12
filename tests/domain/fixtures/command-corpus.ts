@@ -400,6 +400,28 @@ export function buildCommandCorpus(): { book: Book; steps: CorpusStep[] } {
     adjustmentId: "savings-interest",
   }));
   alex({ type: "account.reorder", accountIds: ["savings", "checking"] });
+  // A wallet emptied by its closing adjustment, archived, and restored.
+  alex({
+    type: "account.add",
+    accountId: "wallet",
+    name: "Wallet",
+    kind: "cash",
+    openingBalance: 2_000,
+  });
+  alex({
+    type: "account.status",
+    accountId: "wallet",
+    status: "archived",
+    date: "2026-01-31",
+    adjustmentId: "wallet-closing",
+    adjustment: -2_000,
+  });
+  alex({
+    type: "account.status",
+    accountId: "wallet",
+    status: "active",
+    date: "2026-01-31",
+  });
 
   // The partner.
   jordan({

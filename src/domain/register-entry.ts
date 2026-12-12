@@ -1,4 +1,5 @@
 import type { Account, Budget, Loan, Transaction } from "./engine";
+import { inactiveAccountMessage } from "./account-status";
 import { counterpartyLines } from "./counterparty";
 import {
   isTransfer,
@@ -340,9 +341,19 @@ function transactionCapabilities(
 ): Capabilities {
   const removed = item.removed ? removedMessage : null;
   const counterparts = "counterparts" in shape ? shape.counterparts : [];
+  // An archived or excluded account's records are read-only, and so is a
+  // transfer whose other side is in one.
+  const ownInactive = account.inactive ? inactiveAccountMessage(account) : null;
+  const otherInactive = counterparts
+    .map((side) => budget.accounts.find((other) => other.id === side.accountId))
+    .find((other) => other?.inactive);
+  const readOnly =
+    ownInactive ??
+    (otherInactive ? inactiveAccountMessage(otherInactive) : null);
 
   const edit = (): EditCapability => {
     if (removed) return { ok: false, reason: removed };
+    if (readOnly) return { ok: false, reason: readOnly };
     if (!directAccountKinds[account.kind])
       return { ok: false, reason: directEntryAccountMessage };
     if (
@@ -358,6 +369,7 @@ function transactionCapabilities(
 
   const approve = (): string | null =>
     removed ??
+    ownInactive ??
     (shape.kind === "purchase" &&
     item.amount < 0 &&
     shape.uncategorized &&
@@ -367,6 +379,7 @@ function transactionCapabilities(
 
   const reject = (): string | null => {
     if (removed) return removed;
+    if (readOnly) return readOnly;
     if ("counterparts" in shape && counterparts.length !== 1)
       return otherSideAmbiguousMessage;
     for (const side of [item, ...counterparts]) {
@@ -379,6 +392,7 @@ function transactionCapabilities(
 
   const categorize = (): string | null => {
     if (removed) return removed;
+    if (readOnly) return readOnly;
     if ("counterparts" in shape) {
       if (!counterparts.length) return otherSideMissingMessage;
       if (!shape.counterpart) return otherSideAmbiguousMessage;
@@ -400,6 +414,7 @@ function transactionCapabilities(
   const share = (): Capabilities["share"] => {
     if (
       removed ||
+      readOnly ||
       (account.kind !== "cash" && account.kind !== "credit") ||
       (shape.kind !== "purchase" && shape.kind !== "refund")
     )
@@ -411,6 +426,7 @@ function transactionCapabilities(
   // bank posted it, so only who paid is left to say.
   const repay = (): string | null => {
     if (removed) return removed;
+    if (readOnly) return readOnly;
     if (account.kind !== "cash" && account.kind !== "credit")
       return "Repayments go into a cash account or onto a card";
     if (item.partnerSettlementId)
@@ -434,6 +450,7 @@ function transactionCapabilities(
     reject: capability(reject()),
     remove: capability(
       removed ??
+        readOnly ??
         (["purchase", "refund", "income", "adjustment"].includes(shape.kind)
           ? null
           : "Dedicated payment records cannot be deleted through transaction removal"),
@@ -624,8 +641,14 @@ const directAccountKinds: Record<Account["kind"], boolean> = {
   reimbursements: false,
   "former-partner": false,
 };
+/**
+ * The accounts the register enters activity into and transfers between:
+ * the user's own active cash, credit card and tracking accounts.
+ */
 export function directEntryAccounts<T extends Account>(accounts: T[]): T[] {
-  return accounts.filter((account) => directAccountKinds[account.kind]);
+  return accounts.filter(
+    (account) => directAccountKinds[account.kind] && !account.inactive,
+  );
 }
 
 export const openingSnapshotChangedMessage =

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addMember, createBook, execute } from "../../src/domain/engine";
+import {
+  addMember,
+  createBook,
+  execute,
+  type Budget,
+} from "../../src/domain/engine";
 import {
   classifyRegisterEntry,
   directEntryAccounts,
@@ -10,6 +15,9 @@ import {
 import { buildCommandCorpus } from "./fixtures/command-corpus";
 import { withPeople } from "../../src/domain/people";
 import { personId, withPerson } from "./fixtures/people";
+
+const activeAccount = (budget: Budget, accountId: string) =>
+  !budget.accounts.find((account) => account.id === accountId)?.inactive;
 
 void test("register entries name every transaction shape and its register edit capability", () => {
   const { steps, book } = buildCommandCorpus();
@@ -48,8 +56,9 @@ void test("register entries name every transaction shape and its register edit c
   };
   const seen = new Set<string>();
   for (const budget of budgets) {
+    // An inactive account's records are read-only (account-status.test.ts).
     for (const transaction of budget.transactions.filter(
-      (item) => !item.removed,
+      (item) => !item.removed && activeAccount(budget, item.accountId),
     )) {
       const entry = classifyRegisterEntry(budget, transaction);
       assert.equal(entry.origin, "transaction");
@@ -200,7 +209,9 @@ void test("removal is available only for active purchases, refunds, income and b
   const removable = new Set(["purchase", "refund", "income", "adjustment"]);
   for (const { after } of steps) {
     for (const budget of Object.values(after.budgets)) {
-      for (const transaction of budget.transactions) {
+      for (const transaction of budget.transactions.filter((item) =>
+        activeAccount(budget, item.accountId),
+      )) {
         const entry = classifyRegisterEntry(budget, transaction);
         assert.equal(
           entry.capabilities.remove?.ok,

@@ -1,3 +1,4 @@
+import { inactiveRevertIssue } from "./account-status";
 import {
   AccountingError,
   checkRestoredLedger,
@@ -228,5 +229,7 @@ export function executeRevert(
     ? rowsToPersonalLedger(rows, viewerId)
     : rowsToBook(rows);
   checkRestoredLedger(book);
+  const inactive = inactiveRevertIssue(book, reverted.changeSet);
+  if (inactive) throw new AccountingError(inactive);
   return { ...reverted, book };
 }
