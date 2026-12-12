@@ -1,4 +1,5 @@
 import type { Command } from "~/domain/engine";
+import type { BudgetStartup } from "./startup";
 import { BudgetStore, type RunOptions, type RunResult } from "./budget-store";
 import { Outbox } from "./outbox";
 import { openPersistence } from "./indexed-db";
@@ -16,6 +17,7 @@ export type BudgetClientOptions = {
   transport: SyncTransport;
   /** The running app's build, which the server checks on every pull. */
   clientBuild: string;
+  startup?: BudgetStartup;
   persistence?: Persistence | Promise<Persistence>;
   signal?: RevisionSignal;
   clientId?: string;
@@ -91,9 +93,19 @@ export function createBudgetClient(options: BudgetClientOptions): BudgetClient {
   });
 
   const ready = (async () => {
-    const stored = await persistence
-      .then((storage) => storage.load())
-      .catch(() => null);
+    const startup = options.startup;
+    const matching = startup?.userId === options.userId ? startup : undefined;
+    const early = matching?.stored;
+    const current = matching?.current;
+    if (startup) {
+      delete startup.stored;
+      delete startup.current;
+    }
+    const stored =
+      current ??
+      (await (early ?? persistence.then((storage) => storage.load())).catch(
+        () => null,
+      ));
     if (stored) store.hydrate(stored.revision, stored.rows);
     await controller.request();
     void sender.flush();

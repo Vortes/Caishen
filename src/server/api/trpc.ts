@@ -10,6 +10,7 @@ import { ensureLocalUser } from "~/server/users";
 import {
   CLIENT_FORMAT_HEADER,
   MINIMUM_CLIENT_FORMAT,
+  VIEWER_HEADER,
 } from "~/domain/client-format";
 import { refusal } from "~/server/services/sync-refusal";
 import type { InvitationOutbox } from "~/server/services/partner-invites";
@@ -36,6 +37,12 @@ export const createTRPCRouter = t.router;
 export const publicProcedure = t.procedure;
 export const protectedProcedure = t.procedure.use(async ({ ctx, next }) => {
   if (!ctx.userId) throw new TRPCError({ code: "UNAUTHORIZED" });
+
+  // The session cookie may have changed since the document was issued.
+  // A viewer hint can only reject a request, never authorize it.
+  const viewer = ctx.headers.get(VIEWER_HEADER);
+  if (viewer !== null && viewer !== ctx.userId)
+    throw new TRPCError({ code: "UNAUTHORIZED" });
 
   const header = ctx.headers.get(CLIENT_FORMAT_HEADER);
   const format =

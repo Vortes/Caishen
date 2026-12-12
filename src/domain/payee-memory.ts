@@ -8,7 +8,7 @@ import type {
 } from "./engine";
 import { READY_TO_ASSIGN } from "./transfers";
 import { halfOf, isFullShare, shareBasis } from "./counterparty";
-import { personNamed } from "./people";
+import { personNamed } from "./person-name";
 import { personRole } from "./person-role";
 
 // Payee memory, like YNAB's memorized payee category: the user's most recent

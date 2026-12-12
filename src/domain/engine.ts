@@ -19,6 +19,7 @@ import {
 export { counterpartyRegisterEntries } from "./counterparty";
 import {
   isTransfer,
+  settledBudget,
   transferCounterparts,
   transferPayee,
   transferNeedsCategory,
@@ -66,7 +67,12 @@ import {
   type PartnerSettlement,
 } from "./partner-settlements";
 import { canonicalJson } from "./canonical-json";
-import { Changes } from "./changes";
+import {
+  assignmentKey,
+  Changes,
+  type Ownership,
+  type SharedRecordRef,
+} from "./changes";
 import { payeeKey, rememberCategorizations } from "./payee-memory";
 import { personKey } from "./person-name";
 import { keepsCardRules, personRole } from "./person-role";
@@ -1111,7 +1117,6 @@ export const bookSchema: z.ZodType<Book, z.ZodTypeDef, unknown> = z
         message: "Invalid household membership",
       });
   });
-export const parseBook = (input: unknown): Book => bookSchema.parse(input);
 export class AccountingError extends Error {
   constructor(message: string) {
     super(message);
@@ -2957,7 +2962,9 @@ export function forecastLoan(loan: Loan, month: string, extra = 0): Forecast {
 }
 
 // A Book, or one partner's personal ledger when the other partner's budget
-// can't be read.
+// can't be read. The projection holds the ledger's own records rather than
+// copies, so a month costs its figures, not the budget's whole history:
+// read it, and change the budget only through commands.
 export function projectBook(
   book: AccountingState,
   userId: string,
@@ -3029,14 +3036,14 @@ function projectAccountingState(
     month,
   );
   const result = {
-    budget: structuredClone(budget),
+    budget: settledBudget(budget),
     month,
     readyToAssign: calculated.readyToAssign,
     cash: calculated.cash,
     categories: budget.categories.map((category) => {
       const state = calculated.categories.get(category.id)!;
       return {
-        ...structuredClone(category),
+        ...category,
         ...state,
         ...(category.id === partnerFunding?.categoryId
           ? { stillToFund: partnerFunding.stillToFund }
@@ -3099,7 +3106,6 @@ function projectAccountingState(
     personalSpending,
     amountPaid,
     earnings,
-    sharedLedger: projectSharedLedger(book),
     counterpartyRegister: counterpartyRegisterEntries(budget, { cutoff }),
     partnerLedger: partnerLedgerRows(
       budget,
@@ -3127,7 +3133,7 @@ function projectAccountingState(
     partnerRequest: openRequest(book.partnerRequests, book.partnerSettlements),
     members: ledgerMembers(book),
     loans: budget.loans.map((loan) => ({
-      ...structuredClone(loan),
+      ...loan,
       balance: safe(
         loan.principal -
           sum(
@@ -3152,9 +3158,7 @@ function projectAccountingState(
         month,
       ),
     })),
-    audit: structuredClone(
-      book.audit.filter((entry) => entry.actorId === userId),
-    ),
+    audit: book.audit.filter((entry) => entry.actorId === userId),
   };
   return {
     ...result,
@@ -3230,7 +3234,7 @@ function linkedFunding(
           month: entryMonth,
           amount,
           categoryId: sideCategory(budget, entry.id),
-          ...(lines ? { lines: structuredClone(lines) } : {}),
+          ...(lines ? { lines } : {}),
           setAside,
           short,
           needsCategory: sideNeedsCategory(budget, entry, -amount),
@@ -3254,38 +3258,6 @@ export function personalLedger(book: Book, userId: string): PersonalLedger {
       book.audit.filter((entry) => entry.actorId === userId),
     ),
   };
-}
-
-export function previewBudgetProjection(
-  view: BudgetProjection,
-  command: Command,
-  currentMonth = view.month,
-): BudgetProjection {
-  if (
-    view.sharedLedger.version !== 1 ||
-    !view.members.some((member) => member.userId === view.budget.userId)
-  )
-    fail("Budget access denied");
-  const ledger: PersonalLedger = {
-    ...view.sharedLedger,
-    kind: "personal",
-    budget: view.budget,
-    members: view.members,
-    audit: view.audit,
-  };
-  const next = executeWithChanges(
-    ledger,
-    view.budget.userId,
-    command,
-    "user",
-    command,
-  ).book;
-  return projectAccountingState(
-    next,
-    view.budget.userId,
-    view.month,
-    currentMonth,
-  );
 }
 
 function validateCardPayment(
@@ -3440,6 +3412,10 @@ export function executeWithChanges<T extends AccountingState>(
   source: CommandSource = "user",
   submitted: unknown = input,
 ): { book: T; changeSet: ChangeSet } {
+  // A command shares the given ledger's records with its result, so under
+  // the tests it must also leave that ledger exactly as it was: a record
+  // changed in place would look unchanged to a comparison of the two.
+  const given = changeSetObserver && JSON.stringify(original);
   const result = executeAccountingState(
     original,
     actorId,
@@ -3447,6 +3423,8 @@ export function executeWithChanges<T extends AccountingState>(
     source,
     submitted,
   );
+  if (given !== undefined && JSON.stringify(original) !== given)
+    throw new Error(`${input.type} changed the ledger it was given`);
   changeSetObserver?.({
     before: original,
     after: result.book,
@@ -3518,37 +3496,212 @@ function executeAccountingState<T extends AccountingState>(
   ];
   if (source !== "user" && userOnly.includes(command.type))
     fail("This decision requires a user action");
-  const book = structuredClone(original);
-  for (const folded of isPersonalLedger(book)
+  const own = namedRecords(original, command);
+  for (let attempt = 0; ; attempt++) {
+    // A command that keeps reaching for more records rewrites much of the
+    // ledger, which a whole copy serves in one pass.
+    const working =
+      attempt > 2 || own.some((ref) => ref.collection === "all")
+        ? { book: wholeCopy(original), ownership: undefined }
+        : workingCopy(original, own);
+    const { book, ownership } = working;
+    const budget = ownBudget(book, actorId);
+    const changes = new Changes(book, ownership);
+    try {
+      applyCommand(book, budget, command, source, changes);
+      synchronizePartnerEntries(book, changes, {
+        actorId,
+        operationId: command.id,
+        at: "recordedAt" in command ? command.recordedAt : undefined,
+      });
+      ensureNoCounterpartyEntries(budget);
+      refuseFrozenChanges(book, changes);
+      if (source === "user")
+        rememberCategorizations(
+          budget,
+          changes,
+          command.type === "transaction.categorize" ||
+            command.type === "transaction.categorize.batch",
+        );
+    } catch (error) {
+      // Whatever went wrong after reaching for a shared record is decided
+      // by the next run, which owns it.
+      if (!ownership?.missing.length) throw error;
+    }
+    if (ownership?.missing.length) {
+      own.push(...ownership.missing);
+      continue;
+    }
+    book.audit.push({
+      id: command.id,
+      actorId,
+      source,
+      type: command.type,
+      sequence: book.audit.length + 1,
+      fingerprint,
+    });
+    return { book, changeSet: changes.changeSet(command.id) };
+  }
+}
+
+/**
+ * The records a command names: transactions, with the other side of a
+ * transfer and their partner entries, the month's assignments for its
+ * categories, and settlements. They are copied before the command's first
+ * run, so it rarely needs a second. This only saves work: the tracker finds
+ * any record this misses.
+ */
+function namedRecords(
+  book: AccountingState,
+  command: ParsedCommand,
+): SharedRecordRef[] {
+  const named = new Set<string>();
+  const collect = (value: unknown): void => {
+    if (typeof value === "string") named.add(value);
+    else if (value && typeof value === "object")
+      for (const item of Object.values(value)) collect(item);
+  };
+  collect(command);
+  // A partner entry stands for its payer's transaction.
+  for (const entry of book.partnerEntries ?? [])
+    if (named.has(entry.id) && entry.source)
+      named.add(entry.source.transactionId);
+  const refs: SharedRecordRef[] = [];
+  const month = "month" in command ? command.month : undefined;
+  const transactionIds = new Set<string>();
+  for (const budget of isPersonalLedger(book)
     ? [book.budget]
-    : Object.values(book.budgets))
-    folded.assignments = foldAssignments(folded.assignments);
-  const budget = ownBudget(book, actorId);
-  const changes = new Changes(book);
-  applyCommand(book, budget, command, source, changes);
-  synchronizePartnerEntries(book, changes, {
-    actorId,
-    operationId: command.id,
-    at: "recordedAt" in command ? command.recordedAt : undefined,
-  });
-  ensureNoCounterpartyEntries(budget);
-  refuseFrozenChanges(book, changes);
-  if (source === "user")
-    rememberCategorizations(
-      budget,
-      changes,
-      command.type === "transaction.categorize" ||
-        command.type === "transaction.categorize.batch",
-    );
-  book.audit.push({
-    id: command.id,
-    actorId,
-    source,
-    type: command.type,
-    sequence: book.audit.length + 1,
-    fingerprint,
-  });
-  return { book, changeSet: changes.changeSet(command.id) };
+    : Object.values(book.budgets)) {
+    const { userId } = budget;
+    const links = new Set<string>();
+    for (const transaction of budget.transactions)
+      if (named.has(transaction.id) && transaction.linkedId)
+        links.add(transaction.linkedId);
+    for (const { id, linkedId, partnerSettlementId } of budget.transactions)
+      if (
+        named.has(id) ||
+        (linkedId && links.has(linkedId)) ||
+        (partnerSettlementId && named.has(partnerSettlementId))
+      ) {
+        transactionIds.add(id);
+        refs.push({ collection: "transaction", userId, id });
+      }
+    if (month)
+      for (const assignment of budget.assignments)
+        if (assignment.month === month && named.has(assignment.categoryId))
+          refs.push({
+            collection: "assignment",
+            userId,
+            key: assignmentKey(assignment),
+          });
+  }
+  for (const entry of book.partnerEntries ?? [])
+    if (
+      named.has(entry.id) ||
+      (entry.source && transactionIds.has(entry.source.transactionId))
+    )
+      refs.push({ collection: "partnerEntry", id: entry.id });
+  for (const settlement of book.partnerSettlements ?? [])
+    if (named.has(settlement.id))
+      refs.push({ collection: "partnerSettlement", id: settlement.id });
+  return refs;
+}
+
+const foldBudgets = (book: AccountingState, owned?: Set<object>) => {
+  for (const budget of isPersonalLedger(book)
+    ? [book.budget]
+    : Object.values(book.budgets)) {
+    const folded = foldAssignments(budget.assignments);
+    // Folding makes new assignments, which the command may write.
+    if (folded !== budget.assignments)
+      for (const assignment of folded) owned?.add(assignment);
+    budget.assignments = folded;
+  }
+};
+
+function wholeCopy<T extends AccountingState>(original: T): T {
+  const book = structuredClone(original);
+  foldBudgets(book);
+  return book;
+}
+
+/**
+ * A command's working copy of a ledger. What stays small is copied whole.
+ * The collections that grow with the budget's history get a list of their
+ * own that holds the same records, so a command costs what it changes, not
+ * what the budget holds. The records named in `own` are copied too, for the
+ * command to write (see Ownership in changes.ts).
+ */
+function workingCopy<T extends AccountingState>(
+  original: T,
+  own: SharedRecordRef[],
+): { book: T; ownership: Ownership } {
+  const owned = new Set<object>();
+  const copyBudget = (budget: Budget): Budget =>
+    Object.fromEntries(
+      Object.entries(budget).map(([key, value]: [string, unknown]) => [
+        key,
+        (key === "transactions" ||
+          key === "assignments" ||
+          key === "formerPartnerEntries") &&
+        Array.isArray(value)
+          ? [...(value as unknown[])]
+          : (key === "payeeMemory" || key === "partnerSides") && value
+            ? { ...value }
+            : structuredClone(value),
+      ]),
+    ) as Budget;
+  const book = Object.fromEntries(
+    Object.entries(original).map(([key, value]: [string, unknown]) => [
+      key,
+      key === "budgets"
+        ? Object.fromEntries(
+            Object.entries(value as Book["budgets"]).map(([userId, budget]) => [
+              userId,
+              copyBudget(budget),
+            ]),
+          )
+        : key === "budget"
+          ? copyBudget(value as Budget)
+          : (key === "audit" ||
+                key === "partnerEntries" ||
+                key === "partnerSettlements" ||
+                key === "partnerRequests") &&
+              Array.isArray(value)
+            ? [...(value as unknown[])]
+            : structuredClone(value),
+    ]),
+  ) as T;
+  foldBudgets(book, owned);
+  const take = <R extends object>(
+    records: R[] | undefined,
+    matches: (record: R) => boolean,
+  ) => {
+    const index = records?.findIndex(matches) ?? -1;
+    if (index < 0 || owned.has(records![index]!)) return;
+    owned.add((records![index] = structuredClone(records![index]!)));
+  };
+  const budgetOf = (userId: string) =>
+    isPersonalLedger(book)
+      ? book.budget.userId === userId
+        ? book.budget
+        : undefined
+      : Object.hasOwn(book.budgets, userId)
+        ? book.budgets[userId]
+        : undefined;
+  for (const ref of own)
+    if (ref.collection === "transaction")
+      take(budgetOf(ref.userId)?.transactions, (item) => item.id === ref.id);
+    else if (ref.collection === "assignment")
+      take(
+        budgetOf(ref.userId)?.assignments,
+        (item) => assignmentKey(item) === ref.key,
+      );
+    else if (ref.collection === "partnerEntry")
+      take(book.partnerEntries, (item) => item.id === ref.id);
+    else if (ref.collection === "partnerSettlement")
+      take(book.partnerSettlements, (item) => item.id === ref.id);
+  return { book, ownership: { owned, missing: [] } };
 }
 
 // One partner's split of their side of an entry across categories. Like a

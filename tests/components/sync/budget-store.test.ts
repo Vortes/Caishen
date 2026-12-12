@@ -56,6 +56,31 @@ function serverMonth(server: FakeServer) {
 }
 
 describe("BudgetStore", () => {
+  test("refreshing an unchanged budget keeps the pending plan without publishing it again", async () => {
+    const { client, store, connection } = setup();
+    await client.ready;
+    connection.holding = true;
+    client.run(assign("a1", "food", 1_000), { summary: "Assigned" });
+    await published();
+    const shown = store.getSnapshot();
+    const plan = store.month(month);
+    const publishes = vi.fn();
+    store.subscribe(publishes);
+
+    store.applyPull({
+      revision: 0,
+      rows: [],
+      reset: false,
+      confirmedOperationIds: [],
+    });
+    await published();
+    expect(publishes).not.toHaveBeenCalled();
+    expect(store.getSnapshot()).toBe(shown);
+    expect(store.month(month)).toBe(plan);
+    connection.releaseAll();
+    await client.idle();
+  });
+
   test("shows a command at once and keeps the same budget when the server confirms it", async () => {
     const { client, store, server, connection } = setup();
     await client.ready;

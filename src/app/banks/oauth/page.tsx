@@ -1,5 +1,6 @@
 import { type Metadata } from "next";
 import { PlaidOAuthReturn } from "~/components/banks/plaid-oauth-return";
+import { TRPCReactProvider } from "~/trpc/react";
 
 export const metadata: Metadata = {
   title: "Connect your bank · Caishen",
@@ -8,5 +9,9 @@ export const metadata: Metadata = {
 };
 
 export default function BankOAuthPage() {
-  return <PlaidOAuthReturn />;
+  return (
+    <TRPCReactProvider>
+      <PlaidOAuthReturn />
+    </TRPCReactProvider>
+  );
 }

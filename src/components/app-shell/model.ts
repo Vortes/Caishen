@@ -226,6 +226,7 @@ export type ShellData = {
   categories: Category[];
   accounts: Account[];
   loans: Loan[];
+  reviewCount: (accountId?: string) => number;
   transactions: Transaction[];
   costToBeMe: number;
   expectedIncome: number | null;
@@ -562,141 +563,159 @@ export function toShellData(
     (item) => matched.get(item.matchedTransactionId ?? "") !== item,
   );
 
-  const transactions: Transaction[] = [
-    ...active.map((item): Transaction => {
-      const entry = classifyRegisterEntry(view.budget, item);
-      const counterpart =
-        "counterpart" in entry.shape ? entry.shape.counterpart : null;
-      const other = view.budget.accounts.find(
-        (account) => account.id === counterpart?.accountId,
-      );
-      const boundary = entry.fields.category === "boundary";
-      const categoryNotNeeded = entry.fields.category === "none";
-      const needsCategory = entry.fields.needsCategory;
-      // A repayment moves money out of a counterparty account, like a
-      // transfer, rather than earning it.
-      const repaidFrom =
-        item.linkedCounterpartyAccountId &&
-        counterparty.get(item.linkedCounterpartyAccountId);
-      const shareNames = [
-        ...new Set(
-          (item.lines ?? [item])
-            .map((line) => line.counterpartyShare)
-            .filter((share) => share?.amount)
-            .map((share) => {
-              const person = counterparty.get(share!.accountId);
-              return person && displayName(person);
-            }),
-        ),
-      ];
-      return {
-        id: item.id,
-        date: item.date,
-        payee: registerPayee(view.budget, item),
-        memo: item.memo,
-        accountId: item.accountId,
-        amount: item.amount,
-        status: matched.has(item.id) ? "pending" : item.status,
-        cleared: isCleared(item),
-        reconciled: Boolean(item.reconciled),
-        source: "budget",
-        matched: matched.has(item.id),
-        actions: transactionActions(view, item),
-        counterpart:
-          counterpart && other
+  // Plan and the sidebar need counts, not a sorted register with labels,
+  // histories and editing actions for every transaction.
+  const reviews = new Map<string | null, number>();
+  let total = 0;
+  const countReview = (
+    item: (typeof active)[number] | (typeof waiting)[number],
+  ) => {
+    if (!transactionNeedsReview(view, item)) return;
+    total++;
+    reviews.set(item.accountId, (reviews.get(item.accountId) ?? 0) + 1);
+  };
+  active.forEach(countReview);
+  waiting.forEach(countReview);
+  const reviewCount = (accountId?: string) =>
+    accountId === undefined ? total : (reviews.get(accountId) ?? 0);
+
+  let transactions: Transaction[] | undefined;
+  const register = () =>
+    [
+      ...active.map((item): Transaction => {
+        const entry = classifyRegisterEntry(view.budget, item);
+        const counterpart =
+          "counterpart" in entry.shape ? entry.shape.counterpart : null;
+        const other = view.budget.accounts.find(
+          (account) => account.id === counterpart?.accountId,
+        );
+        const boundary = entry.fields.category === "boundary";
+        const categoryNotNeeded = entry.fields.category === "none";
+        const needsCategory = entry.fields.needsCategory;
+        // A repayment moves money out of a counterparty account, like a
+        // transfer, rather than earning it.
+        const repaidFrom =
+          item.linkedCounterpartyAccountId &&
+          counterparty.get(item.linkedCounterpartyAccountId);
+        const shareNames = [
+          ...new Set(
+            (item.lines ?? [item])
+              .map((line) => line.counterpartyShare)
+              .filter((share) => share?.amount)
+              .map((share) => {
+                const person = counterparty.get(share!.accountId);
+                return person && displayName(person);
+              }),
+          ),
+        ];
+        return {
+          id: item.id,
+          date: item.date,
+          payee: registerPayee(view.budget, item),
+          memo: item.memo,
+          accountId: item.accountId,
+          amount: item.amount,
+          status: matched.has(item.id) ? "pending" : item.status,
+          cleared: isCleared(item),
+          reconciled: Boolean(item.reconciled),
+          source: "budget",
+          matched: matched.has(item.id),
+          actions: transactionActions(view, item),
+          counterpart:
+            counterpart && other
+              ? {
+                  id: counterpart.id,
+                  accountId: other.id,
+                  accountName: other.name,
+                  date: counterpart.date,
+                }
+              : undefined,
+          needsReview: transactionNeedsReview(view, item),
+          categoryId: item.categoryId,
+          categoryLabel: categoryNotNeeded
+            ? entry.shape.kind === "card-payment"
+              ? cardPaymentCategoryLabel(view.budget, item.accountId, other?.id)
+              : "Category not needed"
+            : needsCategory
+              ? "Needs category"
+              : item.lines?.length === 1
+                ? (categoryName.get(item.lines[0]!.categoryId ?? "") ??
+                  "Needs category")
+                : item.lines
+                  ? `Split (${item.lines.length})`
+                  : ((item.categoryId && categoryName.get(item.categoryId)) ??
+                    (item.counterpartyShare
+                      ? shareNames.join(", ")
+                      : undefined) ??
+                    (boundary
+                      ? "Inflow: Ready to Assign"
+                      : repaidFrom
+                        ? `Transfer: ${displayName(repaidFrom)}`
+                        : transactionCategory(entry.shape.kind, item.amount))),
+          needsCategory,
+          categoryNotNeeded,
+          forMonth:
+            item.expenseMonth !== item.date.slice(0, 7)
+              ? monthName(item.expenseMonth)
+              : undefined,
+          shareLabel: shareNames.join(" ") || undefined,
+          repayment: repaidFrom
             ? {
-                id: counterpart.id,
-                accountId: other.id,
-                accountName: other.name,
-                date: counterpart.date,
+                from: displayName(repaidFrom),
+                account: displayName(repaidFrom),
+                settlementId: item.partnerSettlementId,
               }
             : undefined,
-        needsReview: transactionNeedsReview(view, item),
-        categoryId: item.categoryId,
-        categoryLabel: categoryNotNeeded
-          ? entry.shape.kind === "card-payment"
-            ? cardPaymentCategoryLabel(view.budget, item.accountId, other?.id)
-            : "Category not needed"
-          : needsCategory
-            ? "Needs category"
-            : item.lines?.length === 1
-              ? (categoryName.get(item.lines[0]!.categoryId ?? "") ??
-                "Needs category")
-              : item.lines
-                ? `Split (${item.lines.length})`
-                : ((item.categoryId && categoryName.get(item.categoryId)) ??
-                  (item.counterpartyShare
-                    ? shareNames.join(", ")
-                    : undefined) ??
-                  (boundary
-                    ? "Inflow: Ready to Assign"
-                    : repaidFrom
-                      ? `Transfer: ${displayName(repaidFrom)}`
-                      : transactionCategory(entry.shape.kind, item.amount))),
-        needsCategory,
-        categoryNotNeeded,
-        forMonth:
-          item.expenseMonth !== item.date.slice(0, 7)
-            ? monthName(item.expenseMonth)
-            : undefined,
-        shareLabel: shareNames.join(" ") || undefined,
-        repayment: repaidFrom
-          ? {
-              from: displayName(repaidFrom),
-              account: displayName(repaidFrom),
-              settlementId: item.partnerSettlementId,
-            }
-          : undefined,
-        history: item.history.map((entry) => ({
-          reason: historyReason[entry.reason],
-          amount: entry.amount,
-        })),
-      };
-    }),
-    ...waiting.map((item): Transaction => {
-      const entry = classifyRegisterEntry(view.budget, item);
-      return {
-        id: importRowId(item),
-        date: item.date,
-        payee: item.payee,
-        accountId: item.accountId,
-        amount: item.amount,
-        status: item.pending ? "pending" : "posted",
-        cleared: !item.pending,
-        reconciled: false,
-        source: "bank",
-        matched: false,
-        pendingImport:
-          item.pending &&
+          history: item.history.map((entry) => ({
+            reason: historyReason[entry.reason],
+            amount: entry.amount,
+          })),
+        };
+      }),
+      ...waiting.map((item): Transaction => {
+        const entry = classifyRegisterEntry(view.budget, item);
+        return {
+          id: importRowId(item),
+          date: item.date,
+          payee: item.payee,
+          accountId: item.accountId,
+          amount: item.amount,
+          status: item.pending ? "pending" : "posted",
+          cleared: !item.pending,
+          reconciled: false,
+          source: "bank",
+          matched: false,
+          pendingImport:
+            item.pending &&
+            !item.transactionId &&
+            !transactionNeedsReview(view, item),
+          actions: transactionActions(view, item),
+          needsReview: transactionNeedsReview(view, item),
+          reviewReason: entry.capabilities.record.ok
+            ? importReviewReason(item)
+            : entry.capabilities.record.reason,
+          ...importCategoryLabel(view, item, categoryName),
+          // Money to or from the partner waits for the partner's import of it,
+          // then both become one settlement.
+          ...(entry.capabilities.link.ok &&
+          partnerName &&
+          item.accountId &&
           !item.transactionId &&
-          !transactionNeedsReview(view, item),
-        actions: transactionActions(view, item),
-        needsReview: transactionNeedsReview(view, item),
-        reviewReason: entry.capabilities.record.ok
-          ? importReviewReason(item)
-          : entry.capabilities.record.reason,
-        ...importCategoryLabel(view, item, categoryName),
-        // Money to or from the partner waits for the partner's import of it,
-        // then both become one settlement.
-        ...(entry.capabilities.link.ok &&
-        partnerName &&
-        item.accountId &&
-        !item.transactionId &&
-        !importCategory(view, item) &&
-        !importShare(view, item) &&
-        namesPerson(item.payee, partnerName)
-          ? {
-              categoryLabel: `Transfer: ${partnerName}`,
-              needsCategory: false,
-              reviewReason: `Waiting for ${partnerName}’s import to match`,
-            }
-          : {}),
-        ...importCardPaymentLabel(view, item),
-        categoryNotNeeded: false,
-        history: [],
-      };
-    }),
-  ].sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+          !importCategory(view, item) &&
+          !importShare(view, item) &&
+          namesPerson(item.payee, partnerName)
+            ? {
+                categoryLabel: `Transfer: ${partnerName}`,
+                needsCategory: false,
+                reviewReason: `Waiting for ${partnerName}’s import to match`,
+              }
+            : {}),
+          ...importCardPaymentLabel(view, item),
+          categoryNotNeeded: false,
+          history: [],
+        };
+      }),
+    ].sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
 
   const accounts = view.accounts.map((item): Account => {
     const activity = imported.filter((entry) => entry.accountId === item.id);
@@ -730,10 +749,7 @@ export function toShellData(
       reconciled: item.reconciled,
       closed: item.closed,
       toReview:
-        transactions.some(
-          (transaction) =>
-            transaction.accountId === item.id && transaction.needsReview,
-        ) ||
+        reviewCount(item.id) > 0 ||
         (item.id === partnerAccount?.id &&
           view.partnerLedger.some(
             (row) => row.needsCategory || row.confirmed === false,
@@ -788,7 +804,10 @@ export function toShellData(
       funded: item.funded,
       payments: item.payments.length,
     })),
-    transactions,
+    reviewCount,
+    get transactions() {
+      return (transactions ??= register());
+    },
     costToBeMe: view.costToBeMe,
     expectedIncome: view.expectedIncome,
     // Settings names the partner like the shell does: by first name.

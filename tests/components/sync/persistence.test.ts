@@ -16,6 +16,7 @@ import {
 import { rowsIn, toRowSet } from "~/domain/change-sets";
 import { projectBook, type Command } from "~/domain/engine";
 import { rowsToPersonalLedger, type WireRow } from "~/domain/rows";
+import { startBudget } from "~/components/sync/startup";
 import { clientBuild } from "~/components/sync/trpc-transport";
 import { FakeConnection, FakeServer, household } from "./fake-server";
 
@@ -62,6 +63,37 @@ async function stored(userId = "alex") {
   persistence.close();
   return result;
 }
+
+test("starting a saved Plan reads the confirmed rows early and never requests a full download", async () => {
+  const server = new FakeServer(household());
+  const first = tab(server);
+  await first.client.idle();
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValue(new Response());
+  const startup = startBudget({
+    userId: "alex",
+    clientBuild,
+    overview: JSON.stringify({ json: null }),
+    url: "http://component.invalid/api/trpc",
+    fetch,
+  });
+  const rows = await startup.stored;
+  expect(fetch).not.toHaveBeenCalled();
+  expect(rows).toEqual(await stored());
+  const connection = new FakeConnection(server, "alex");
+  const second = openBudgetClient({
+    userId: "alex",
+    clientBuild,
+    transport: connection,
+    startup,
+  });
+  clients.push(second);
+  expect(second.store.month(month)).toEqual(first.store.month(month));
+  await second.ready;
+  expect(second.store.month(month)).toEqual(first.store.month(month));
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 test("a new tab shows the stored rows at once and pulls only what changed since", async () => {
   const server = new FakeServer(household());

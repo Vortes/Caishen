@@ -152,7 +152,7 @@ export function AppShell({
   // Dialogs and the ToastRegion, rendered inside the themed root.
   overlays: ReactNode;
 }) {
-  const { accounts, transactions } = data;
+  const { accounts } = data;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null);
   const attachRoot = useCallback((element: HTMLDivElement | null) => {
@@ -222,7 +222,7 @@ export function AppShell({
   const [selectedId, setSelectedId] = useState<string | null>(() => {
     const id = routeSelection;
     if (screen.type === "loans") return id;
-    return transactions.some((item) => item.id === id) ? id : null;
+    return id && data.transactions.some((item) => item.id === id) ? id : null;
   });
   const [checked, setChecked] = useState<string[]>(() =>
     screen.type === "register" && selectedId ? [selectedId] : [],
@@ -700,9 +700,6 @@ export function AppShell({
       />
     );
 
-  const reviewCount = transactions.filter(
-    (item) => item.needsReview && (!account || item.accountId === account.id),
-  ).length;
   // An account's register is the whole screen: its balances, actions, and
   // review notice replace the details panel.
   const register = screen.type === "register";
@@ -928,7 +925,9 @@ export function AppShell({
                         >
                           <span className={styles.reviewDot} data-on />
                           To review
-                          <span className={styles.numeric}>{reviewCount}</span>
+                          <span className={styles.numeric}>
+                            {data.reviewCount(account?.id)}
+                          </span>
                         </Button>
                       )}
                       {recordable && (

@@ -187,15 +187,6 @@ export function activeSettlements(
   return (settlements ?? []).filter((settlement) => !settlement.removed);
 }
 
-/** Settlements either partner still needs to confirm. */
-export function unconfirmedSettlements(
-  settlements: PartnerSettlement[] | undefined,
-): PartnerSettlement[] {
-  return activeSettlements(settlements).filter(
-    (settlement) => !settlement.confirmed,
-  );
-}
-
 export type OpenRequest = PartnerRequest & {
   // Settlements from the other partner since it was asked.
   paid: number;

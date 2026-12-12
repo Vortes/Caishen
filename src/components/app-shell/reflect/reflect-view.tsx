@@ -6,7 +6,7 @@ import {
   InfoIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useState, type ReactNode } from "react";
 import { Button } from "~/components/ui/button";
 import {
   SegmentedControl,
@@ -18,8 +18,7 @@ import { useShellData } from "../shell-data";
 import shell from "../shell.module.css";
 import type { Highlight } from "./chart-utils";
 import type { SpendingEntry } from "~/domain/spending";
-import { BreakdownChart, BreakdownSkeleton } from "./breakdown-chart";
-import { DitherTrends } from "./dither-charts";
+import { BreakdownSkeleton } from "./breakdown-stage";
 import {
   levelOf,
   rangeLabel,
@@ -33,6 +32,15 @@ import {
 import { SpendingList, SpendingListSkeleton } from "./spending-list";
 import type { SpendingReport } from "./use-spending-report";
 import styles from "./reflect.module.css";
+
+// The Plan doesn't need the chart renderers. Keep the existing chart
+// placeholders until both the report and the renderer are available.
+const BreakdownChart = lazy(async () => ({
+  default: (await import("./breakdown-chart")).BreakdownChart,
+}));
+const DitherTrends = lazy(async () => ({
+  default: (await import("./dither-charts")).DitherTrends,
+}));
 
 export function ReflectView({
   spending: { report, error },
@@ -111,6 +119,12 @@ export function ReflectView({
   const drilled = Boolean(path.group ?? path.categoryId);
   // The breakdown ring fills the report when nothing comes after it.
   const fill = kind === "breakdown" && !showList;
+  const chartPlaceholder =
+    kind === "breakdown" ? (
+      <BreakdownSkeleton fill={fill} />
+    ) : (
+      <div className={styles.ditherTrends} />
+    );
 
   // The crumbs, headline label, and grouping work without the spending, so
   // they stay up while it loads; only the amounts are bones.
@@ -148,11 +162,7 @@ export function ReflectView({
               data-kind={kind}
               data-fill={fill || undefined}
             >
-              {kind === "breakdown" ? (
-                <BreakdownSkeleton fill={fill} />
-              ) : (
-                <div className={styles.ditherTrends} />
-              )}
+              {chartPlaceholder}
             </div>
           )}
           {kind === "trends" && <MonthList months={months} />}
@@ -195,25 +205,27 @@ export function ReflectView({
                     : "Spending trends chart"
                 }
               >
-                {kind === "breakdown" ? (
-                  <BreakdownChart
-                    items={report.chartItems}
-                    total={report.total}
-                    highlight={highlight}
-                    itemEntries={report.itemEntries}
-                    onOpenEntry={onOpenTransaction}
-                    afterSkeleton={ringShown}
-                    onSkeletonGone={clearRing}
-                    fill={fill}
-                  />
-                ) : (
-                  <DitherTrends
-                    items={report.chartItems}
-                    trend={report.trend}
-                    average={report.average}
-                    highlight={highlight}
-                  />
-                )}
+                <Suspense fallback={chartPlaceholder}>
+                  {kind === "breakdown" ? (
+                    <BreakdownChart
+                      items={report.chartItems}
+                      total={report.total}
+                      highlight={highlight}
+                      itemEntries={report.itemEntries}
+                      onOpenEntry={onOpenTransaction}
+                      afterSkeleton={ringShown}
+                      onSkeletonGone={clearRing}
+                      fill={fill}
+                    />
+                  ) : (
+                    <DitherTrends
+                      items={report.chartItems}
+                      trend={report.trend}
+                      average={report.average}
+                      highlight={highlight}
+                    />
+                  )}
+                </Suspense>
               </section>
             )}
           {kind === "trends" && report.total > 0 && (

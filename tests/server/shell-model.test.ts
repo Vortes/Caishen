@@ -231,6 +231,31 @@ void test("already recorded activity never counts twice before the inbox refresh
   }
 });
 
+void test("the Plan's review counts match the register across entered and imported purchases", () => {
+  const { run, data } = setup();
+  run({
+    type: "transaction.upsert",
+    transactionId: "lunch",
+    accountId: "card",
+    date: "2026-10-19",
+    amount: -1_500,
+    payee: "Lunch",
+    status: "posted",
+    reviewed: true,
+  });
+  const shell = data(month, month, [
+    bankImport(),
+    bankImport({ logicalId: "pending", accountId: "card", pending: true }),
+  ]);
+  assert.equal(shell.reviewCount(), 2);
+  assert.equal(shell.reviewCount("checking"), 1);
+  assert.equal(shell.reviewCount("card"), 1);
+  assert.deepEqual(
+    shell.transactions.filter((row) => row.needsReview).map((row) => row.payee),
+    ["New merchant", "Lunch"],
+  );
+});
+
 void test("each account signals its own review work, while untouched pending imports have no review dot", () => {
   const { run, data } = setup();
   const pending = bankImport({ pending: true, accountId: "card" });

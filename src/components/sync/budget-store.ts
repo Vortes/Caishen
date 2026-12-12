@@ -721,7 +721,7 @@ export class BudgetStore {
       }
     if (base !== null && !result.reset && result.revision <= base) {
       // Nothing newer than what this tab holds; only confirmations.
-      this.dropConfirmed();
+      if (!this.dropConfirmed()) return;
       this.replay();
       this.changed();
       return;
@@ -815,7 +815,11 @@ export class BudgetStore {
     else this.replay();
     const event = { ...commit, snapshot: rows };
     for (const listener of this.commitListeners) listener(event);
-    this.changed();
+    // Before React subscribes, the first read can already see the saved
+    // month. Later changes still publish together in one microtask.
+    if (commit.source === "storage" && !this.listeners.size)
+      this.snapshot = this.buildSnapshot();
+    else this.changed();
   }
 
   private buildLedger(rows: RowSet): PersonalLedger | null {

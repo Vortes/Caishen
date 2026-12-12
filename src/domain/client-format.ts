@@ -15,3 +15,4 @@
 export const CLIENT_FORMAT = 13;
 export const MINIMUM_CLIENT_FORMAT = 13;
 export const CLIENT_FORMAT_HEADER = "x-caishen-client-format";
+export const VIEWER_HEADER = "x-caishen-viewer";

@@ -2,7 +2,8 @@
 
 import { useUser } from "@clerk/nextjs";
 import { isClerkAPIResponseError } from "@clerk/nextjs/errors";
-import { useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { TextInput } from "~/components/ui/text-input";
 import {
@@ -17,10 +18,15 @@ import {
 } from "~/components/entry/profile-preferences";
 import { AccountSettings } from "~/components/entry/account-settings";
 import { ConnectedAssistants } from "~/components/settings/connected-assistants";
-import { PhotoCropDialog } from "~/components/app-shell/photo-crop-dialog";
 import { useShellData } from "~/components/app-shell/shell-data";
 import { UserAvatar } from "~/components/app-shell/user-avatar";
 import additions from "~/components/entry/settings.module.css";
+
+const PhotoCropDialog = dynamic(() =>
+  import("~/components/app-shell/photo-crop-dialog").then(
+    (m) => m.PhotoCropDialog,
+  ),
+);
 
 // Clerk accepts these formats for a profile image.
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -66,6 +72,9 @@ function ProfilePicture() {
   const input = useRef<HTMLInputElement>(null);
   // The picked photo, while it's being cropped.
   const [picked, setPicked] = useState<string | null>(null);
+  useEffect(() => {
+    if (picked) return () => URL.revokeObjectURL(picked);
+  }, [picked]);
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -79,7 +88,6 @@ function ProfilePicture() {
   };
 
   const closeCrop = () => {
-    if (picked) URL.revokeObjectURL(picked);
     setPicked(null);
   };
 

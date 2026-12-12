@@ -447,6 +447,19 @@ function transactionCapabilities(
   };
 }
 
+// Also used to count work awaiting review without building the register's
+// action menu for every historical transaction.
+export function needsPurchaseCategory(item: Transaction, accounts: Account[]) {
+  return (
+    item.kind === "purchase" &&
+    !item.categoryId &&
+    !item.lines &&
+    !item.counterpartyShare?.amount &&
+    accounts.find((account) => account.id === item.accountId)?.kind !==
+      "tracking"
+  );
+}
+
 export function classifyRegisterEntry(
   budget: RegisterBudget,
   item: RegisterTransactionInput,
@@ -584,12 +597,7 @@ export function classifyRegisterEntry(
       split:
         (shape.kind === "purchase" || shape.kind === "refund") &&
         category === "purpose",
-      needsCategory:
-        shape.kind === "purchase" &&
-        shape.share === "none" &&
-        !item.categoryId &&
-        !item.lines &&
-        account.kind !== "tracking",
+      needsCategory: needsPurchaseCategory(item, budget.accounts),
       clearCategory:
         isTransfer(item) || shape.kind === "loan-payment" || !item.categoryId,
       readyToAssign: boundary || account.kind !== "credit",

@@ -43,6 +43,7 @@ import {
   executeCommand,
   openHousehold,
   type Database,
+  type RevisionObserver,
 } from "~/server/services/household";
 import { budgetMaintenance } from "~/server/services/stored-data";
 import { readImportStates } from "~/server/services/bank-import-rows";
@@ -74,9 +75,7 @@ function currentMonth(zone: string) {
 }
 // A user's bank connections as the app reads them with their imports.
 const savedBankConnections = async (db: Database, userId: string) => {
-  await migrateBankAccounts(db, userId, { reportUnreadable: false });
-  return withBankAccountSuccessors(
-    db,
+  const read = () =>
     db.bankConnection.findMany({
       where: { clerkUserId: userId },
       select: {
@@ -96,8 +95,14 @@ const savedBankConnections = async (db: Database, userId: string) => {
         imports: true,
         bankAccounts: bankAccountRowsSelection,
       },
-    }),
-  );
+    });
+  let connections = await read();
+  // Only connections without provider rows can still need the legacy copy.
+  if (connections.some((connection) => !connection.bankAccounts.length)) {
+    await migrateBankAccounts(db, userId, { reportUnreadable: false });
+    connections = await read();
+  }
+  return withBankAccountSuccessors(db, Promise.resolve(connections));
 };
 
 // The partner's first name from their profile, which names the partner
@@ -107,15 +112,64 @@ async function partnerProfile(
   workspaceId: string,
   userId: string,
 ) {
-  const partner = await db.workspaceMember.findFirst({
-    where: { workspaceId, clerkUserId: { not: userId } },
-    select: { user: { select: { firstName: true, imageUrl: true } } },
+  const partner = await db.user.findFirst({
+    where: {
+      clerkUserId: { not: userId },
+      memberships: { some: { workspaceId } },
+    },
+    select: { firstName: true, imageUrl: true },
   });
-  const name = partner?.user.firstName?.trim();
+  const name = partner?.firstName?.trim();
   return {
-    // A blank name counts as none.
-    firstName: name === "" ? null : (name ?? null),
-    imageUrl: partner?.user.imageUrl ?? null,
+    partnerFirstName: name === "" ? null : (name ?? null),
+    partnerImageUrl: partner?.imageUrl ?? null,
+  };
+}
+
+// Partner details only depend on the household. Fetch them while the
+// independent bank read is still in progress.
+async function openOverview(
+  db: Database,
+  userId: string,
+  observe: RevisionObserver,
+) {
+  const opening = openHousehold(db, userId, observe);
+  const [opened, connections, partner] = await Promise.all([
+    opening,
+    savedBankConnections(db, userId),
+    opening.then((budget) =>
+      budget?.ledger.status === "ready"
+        ? partnerProfile(db, budget.household.workspaceId, userId)
+        : null,
+    ),
+  ]);
+  const services = integrationStatus(process.env);
+  const revision = opened?.household.revision ?? 0;
+  if (!partner || opened?.ledger.status !== "ready")
+    return {
+      revision,
+      ledger: null,
+      overview: {
+        status: opened ? ("maintenance" as const) : ("new" as const),
+        services,
+        connections: [],
+        imports: [],
+      },
+    };
+  const imports = readImportStates(opened.household.rows, userId);
+  const banks = connections.map((connection) =>
+    readBankConnection(connection, imports),
+  );
+  return {
+    revision,
+    ledger: opened.ledger,
+    overview: {
+      status: "ready" as const,
+      services,
+      connections: banks.map(bankConnectionView),
+      imports: bankInboxItems(banks, opened.ledger.budget),
+      ...partner,
+    },
   };
 }
 
@@ -131,84 +185,47 @@ export const budgetRouter = createTRPCRouter({
   // What the app shell shows beside the rows it syncs (ADR 0006): whether
   // the budget can be read, and the bank connections with their inbox.
   overview: protectedProcedure.query(async ({ ctx }) => {
-    const [opened, savedConnections] = await Promise.all([
-      openHousehold(ctx.db, ctx.userId, ctx.revision.observe),
-      savedBankConnections(ctx.db, ctx.userId),
-    ]);
-    const services = integrationStatus(process.env);
-    if (opened?.ledger.status !== "ready")
-      return {
-        // A budget that can't be read shows a maintenance message in place
-        // of the plan, never partial numbers.
-        status: opened ? ("maintenance" as const) : ("new" as const),
-        services,
-        connections: [],
-        imports: [],
-      };
-    const imports = readImportStates(opened.household.rows, ctx.userId);
-    const banks = savedConnections.map((connection) =>
-      readBankConnection(connection, imports),
-    );
-    const partner = await partnerProfile(
+    const { overview } = await openOverview(
       ctx.db,
-      opened.household.workspaceId,
       ctx.userId,
+      ctx.revision.observe,
     );
-    return {
-      status: "ready" as const,
-      services,
-      connections: banks.map(bankConnectionView),
-      imports: bankInboxItems(banks, opened.ledger.budget),
-      partnerFirstName: partner.firstName,
-      partnerImageUrl: partner.imageUrl,
-    };
+    return overview;
   }),
 
   state: protectedProcedure
     .input(z.object({ month }))
     .query(async ({ ctx, input }) => {
-      const [opened, savedConnections] = await Promise.all([
-        openHousehold(ctx.db, ctx.userId, ctx.revision.observe),
-        savedBankConnections(ctx.db, ctx.userId),
-      ]);
-      const services = integrationStatus(process.env);
-      if (opened?.ledger.status !== "ready")
+      const budget = await openOverview(
+        ctx.db,
+        ctx.userId,
+        ctx.revision.observe,
+      );
+      if (budget.ledger === null)
         return {
-          // A budget that can't be read shows a maintenance message in place
-          // of the plan, never partial numbers.
-          status: opened ? ("maintenance" as const) : ("new" as const),
-          view: null,
-          revision: opened?.household.revision ?? 0,
-          services,
+          status: budget.overview.status,
+          services: budget.overview.services,
           connections: [],
           imports: [],
+          revision: budget.revision,
+          view: null,
         };
-      const { household, ledger } = opened;
-      const imports = readImportStates(household.rows, ctx.userId);
-      const banks = savedConnections.map((connection) =>
-        readBankConnection(connection, imports),
-      );
-      const connections = banks.map(bankConnectionView);
+      const { overview, ledger, revision } = budget;
       try {
-        const partner = await partnerProfile(
-          ctx.db,
-          household.workspaceId,
-          ctx.userId,
-        );
         return {
-          status: "ready" as const,
+          status: overview.status,
+          services: overview.services,
+          connections: overview.connections,
+          imports: overview.imports,
+          partnerFirstName: overview.partnerFirstName,
+          partnerImageUrl: overview.partnerImageUrl,
+          revision,
           view: projectBook(
             ledger.state,
             ctx.userId,
             input.month,
             currentMonth(ledger.budget.settings.timezone),
           ),
-          revision: household.revision,
-          services,
-          connections,
-          imports: bankInboxItems(banks, ledger.budget),
-          partnerFirstName: partner.firstName,
-          partnerImageUrl: partner.imageUrl,
         };
       } catch (error) {
         domainError(error);

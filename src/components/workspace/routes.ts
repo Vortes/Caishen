@@ -22,6 +22,17 @@ const settingsPages: Record<SettingsPage, string> = {
   people: `${SETTINGS_PATH}/people`,
 };
 
+// Every shell address that names no account or loan. Their documents are
+// built ahead; one that does name an item is built the first time it's
+// opened.
+export const fixedShellPaths = [
+  SHELL_PATH,
+  `${SHELL_PATH}/reflect`,
+  `${SHELL_PATH}/accounts`,
+  `${SHELL_PATH}/loans`,
+  ...Object.values(settingsPages),
+];
+
 // The settings page an address shows, or null for the shell itself. The
 // Partner page became People; its old address still opens it.
 export function settingsPageAt(pathname: string) {
@@ -79,16 +90,4 @@ export function settingsReturnHref(search: URLSearchParams) {
 
 export function settingsHref(page: SettingsPage, returnTo: string) {
   return `${settingsPages[page]}?${new URLSearchParams({ returnTo })}`;
-}
-
-export type AppSearchParams = Record<string, string | string[] | undefined>;
-
-export function appHref(searchParams: AppSearchParams) {
-  const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(searchParams)) {
-    if (Array.isArray(value)) value.forEach((part) => query.append(key, part));
-    else if (value !== undefined) query.set(key, value);
-  }
-  const search = query.toString();
-  return `${SHELL_PATH}${search ? `?${search}` : ""}`;
 }

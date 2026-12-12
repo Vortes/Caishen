@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Field, FormError } from "~/components/ui/field";
@@ -13,7 +14,6 @@ import {
 import { Skeleton } from "~/components/ui/skeleton";
 import { ConfirmDialog } from "~/components/ui/dialog";
 import { useUser } from "@clerk/nextjs";
-import { ComposeInvitation } from "~/components/partner-invite/compose";
 import { useShellData } from "~/components/app-shell/shell-data";
 import { money, type Account } from "~/components/app-shell/model";
 import { owedSentence, usePeople } from "~/components/app-shell/people";
@@ -22,6 +22,13 @@ import { useTransactionEntry } from "~/components/app-shell/transaction-entry";
 import { newId } from "~/components/budget/format";
 import { api } from "~/trpc/react";
 import additions from "~/components/entry/settings.module.css";
+
+// The 3D card is only used here. Start loading it while the sender types.
+const ComposeInvitation = dynamic(() =>
+  import("~/components/partner-invite/compose").then(
+    (m) => m.ComposeInvitation,
+  ),
+);
 
 // Every person you share costs with (ADR 0014). The one on Caishen sees
 // what you share in their own budget; everyone else is yours alone.
@@ -441,6 +448,12 @@ function InviteForm({
     <>
       <form
         className={additions.inlineForm}
+        onFocus={() => {
+          // A failed preload can be retried when the card opens.
+          void import("~/components/partner-invite/compose").catch(
+            () => undefined,
+          );
+        }}
         noValidate
         onSubmit={(event) => {
           event.preventDefault();
