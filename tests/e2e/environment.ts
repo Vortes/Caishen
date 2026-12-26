@@ -19,8 +19,12 @@ export function serverCommand({
   hostname: string;
   port: string;
 }) {
-  // `check` lints in CI already.
-  return `npm run build -- --no-lint && npm run start -- --hostname ${hostname} --port ${port}`;
+  const start = `npm run start -- --hostname ${hostname} --port ${port}`;
+  // Only the CI shards receive a build from this run. Local runs always
+  // build the current worktree, even if an older build is still on disk.
+  return process.env.CAISHEN_E2E_PREBUILT === "1"
+    ? start
+    : `npm run build -- --no-lint && ${start}`;
 }
 
 export function assertE2EClerk(env: Record<string, string | undefined>) {
