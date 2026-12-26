@@ -17,6 +17,13 @@ type Amount = "full" | "half" | "custom";
 const cases = [
   {
     entry: "row",
+    amount: "half",
+    shares: ["$12.50"],
+    total: "$12.50",
+    available: "$187.49",
+  },
+  {
+    entry: "row",
     amount: "custom",
     shares: ["$6.25"],
     total: "$6.25",

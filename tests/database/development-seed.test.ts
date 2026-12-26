@@ -232,7 +232,6 @@ void test("the invitation preset exposes a live signed card and clears it when r
   assert.equal(invitation?.expired, false);
   const token = seeded.invitationPath!.split("/").at(-1)!;
   const card = await api.budget.openInvitation({ token });
-  assert.equal(card.status, "live");
   if (card.status !== "live") assert.fail("the seed invitation must open");
   assert.equal(card.from, "Alex");
   assert.ok(card.signature.length > 0);

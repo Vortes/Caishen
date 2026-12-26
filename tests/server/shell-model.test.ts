@@ -471,6 +471,7 @@ void test("a positive payment reserve below the working balance is underfunded",
     (category) => category.id === "card:card",
   )!;
   assert.equal(payment.funding, "underfunded");
+  assert.equal(payment.status, "$5,412.48 more needed to pay in full");
 });
 
 void test("a zero payment reserve is underfunded while the card has debt", () => {
@@ -479,15 +480,6 @@ void test("a zero payment reserve is underfunded while the card has debt", () =>
     (category) => category.id === "card:card",
   )!;
   assert.equal(payment.funding, "underfunded");
-});
-
-void test("the payment shortfall explains how much cash is needed to pay in full", () => {
-  const { run, data } = setup(-552_290);
-  run({ type: "assign", categoryId: "card:card", month, amount: 11_042 });
-  const payment = data().categories.find(
-    (category) => category.id === "card:card",
-  )!;
-  assert.equal(payment.status, "$5,412.48 more needed to pay in full");
 });
 
 for (const [period, viewMonth, activeMonth] of [

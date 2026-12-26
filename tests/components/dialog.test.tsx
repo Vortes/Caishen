@@ -13,19 +13,44 @@ function themedRoot() {
   return root;
 }
 
-test("a dialog renders its scrim and content in the provider's container", () => {
+// A dialog the pointer opens, as after Plaid's window or a menu item.
+function Opener() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOpen(true)}>Open</button>
+      <Dialog
+        label="Connecting your bank"
+        open={open}
+        onOpenChange={setOpen}
+        continued
+      >
+        <p>Progress</p>
+      </Dialog>
+    </>
+  );
+}
+
+test("a continued dialog uses the existing scrim and returns focus on close", async () => {
+  const user = userEvent.setup();
   const root = themedRoot();
   render(
     <SurfaceProvider container={root}>
-      <Dialog label="Crop your photo" open onOpenChange={() => undefined}>
-        <p>Photo</p>
-      </Dialog>
+      <Opener />
     </SurfaceProvider>,
   );
 
-  const dialog = screen.getByRole("dialog", { name: "Crop your photo" });
+  const opener = screen.getByRole("button", { name: "Open" });
+  await user.click(opener);
+  const dialog = screen.getByRole("dialog", { name: "Connecting your bank" });
   expect(root.contains(dialog)).toBe(true);
-  expect(root.querySelector(`.${surface.scrim}`)).not.toBeNull();
+  const scrim = root.querySelector<HTMLElement>(`.${surface.scrim}`)!;
+  expect(scrim.dataset.motion).toBe("occasional");
+  expect(scrim.hasAttribute("data-instant")).toBe(true);
+
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(opener));
 });
 
 // A disconnect while the server is still working on it.

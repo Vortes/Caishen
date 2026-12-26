@@ -105,24 +105,6 @@ async function harness() {
   };
 }
 
-void test("ITEM ERROR with ITEM_LOGIN_REQUIRED marks the connection login required", async () => {
-  const h = await harness();
-  const response = await h.deliver({
-    webhook_type: "ITEM",
-    webhook_code: "ERROR",
-    item_id: h.connection.itemId,
-    error: {
-      error_type: "ITEM_ERROR",
-      error_code: "ITEM_LOGIN_REQUIRED",
-      error_message: "the login details of this item have changed",
-      display_message: null,
-    },
-    environment: "sandbox",
-  });
-  assert.equal(response.status, 200);
-  assert.equal((await h.saved()).status, "login_required");
-});
-
 void test("revoking one provider account preserves the Item and the other accounts", async () => {
   const h = await harness();
   await db.bankAccount.createMany({
@@ -530,7 +512,7 @@ void test("a webhook verification key request is audited before the sender has a
   await db.bankProviderEvent.deleteMany({ where: { requestId } });
 });
 
-void test("a verified webhook records only its outcome and the owning connection in the audit trail", async () => {
+void test("a login error updates the connection and records only its outcome and owner in the audit trail", async () => {
   const h = await harness();
   const response = await h.deliver({
     webhook_type: "ITEM",
@@ -543,6 +525,7 @@ void test("a verified webhook records only its outcome and the owning connection
     access_token: "must-not-be-recorded",
   });
   assert.equal(response.status, 200);
+  assert.equal((await h.saved()).status, "login_required");
   const events = await db.bankProviderEvent.findMany({
     where: { connectionId: h.connection.id, kind: "webhook" },
   });

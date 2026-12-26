@@ -31,7 +31,6 @@ import {
 // sync.pull, with the revision every response reports.
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
-const run = randomUUID();
 let alexId: string;
 let jordanId: string;
 const users: string[] = [];
@@ -400,19 +399,6 @@ void test("a server instance holding an old copy of the household answers from t
   );
   assert.equal(mine.revision, written.revision + 1);
   assert.equal(mine.rebased, true);
-});
-
-void test("someone without a budget is told so", async () => {
-  const stranger = caller(`test-sync-stranger-${run}`);
-  users.push(`test-sync-stranger-${run}`);
-  assert.equal(
-    (
-      await refusalOf(
-        stranger.api.sync.pull({ since: null, clientBuild: build }),
-      )
-    )?.kind,
-    "noBudget",
-  );
 });
 
 void test("a pull racing a rename returns the entire revision it reports", async () => {

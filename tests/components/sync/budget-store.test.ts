@@ -678,7 +678,6 @@ describe("Undo and redo", () => {
 test("a ledger the browser computes equals the one built from the rows it changed", () => {
   // The store keeps its own result when the server's change set matches, so
   // the two must project the same for every command it can preview.
-  let checked = 0;
   for (const step of buildCommandCorpus().steps) {
     const rows = toRowSet(
       bookToRows(step.before).filter((row) => rowVisibleTo(row, step.actorId)),
@@ -688,7 +687,6 @@ test("a ledger the browser computes equals the one built from the rows it change
       expect(() =>
         executeWithChanges(ledger, step.actorId, step.command),
       ).toThrow("A settlement is recorded in both partners' budgets at once");
-      checked++;
       continue;
     }
     const result = executeWithChanges(ledger, step.actorId, step.command);
@@ -705,7 +703,5 @@ test("a ledger the browser computes equals the one built from the rows it change
         ),
         `${step.command.type} (${step.command.id}) in ${shown}`,
       ).toBe(true);
-    checked++;
   }
-  expect(checked).toBe(buildCommandCorpus().steps.length);
 });

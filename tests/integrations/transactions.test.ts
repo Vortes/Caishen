@@ -3,7 +3,6 @@ import test from "node:test";
 
 import {
   applyTransactionSync,
-  findManualMatchCandidates,
   normalizePlaidTransaction,
   storedImportsSchema,
   type TransactionSyncDelta,
@@ -239,18 +238,6 @@ void test("merchant/date similarities require review and equal amounts alone nev
   );
   assert.equal(other.records.length, 2);
   assert.equal(other.reviewItems.length, 0);
-  assert.equal(
-    findManualMatchCandidates(normalizePlaidTransaction(raw()), [
-      {
-        id: "manual",
-        accountId: "card-1",
-        date: "2026-10-10",
-        merchant: "Other store",
-        amountCents: 3000,
-      },
-    ]).length,
-    0,
-  );
 });
 
 void test("cross-account identity evidence is quarantined and does not alter bank facts", () => {

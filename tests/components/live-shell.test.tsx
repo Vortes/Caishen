@@ -240,6 +240,7 @@ test("signing out elsewhere hides Plan, stops saving, and still warns before los
 });
 
 test("while the server can't be reached, changes stay on screen, leaving warns, and saving resumes on Try again", async () => {
+  controlClock();
   let online = false;
   const shell = await renderShell({
     execute: (input, server) => {
@@ -248,7 +249,8 @@ test("while the server can't be reached, changes stay on screen, leaving warns, 
     },
   });
   await assign(shell.user, "150");
-  const paused = await findToast(/^Saving paused/, { timeout: 6_000 });
+  await pass(6_000);
+  const paused = await findToast(/^Saving paused/);
   expect(paused.getAttribute("role")).toBe("alert");
   expect(within(paused).queryByRole("button", { name: "Dismiss" })).toBeNull();
   expect(assignedLabel()).toMatch(/^\$150\.00 assigned/);
@@ -270,20 +272,8 @@ test("while the server can't be reached, changes stay on screen, leaving warns, 
   expect(screen.getByText("$850.00")).toBeTruthy();
 });
 
-test("changes made elsewhere show when the window regains focus", async () => {
-  const shell = await renderShell();
-  shell.server.act("owner", {
-    type: "assign.set",
-    id: "other-tab",
-    categoryId: "gifts",
-    month: "2026-10",
-    amount: 4_000,
-  });
-  await refocus();
-  await waitFor(() => expect(assignedLabel()).toMatch(/^\$40\.00 assigned/));
-});
-
 test("a budget that can't refresh says so and catches up on Try again", async () => {
+  controlClock();
   let reachable = false;
   const shell = await renderShell({
     pull: (input, server) => {
@@ -300,9 +290,8 @@ test("a budget that can't refresh says so and catches up on Try again", async ()
     amount: 4_000,
   });
   await refocus();
-  const toast = await findToast(/^Your budget couldn’t refresh/, {
-    timeout: 6_000,
-  });
+  await pass(6_000);
+  const toast = await findToast(/^Your budget couldn’t refresh/);
   expect(assignedLabel()).toMatch(/^\$100\.00 assigned/);
   reachable = true;
   await shell.user.click(

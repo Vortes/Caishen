@@ -21,10 +21,26 @@ const reserve: Command = {
   amount: 11_042,
 };
 
-test("spending categories keep their funding progress graphic", async () => {
-  await renderShell({ seedCommands: [card, reserve] });
-  const row = await screen.findByRole("button", { name: /^Gifts/ });
-  expect(within(row).queryByRole("img", { name: "Funded" })).not.toBeNull();
+test("a funding target shows progress on a spending row but not a card payment", async () => {
+  const target: Command = {
+    type: "target.set",
+    id: "target",
+    categoryId: "card:card",
+    target: {
+      cadence: "card-monthly",
+      behavior: "contribution",
+      amount: 11_042,
+      startMonth: "2026-10",
+      snoozedMonths: [],
+    },
+  };
+  await renderShell({ seedCommands: [card, reserve, target] });
+  const spending = await screen.findByRole("button", { name: /^Gifts/ });
+  expect(within(spending).getByRole("img", { name: "Funded" })).toBeTruthy();
+  const payment = screen.getByRole("button", {
+    name: /^Chase Sapphire payment/,
+  });
+  expect(within(payment).queryAllByRole("img")).toEqual([]);
 });
 
 test("the Underfunded view includes a card whose reserve is short of its balance", async () => {
@@ -33,7 +49,10 @@ test("the Underfunded view includes a card whose reserve is short of its balance
   await shell.user.click(
     within(views).getByRole("button", { name: /^Underfunded/ }),
   );
-  expect(
-    screen.queryByRole("button", { name: /^Chase Sapphire payment/ }),
-  ).not.toBeNull();
+  const payment = screen.getByRole("button", {
+    name: /^Chase Sapphire payment/,
+  });
+  // The shortfall drives the filter, but the row only shows the reserve.
+  expect(payment.textContent).not.toContain("$5,412.48");
+  expect(within(payment).queryAllByRole("img")).toEqual([]);
 });

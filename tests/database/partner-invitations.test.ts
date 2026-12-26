@@ -262,7 +262,6 @@ void test("an opened link shows its invitation, or says it expired, was used, ca
   const live = await send("Alex@Example.com");
 
   const opened = await visitor().budget.openInvitation({ token: live });
-  assert.equal(opened.status, "live");
   assert.ok(opened.status === "live");
   assert.equal(opened.from, "Jordan Lee");
   assert.equal(opened.washi, "plum");

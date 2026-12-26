@@ -220,7 +220,7 @@ void test("a late batch requests immediate delivery of today's review", async (t
   assert.equal(h.sent[0]!.scheduledAt, undefined);
   assert.match(h.sent[0]!.dedupeKey, /2026-10-17$/);
 });
-void test("the real inbox counts posted imports and matching problems but excludes routine pending imports", async (t) => {
+void test("the real inbox counts posted imports and matching problems but excludes routine pending imports and legacy statement discrepancies", async (t) => {
   const h = await fixture(t);
   const connectionId = randomUUID();
   const records = applyTransactionSync(
@@ -281,11 +281,6 @@ void test("the real inbox counts posted imports and matching problems but exclud
       },
     },
   });
-  assert.equal((await runDailyJob(h.db, now, h.dependencies)).scheduled, 1);
-  assert.match(h.sent[0]!.message.text, /2 unresolved items are/);
-});
-void test("old statement discrepancies do not count as inbox items", async (t) => {
-  const h = await fixture(t);
   await base.reviewEvidence.create({
     data: {
       clerkUserId: h.userId,
@@ -297,7 +292,7 @@ void test("old statement discrepancies do not count as inbox items", async (t) =
     },
   });
   assert.equal((await runDailyJob(h.db, now, h.dependencies)).scheduled, 1);
-  assert.match(h.sent[0]!.message.text, /^0 unresolved items are/);
+  assert.match(h.sent[0]!.message.text, /^2 unresolved items are/);
 });
 void test("disabled email still refreshes banks once per UTC day despite scheduler jitter", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now });

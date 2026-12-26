@@ -237,7 +237,7 @@ test("executes and pulls over the sync contract, and every answer reports the ho
   // brings what it reports, and one that failed is retried on its own
   // schedule, not again at once.
   server.act("jordan", food("j1", 500));
-  await client.budget.cancelInvitation.mutate().catch(() => undefined);
+  await expect(client.budget.cancelInvitation.mutate()).rejects.toThrow();
   await transport.pull({ since: 2, clientBuild });
   expect(revisions).toEqual([1, 2]);
   stop();
@@ -264,19 +264,7 @@ test("server refusals arrive with their kind and the revision they were decided 
   stop();
 });
 
-test("any other failure is an unknown outcome, so the command is retried", async () => {
-  const failing = connect({
-    "budget.execute": () => {
-      throw new Error("Database unavailable");
-    },
-  });
-  const crashed = await failing.transport
-    .execute({ command: food("a1", 100), baseRevision: 0, clientId: "tab" })
-    .catch((error: unknown) => error);
-  expect(crashed).toBeInstanceOf(Error);
-  expect(crashed).not.toBeInstanceOf(SyncError);
-  failing.stop();
-
+test("a failed fetch leaves the outcome unknown", async () => {
   const offline = connect({}, () =>
     Promise.reject(new TypeError("Failed to fetch")),
   );
@@ -560,7 +548,7 @@ test("an expired session token is renewed and the call sent once more before syn
 });
 
 test("an account that may no longer use Caishen is not renewed", async () => {
-  const { server } = connect();
+  const server = new FakeServer(household());
   const session = expiringSession(true);
   const client = createTRPCClient<AppRouter>({
     links: appLinks({

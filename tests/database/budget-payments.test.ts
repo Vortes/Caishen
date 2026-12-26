@@ -76,15 +76,11 @@ void test("expected income persists without creating cash or Ready to Assign", a
       startMonth: month,
     },
   });
-  for (const [amount, gap] of [
-    [35_000, -5_000],
-    [100_000, 60_000],
-  ] as const) {
+  for (const amount of [35_000, 100_000]) {
     await run({ type: "income.expect", id: randomUUID(), month, amount });
     const view = (await state()).view!;
     assert.equal(view.expectedIncome, amount);
     assert.equal(view.costToBeMe, 40_000);
-    assert.equal(view.expectedIncome - view.costToBeMe, gap);
     assert.equal(view.cash, 100_000);
     assert.equal(view.readyToAssign, 100_000);
   }

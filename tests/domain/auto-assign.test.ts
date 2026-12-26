@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   optionAmount,
-  overfunded,
   pastAmounts,
   planAutoAssign,
   type AutoAssignCategory,
@@ -139,18 +138,6 @@ void test("underfunded includes what's still to fund for your partner", () => {
   ];
 
   assert.equal(optionAmount("underfunded", scope), 151000);
-  assert.deepEqual(
-    ids(
-      planAutoAssign({
-        option: "underfunded",
-        scope,
-        readyToAssign: 500,
-        month,
-      }),
-    ),
-    // Rent's end-of-month target comes before what's still to fund.
-    ["rent:500"],
-  );
 });
 
 void test("a red partner's envelope is underfunded by its overspending plus what's still to fund", () => {
@@ -237,15 +224,8 @@ void test("overspent categories with a target are covered and fully funded", () 
   assert.equal(optionAmount("underfunded", scope), 1799);
 });
 
-void test("snoozed targets and categories without one are skipped unless overspent", () => {
-  const scope = [
-    category("loan", {
-      target: target({ cadence: "monthly", amount: 20333 }),
-      snoozed: true,
-      available: 20333,
-    }),
-    category("gifts", { available: 4500 }),
-  ];
+void test("a positive balance without a target requires no assignment", () => {
+  const scope = [category("gifts", { available: 4500 })];
   const plan = planAutoAssign({
     option: "underfunded",
     scope,
@@ -324,8 +304,6 @@ void test("reduce overfunding returns what is assigned beyond the target", () =>
       required: 1000,
     }),
   ];
-  assert.equal(overfunded(scope[0]!), 2771);
-  assert.equal(overfunded(scope[1]!), 2000);
   const plan = planAutoAssign({
     option: "reduce-overfunding",
     scope,

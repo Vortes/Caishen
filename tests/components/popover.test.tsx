@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { expect, test } from "vitest";
 import { Popover } from "~/components/ui/popover";
 import { SurfaceProvider } from "~/components/ui/surface";
-
+import surface from "~/components/ui/surface.module.css";
 import { Tooltip } from "~/components/ui/tooltip";
 
 // The themed root the shell passes to the provider.
@@ -31,11 +31,11 @@ test("a popover renders its content in the provider's container", async () => {
   expect(root.contains(popover)).toBe(true);
 });
 
-test("a frequent popover opens instantly; an occasional one animates only when the pointer opens it", async () => {
+test("popovers honor the requested arrow and animate only occasional pointer opens", async () => {
   const user = userEvent.setup();
   render(
     <SurfaceProvider container={themedRoot()}>
-      <Popover label="Move money" trigger={<button>Move</button>}>
+      <Popover label="Move money" trigger={<button>Move</button>} arrow>
         <p>Form</p>
       </Popover>
       <Popover
@@ -50,12 +50,14 @@ test("a frequent popover opens instantly; an occasional one animates only when t
 
   await user.click(screen.getByRole("button", { name: "Move" }));
   const frequent = screen.getByRole("dialog", { name: "Move money" });
+  expect(frequent.querySelector(`.${surface.arrow}`)).not.toBeNull();
   expect(frequent.dataset.motion).toBe("frequent");
   expect(frequent.dataset.instant).toBeDefined();
   await user.keyboard("{Escape}");
 
   await user.click(screen.getByRole("button", { name: "Banks" }));
   const pointer = screen.getByRole("dialog", { name: "Banks" });
+  expect(pointer.querySelector(`.${surface.arrow}`)).toBeNull();
   expect(pointer.dataset.motion).toBe("occasional");
   expect(pointer.dataset.instant).toBeUndefined();
   await user.keyboard("{Escape}");

@@ -12,18 +12,27 @@ function themedRoot() {
   return root;
 }
 
-test("an item runs its action and closes the menu", async () => {
+test("only an enabled item runs its action and closes the menu", async () => {
   const user = userEvent.setup();
+  const recover = vi.fn();
   const logOut = vi.fn();
   render(
     <SurfaceProvider container={themedRoot()}>
       <Menu label="Profile" trigger={<button>Household</button>}>
+        <MenuItem title="Choose shared accounts" disabled onSelect={recover} />
         <MenuItem title="Log out" onSelect={logOut} />
       </Menu>
     </SurfaceProvider>,
   );
 
   await user.click(screen.getByRole("button", { name: "Household" }));
+  const disabled = screen.getByRole("menuitem", {
+    name: "Choose shared accounts",
+  });
+  expect(disabled.getAttribute("aria-disabled")).toBe("true");
+  await user.click(disabled);
+  expect(recover).not.toHaveBeenCalled();
+
   await user.click(screen.getByRole("menuitem", { name: "Log out" }));
 
   expect(logOut).toHaveBeenCalledOnce();

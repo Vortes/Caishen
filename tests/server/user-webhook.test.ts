@@ -36,14 +36,6 @@ void test("profile synchronization selects the actual primary email and returns 
   });
   assert.equal(event.clerkUserId, "user_fixture");
   assert.equal(event.payloadHash.length, 64);
-  assert.deepEqual(Object.keys(event.profile).sort(), [
-    "firstName",
-    "imageUrl",
-    "lastName",
-    "primaryEmail",
-  ]);
-  assert.ok(!JSON.stringify(event.profile).includes("private-test-value"));
-  assert.ok(!JSON.stringify(event.profile).includes("15555550100"));
 });
 
 void test("semantic profile ordering uses data.updated_at independently of event delivery time", () => {

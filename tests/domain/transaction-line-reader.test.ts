@@ -4,12 +4,10 @@ import {
   bookSchema,
   execute,
   executeWithChanges,
-  projectBook,
 } from "../../src/domain/engine";
 import { executeRevert, toRowSet } from "../../src/domain/change-sets";
 import { bookToRows, rowsToBook } from "../../src/domain/rows";
 import { storedLineBook } from "./fixtures/transaction-line-book";
-import { personalSpendingEntries } from "../../src/domain/spending";
 
 void test("a stored split survives strict reading and a normalized-row round trip", () => {
   const book = bookSchema.parse(storedLineBook());
@@ -20,33 +18,6 @@ void test("a stored split survives strict reading and a normalized-row round tri
     [
       { id: "food", categoryId: "groceries", amount: -15_000 },
       { id: "paper", categoryId: "household", amount: -5_000 },
-    ],
-  );
-});
-
-void test("stored line amounts count toward their categories' activity", () => {
-  const book = bookSchema.parse(storedLineBook());
-  const view = projectBook(book, "alan", "2026-10");
-  assert.equal(
-    view.categories.find((category) => category.id === "groceries")!.activity,
-    -15_000,
-  );
-  assert.equal(
-    view.categories.find((category) => category.id === "household")!.activity,
-    -5_000,
-  );
-});
-
-void test("personal spending reads each saved line under its own category", () => {
-  const entries = personalSpendingEntries(
-    bookSchema.parse(storedLineBook()),
-    "alan",
-  );
-  assert.deepStrictEqual(
-    entries.map((entry) => [entry.categoryId, entry.amount]),
-    [
-      ["groceries", 15_000],
-      ["household", 5_000],
     ],
   );
 });

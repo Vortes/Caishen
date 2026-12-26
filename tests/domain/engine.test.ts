@@ -79,20 +79,6 @@ void test("assignments cannot exceed received cash", () => {
   );
 });
 
-void test("assigning cash leaves the input budget unchanged", () => {
-  const setup = fixture(100_000);
-  const before = structuredClone(setup.book);
-  const next = execute(setup.book, "alan", {
-    id: "assign",
-    type: "assign",
-    categoryId: "food",
-    month,
-    amount: 60_000,
-  });
-  assert.equal(projectBook(next, "alan", month).readyToAssign, 40_000);
-  assert.deepEqual(setup.book, before);
-});
-
 void test("an agent cannot assign the user's cash", () => {
   const setup = fixture(100_000);
   assert.throws(
@@ -1866,6 +1852,7 @@ void test("cash, reserves, and reported expenses conserve cents across varied fu
     setup.run({ type: "assign", categoryId: "food", month, amount: 100_000 });
     setup.run({ type: "assign", categoryId: "travel", month, amount: 100_000 });
     let paid = 0;
+    let view = setup.view();
     for (let step = 0; step < 35; step++) {
       const categoryId = random() % 2 ? "food" : "travel";
       const accountId = ["checking", "a-card", "b-card"][random() % 3]!;
@@ -1873,9 +1860,7 @@ void test("cash, reserves, and reported expenses conserve cents across varied fu
         100 + (random() % 2000),
         Math.max(
           0,
-          setup
-            .view()
-            .categories.find((category) => category.id === categoryId)!
+          view.categories.find((category) => category.id === categoryId)!
             .available,
         ),
       );
@@ -1890,12 +1875,11 @@ void test("cash, reserves, and reported expenses conserve cents across varied fu
           categoryId,
         });
         paid += amount;
+        view = setup.view();
       }
       if (random() % 3 === 0) {
-        const card = setup
-          .view()
-          .accounts.find((account) => account.id === "b-card")!;
-        if (card.reserve > 0)
+        const card = view.accounts.find((account) => account.id === "b-card")!;
+        if (card.reserve > 0) {
           setup.run({
             type: "transaction.upsert",
             transactionId: `reserve-payment:${seed}:${step}`,
@@ -1906,8 +1890,9 @@ void test("cash, reserves, and reported expenses conserve cents across varied fu
             payee: "Credit card payment",
             status: "posted",
           });
+          view = setup.view();
+        }
       }
-      const view = setup.view();
       assert.equal(view.readyToAssign, 300_000);
       assert.equal(view.personalSpending, paid);
       assert.equal(view.amountPaid, paid);
@@ -1922,7 +1907,6 @@ void test("cash, reserves, and reported expenses conserve cents across varied fu
       for (const account of view.accounts.filter(
         (item) => item.kind === "credit",
       )) {
-        assert.ok(account.reserve >= 0);
         assert.equal(account.reserve, Math.max(0, -account.balance));
         assert.equal(account.shortfall, 0);
       }

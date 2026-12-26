@@ -127,13 +127,6 @@ type View = ReturnType<typeof projectBook>;
 const category = (view: View, id: string) =>
   view.categories.find((item) => item.id === id)!;
 
-void test("a partner's purchase with no category takes nothing from Ready to Assign", () => {
-  const home = household();
-  home.annaBuys(8_000, 4_000);
-
-  assert.equal(home.view().readyToAssign, 500_000);
-});
-
 void test("categorizing your part pays it from the category into the partner's envelope, like a card purchase", () => {
   const home = household();
   home.run("alan", {
@@ -276,6 +269,8 @@ void test("money moved out of a funded envelope is still to fund, though no purc
   });
 
   const view = home.view();
+  assert.equal(category(view, home.envelope).available, 2_500);
+  assert.equal(view.readyToAssign, 491_500);
   assert.deepEqual(
     {
       stillToFund: view.partnerFunding?.stillToFund,
@@ -518,21 +513,6 @@ void test("writing off your part returns what was set aside to its category", ()
   assert.equal(category(view, "groceries").available, 10_000);
   assert.equal(category(view, home.envelope).available, 0);
   assert.equal(view.readyToAssign, 490_000);
-});
-
-void test("moving money out of your partner's envelope is allowed and leaves more still to fund", () => {
-  const home = fundedGroceries();
-  home.run("alan", {
-    type: "assign",
-    categoryId: home.envelope,
-    month,
-    amount: -1_500,
-  });
-
-  const view = home.view();
-  assert.equal(category(view, home.envelope).available, 2_500);
-  assert.equal(view.partnerFunding?.stillToFund, 1_500);
-  assert.equal(view.readyToAssign, 491_500);
 });
 
 void test("other people's envelopes keep working as before", () => {
