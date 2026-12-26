@@ -20,12 +20,7 @@ export function rememberedPaymentDestinations(
   for (const state of imports) {
     for (const record of state.records) {
       const resolved = state.resolved[record.id];
-      if (
-        record.removed ||
-        resolved?.fingerprint !== bankImportFingerprint(record) ||
-        !resolved.transactionId
-      )
-        continue;
+      if (record.removed || !resolved?.transactionId) continue;
       const transaction = transactions.get(resolved.transactionId);
       if (
         !transaction ||
@@ -37,6 +32,7 @@ export function rememberedPaymentDestinations(
         )
       )
         continue;
+      if (resolved.fingerprint !== bankImportFingerprint(record)) continue;
       const counterparts = transferCounterparts(budget, transaction);
       if (counterparts.length !== 1) continue;
       const key = paymentKey(
