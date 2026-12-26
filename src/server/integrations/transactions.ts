@@ -268,6 +268,30 @@ function withinPostingWindow(
   return difference <= 7 * 86_400_000;
 }
 
+function pendingMatchKey(fact: ImportedTransaction): string {
+  const merchant = merchantKey(fact);
+  return merchant
+    ? JSON.stringify([
+        fact.providerAccountId,
+        Math.sign(fact.amountCents),
+        merchant,
+      ])
+    : "";
+}
+
+function indexPending(records: StoredImport[], namespace: string) {
+  const matches = new Map<string, StoredImport[]>();
+  for (const record of records) {
+    if (record.namespace !== namespace || !record.current.pending) continue;
+    const key = pendingMatchKey(record.current);
+    if (!key) continue;
+    const group = matches.get(key);
+    if (group) group.push(record);
+    else matches.set(key, [record]);
+  }
+  return matches;
+}
+
 export function applyTransactionSync(
   existing: readonly StoredImport[],
   delta: TransactionSyncDelta,
@@ -281,12 +305,17 @@ export function applyTransactionSync(
   const records = structuredClone(existing) as StoredImport[];
   const original = new Map(existing.map((record) => [record.id, record]));
   const reviewItems: ImportReviewItem[] = [];
-  const findAlias = (id: string) =>
-    records.find(
-      (record) =>
-        record.namespace === namespace &&
-        record.providerTransactionIds.includes(id),
-    );
+  const aliases = new Map<string, { record: StoredImport; index: number }>();
+  const indexAliases = (record: StoredImport, index: number) => {
+    if (record.namespace !== namespace) return;
+    // An earlier record can acquire an alias already held by a later one.
+    for (const id of record.providerTransactionIds) {
+      const owner = aliases.get(id);
+      if (!owner || index < owner.index) aliases.set(id, { record, index });
+    }
+  };
+  records.forEach(indexAliases);
+  let pendingMatches: Map<string, StoredImport[]> | undefined;
   const imported = [
     ...new Map(
       [...delta.added, ...delta.modified].map((fact) => [
@@ -304,11 +333,13 @@ export function applyTransactionSync(
     .filter((fact) => fact.pending)
     .concat(imported.filter((fact) => !fact.pending));
   for (const fact of facts) {
-    const direct = findAlias(fact.providerTransactionId);
-    const pending =
+    const directMatch = aliases.get(fact.providerTransactionId);
+    const pendingMatch =
       !fact.pending && fact.pendingTransactionId
-        ? findAlias(fact.pendingTransactionId)
+        ? aliases.get(fact.pendingTransactionId)
         : undefined;
+    const direct = directMatch?.record;
+    const pending = pendingMatch?.record;
     const identityConflict =
       Boolean(direct && pending && direct.id !== pending.id) ||
       Boolean(
@@ -340,8 +371,9 @@ export function applyTransactionSync(
       }
       continue;
     }
-    const record = direct ?? pending;
-    if (record) {
+    const match = directMatch ?? pendingMatch;
+    if (match) {
+      const { record, index } = match;
       // A replay of an obsolete pending alias must not replace its posted successor.
       if (
         direct &&
@@ -372,24 +404,26 @@ export function applyTransactionSync(
         !record.providerTransactionIds.includes(fact.pendingTransactionId)
       )
         record.providerTransactionIds.push(fact.pendingTransactionId);
+      indexAliases(record, index);
       continue;
     }
 
     const id = `plaid:${encodeURIComponent(namespace)}:${encodeURIComponent(fact.providerTransactionId)}`;
-    const candidates =
-      !fact.pending && !fact.pendingTransactionId
-        ? records.filter(
+    let candidates: StoredImport[] = [];
+    if (!fact.pending && !fact.pendingTransactionId) {
+      // All pending facts have been applied. Later postings can only retire
+      // candidates, so keep record order and check their current status.
+      pendingMatches ??= indexPending(records, namespace);
+      if (pendingMatches.size) {
+        const group = pendingMatches.get(pendingMatchKey(fact));
+        candidates =
+          group?.filter(
             (candidate) =>
-              candidate.namespace === namespace &&
               candidate.current.pending &&
-              candidate.current.providerAccountId === fact.providerAccountId &&
-              Math.sign(candidate.current.amountCents) ===
-                Math.sign(fact.amountCents) &&
-              merchantKey(candidate.current) !== "" &&
-              merchantKey(candidate.current) === merchantKey(fact) &&
               withinPostingWindow(candidate.current, fact),
-          )
-        : [];
+          ) ?? [];
+      }
+    }
     const created: StoredImport = {
       id,
       namespace,
@@ -404,6 +438,7 @@ export function applyTransactionSync(
       history: [{ kind: "added", before: null, after: fact }],
     };
     records.push(created);
+    indexAliases(created, records.length - 1);
     if (candidates.length) {
       reviewItems.push({
         key: `pending-match:${namespace}:${fact.providerTransactionId}`,
@@ -417,7 +452,7 @@ export function applyTransactionSync(
   }
 
   for (const removed of delta.removed) {
-    const record = findAlias(removed.providerTransactionId);
+    const record = aliases.get(removed.providerTransactionId)?.record;
     if (
       !record ||
       record.removed ||
@@ -444,11 +479,19 @@ export function applyTransactionSync(
     });
   }
 
-  const changes = records.flatMap((record): ImportChange[] => {
+  const changes = records.flatMap((record, index): ImportChange[] => {
     const before = original.get(record.id) ?? null;
-    return before && JSON.stringify(before) === JSON.stringify(record)
-      ? []
-      : [{ logicalTransactionId: record.id, before, after: record }];
+    if (before) {
+      // Every update appends history except marking a conflict for review.
+      // Duplicate logical IDs still compare against the last original by ID.
+      const unchanged =
+        before === existing[index]
+          ? before.history.length === record.history.length &&
+            before.matchStatus === record.matchStatus
+          : JSON.stringify(before) === JSON.stringify(record);
+      if (unchanged) return [];
+    }
+    return [{ logicalTransactionId: record.id, before, after: record }];
   });
   return { records, changes, reviewItems };
 }
