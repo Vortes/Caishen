@@ -1,4 +1,3 @@
-import { clerk, setupClerkTestingToken } from "@clerk/testing/playwright";
 import type { Page } from "@playwright/test";
 import { connectSettlementBank } from "./bank-link-fixture";
 import { connectPartner } from "./partner-household";
@@ -28,7 +27,6 @@ async function openSettlement(page: Page, person: string, payee: string) {
 
 test("matched bank payments open on the second click and one confirmation persists in both people's ledgers", async ({
   page,
-  browser,
   budget,
   budgets,
   baseURL,
@@ -40,20 +38,7 @@ test("matched bank payments open on the second click and one confirmation persis
     budgets,
     partnerName: "Alex",
   });
-  const context = await browser.newContext({
-    baseURL,
-    reducedMotion: "reduce",
-    timezoneId: "America/Los_Angeles",
-    locale: "en-US",
-  });
-  try {
-    const partner = await context.newPage();
-    await setupClerkTestingToken({ page: partner });
-    await partner.goto(shellPath);
-    await clerk.signIn({ page: partner, emailAddress: identity.email });
-    await expect(
-      partner.getByRole("heading", { name: "Plan", exact: true }),
-    ).toBeVisible();
+  await budgets.asPartner(identity, async (partner) => {
     const date = new Intl.DateTimeFormat("en-CA", {
       timeZone: "America/Los_Angeles",
       year: "numeric",
@@ -119,7 +104,5 @@ test("matched bank payments open on the second click and one confirmation persis
       await expect(transactionRow(who, payee)).toHaveCount(1);
       await expect(accountBalance(who)).toHaveText(balance);
     }
-  } finally {
-    await context.close();
-  }
+  });
 });

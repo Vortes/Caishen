@@ -1,5 +1,4 @@
-import { clerk, setupClerkTestingToken } from "@clerk/testing/playwright";
-import type { Browser, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { connectPartner } from "./partner-household";
 import { expect, shellPath, test } from "./shell-fixture";
 import { entries, openRegister, saved, transactionRow } from "./shell-controls";
@@ -72,40 +71,9 @@ test("one click outside an open transaction leaves it, unless it has changes", a
   await expect(startingBalance).not.toHaveAttribute("aria-current", "true");
 });
 
-// A browser of the partner's own, signed in, on a screen wide enough for
-// the Memo column.
-async function asPartner(
-  browser: Browser,
-  baseURL: string | undefined,
-  email: string,
-  journey: (partner: Page) => Promise<void>,
-) {
-  const context = await browser.newContext({
-    baseURL,
-    reducedMotion: "reduce",
-    timezoneId: "America/Los_Angeles",
-    locale: "en-US",
-    viewport: { width: 1440, height: 1000 },
-  });
-  try {
-    const partner = await context.newPage();
-    await setupClerkTestingToken({ page: partner });
-    await partner.goto(shellPath);
-    await clerk.signIn({ page: partner, emailAddress: email });
-    await expect(
-      partner.getByRole("heading", { name: "Plan", exact: true }),
-    ).toBeVisible();
-    await journey(partner);
-  } finally {
-    await context.close();
-  }
-}
-
 test("a shared purchase's memo is the partners' to edit, and both see it", async ({
   page,
-  browser,
   budgets,
-  baseURL,
 }) => {
   test.setTimeout(180_000);
   const budget = await budgets.open(page);
@@ -116,7 +84,7 @@ test("a shared purchase's memo is the partners' to edit, and both see it", async
   });
 
   // Jordan pays for parking that's all yours, with a note on it.
-  await asPartner(browser, baseURL, jordan.email, async (partner) => {
+  await budgets.asPartner(jordan, async (partner) => {
     await partner
       .getByRole("button", { name: "Add account", exact: true })
       .click();
@@ -184,7 +152,7 @@ test("a shared purchase's memo is the partners' to edit, and both see it", async
   await expect(entry).toContainText("Garage on 5th, two hours");
 
   // Jordan sees your edit on their purchase.
-  await asPartner(browser, baseURL, jordan.email, async (partner) => {
+  await budgets.asPartner(jordan, async (partner) => {
     await openRegister(partner, "Jordan checking");
     await expect(transactionRow(partner, "Platinum Parking")).toContainText(
       "Garage on 5th, two hours",

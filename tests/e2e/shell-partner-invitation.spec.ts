@@ -38,7 +38,7 @@ test("an invitation sent from Settings becomes a shared budget for someone new",
 
   // Back on the link, signed in: the card waits for a tap, then for ink.
   await expect(partner).toHaveURL(new RegExp(`${path}$`));
-  const userId = await budgets.claim(email);
+  const userId = await budgets.claim(partner, email);
   await partner
     .getByRole("img", { name: "Caishen sent you something" })
     .click();

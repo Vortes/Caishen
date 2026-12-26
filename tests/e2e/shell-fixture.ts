@@ -54,6 +54,7 @@ export type TestBudget = {
   date: string;
   purchaseId: string;
 };
+type Identity = Pick<TestBudget, "userId" | "email">;
 export type Budgets = {
   open: (page: Page, options?: BudgetOptions) => Promise<TestBudget>;
   acceptInvitation: (
@@ -65,9 +66,13 @@ export type Budgets = {
   // Reserve an address before sending an invitation.
   newcomer: () => Promise<string>;
   // Marks the account signed up with `email` as this run's, for cleanup.
-  claim: (email: string) => Promise<string>;
+  claim: (page: Page, email: string) => Promise<string>;
   syncProfile: (userId: string) => Promise<void>;
-  signIn: (page: Page, budget: TestBudget) => Promise<void>;
+  signIn: (page: Page, identity: Identity) => Promise<void>;
+  asPartner: (
+    identity: Identity,
+    visit: (page: Page) => Promise<void>,
+  ) => Promise<void>;
   signOut: (page: Page) => Promise<void>;
 };
 
@@ -131,16 +136,35 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
     };
     const calendar = calendarAt(new Date());
     const { month } = calendar;
-    const signIn = async (page: Page, budget: TestBudget) => {
-      await setupClerkTestingToken({ page });
-      await clerk.signIn({ page, emailAddress: budget.email });
-      await waitForPlan(page, budget);
+    // Clerk's email sign-in looks the user up again. Its search index may
+    // not include a user we just created. Use the same ticket flow by ID.
+    const authenticate = async (page: Page, { email, userId }: Identity) => {
+      if (
+        !journal.identities.some(
+          (entry) => entry.email === email && entry.userId === userId,
+        )
+      )
+        throw new Error("Refusing to sign in outside this E2E run.");
+      await clerk.loaded({ page });
+      const { token } = await auth.signInTokens.createSignInToken({
+        userId,
+        expiresInSeconds: 300,
+      });
+      await clerk.signIn({
+        page,
+        signInParams: { strategy: "ticket", ticket: token },
+      });
+      await page.waitForFunction((id) => window.Clerk?.user?.id === id, userId);
     };
-    const waitForPlan = async (page: Page, budget: TestBudget) => {
+    const waitForPlan = async (page: Page) => {
       await expect(
         page.getByRole("heading", { name: "Plan", exact: true }),
       ).toBeVisible();
-      await showMonth(page, budget.month);
+      await showMonth(page, month);
+    };
+    const signIn = async (page: Page, identity: Identity) => {
+      await authenticate(page, identity);
+      await waitForPlan(page);
     };
     const signOut = async (page: Page) => {
       await clerk.signOut({ page, signOutOptions: { redirectUrl: shellPath } });
@@ -150,6 +174,8 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
     const setupPage = () =>
       browser.newPage({
         baseURL,
+        reducedMotion: "reduce",
+        viewport: { width: 1440, height: 1000 },
         timezoneId: "America/Los_Angeles",
         locale: "en-US",
       });
@@ -169,7 +195,7 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
       await deliverClerkProfile(journeyContext.request, user);
       await setupClerkTestingToken({ page });
       await page.goto(shellPath);
-      await clerk.signIn({ page, emailAddress: email });
+      await authenticate(page, { email, userId: user.id });
       await expect(
         page.getByRole("heading", {
           name: "Welcome. Let’s set up your budget.",
@@ -301,13 +327,33 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
       await provide({
         signIn,
         signOut,
+        asPartner: async (identity, visit) => {
+          const page = await setupPage();
+          try {
+            await setupClerkTestingToken({ page });
+            await page.goto(shellPath);
+            await signIn(page, identity);
+            await visit(page);
+          } finally {
+            await page.close();
+          }
+        },
         syncProfile,
         newcomer: () => journal.reserveIdentity(),
-        claim: async (email) => {
-          const [user] = (
-            await auth.users.getUserList({ emailAddress: [email], limit: 2 })
-          ).data;
-          if (!user) throw new Error("The newcomer's account wasn't created.");
+        claim: async (page, email) => {
+          if (
+            !journal.identities.some(
+              (entry) => entry.email === email && !entry.userId,
+            )
+          )
+            throw new Error("No outstanding reservation for this address.");
+          await page.waitForFunction(() => !!window.Clerk?.user);
+          const userId = await page.evaluate(() => window.Clerk.user!.id);
+          const user = await auth.users.getUser(userId);
+          if (user.primaryEmailAddress?.emailAddress !== email)
+            throw new Error(
+              "The signed-up user does not match the invitation.",
+            );
           await auth.users.updateUserMetadata(user.id, {
             privateMetadata: { caishenE2ERun: journal.runId },
           });
@@ -319,7 +365,7 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
           // session or saved auth state is needed to open the budget.
           const budget = await seed(page, options);
           await page.goto(shellPath);
-          await waitForPlan(page, budget);
+          await waitForPlan(page);
           return budget;
         },
         create: async (options) => {

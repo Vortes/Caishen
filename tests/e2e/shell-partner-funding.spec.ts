@@ -1,4 +1,3 @@
-import { clerk, setupClerkTestingToken } from "@clerk/testing/playwright";
 import type { Page } from "@playwright/test";
 import { connectPartner } from "./partner-household";
 import { expect, shellPath, test } from "./shell-fixture";
@@ -39,9 +38,7 @@ async function sharePurchase(
 
 test("what's still to fund for your partner is set aside by categorizing their purchases and assigning the rest", async ({
   page,
-  browser,
   budgets,
-  baseURL,
 }) => {
   test.setTimeout(180_000);
   // $1,000.00 in checking, $200.00 in Groceries, and Parking to fill.
@@ -52,20 +49,7 @@ test("what's still to fund for your partner is set aside by categorizing their p
     partnerName: "Jordan",
   });
 
-  const context = await browser.newContext({
-    baseURL,
-    reducedMotion: "reduce",
-    timezoneId: "America/Los_Angeles",
-    locale: "en-US",
-  });
-  try {
-    const partner = await context.newPage();
-    await setupClerkTestingToken({ page: partner });
-    await partner.goto(shellPath);
-    await clerk.signIn({ page: partner, emailAddress: identity.email });
-    await expect(
-      partner.getByRole("heading", { name: "Plan", exact: true }),
-    ).toBeVisible();
+  await budgets.asPartner(identity, async (partner) => {
     await partner
       .getByRole("button", { name: "Add account", exact: true })
       .click();
@@ -78,9 +62,7 @@ test("what's still to fund for your partner is set aside by categorizing their p
     await openRegister(partner, "Jordan checking");
     await sharePurchase(partner, budget.date, "Platinum Parking", "71");
     await sharePurchase(partner, budget.date, "Trader Joe’s", "33.42");
-  } finally {
-    await context.close();
-  }
+  });
 
   await page.goto(shellPath);
   await expect(
