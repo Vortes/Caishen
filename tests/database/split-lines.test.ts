@@ -2,13 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { Command } from "../../src/domain/engine";
-import type { WireRow } from "../../src/domain/rows";
 import { PrismaClient } from "../../src/generated/prisma";
 import {
   createDatabaseCaller as createCaller,
-  databaseClientBuild,
+  pullAll,
+  deleteWorkspaces,
 } from "./fixtures";
-import { ObservedRevision } from "../../src/server/api/trpc";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
 
 // Split transactions saved through budget.execute and read back the way a
@@ -20,33 +19,16 @@ const month = "2026-10";
 const api = createCaller({
   db,
   userId,
-  headers: new Headers(),
-  revision: new ObservedRevision(),
 });
 
 test.after(async () => {
-  const memberships = await db.workspaceMember.findMany({
-    where: { clerkUserId: userId },
-  });
-  await db.workspace.deleteMany({
-    where: { id: { in: memberships.map((member) => member.workspaceId) } },
-  });
+  await deleteWorkspaces(db, [userId]);
   await db.user.deleteMany({ where: { clerkUserId: userId } });
   await db.$disconnect();
 });
 
 async function linesFrom(since: number | null) {
-  const rows: WireRow[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await api.sync.pull({
-      since,
-      cursor,
-      clientBuild: databaseClientBuild,
-    });
-    rows.push(...page.rows);
-    cursor = page.nextCursor;
-  } while (cursor);
+  const { rows } = await pullAll(api, since);
   return rows
     .filter((row) => row.table === "transactionLine")
     .map((row) => [row.id, row.deleted, row.data]);

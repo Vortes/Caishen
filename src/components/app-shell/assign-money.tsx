@@ -2,7 +2,7 @@
 
 import { ZapIcon } from "lucide-react";
 import { useEffect, useState, type ReactElement } from "react";
-import { readAmount, sameAmount } from "~/components/budget/amount";
+import { sameAmount } from "~/components/budget/amount";
 import { newId } from "~/components/budget/format";
 import { AmountInput } from "~/components/ui/amount-input";
 import { Button } from "~/components/ui/button";
@@ -14,15 +14,18 @@ import {
   optionAmount,
   type AutoAssignOption,
 } from "~/domain/auto-assign";
-import type { Command } from "~/domain/engine";
 import { money, type Category } from "./model";
 import {
   Destination,
+  moveAmount,
+  moveCommand,
+  moveOptions,
   READY_TO_ASSIGN,
   useMoveMoney,
   type Option,
 } from "./move-money";
 import { useShellData } from "./shell-data";
+import { useHoldOpen } from "./use-hold-open";
 import styles from "./assign-money.module.css";
 
 // YNAB's Assign popover on the Ready to Assign card. Manual moves an amount
@@ -42,7 +45,7 @@ export function AssignMoneyPopover({ children }: { children: ReactElement }) {
     }
   }, []);
   const { holdOpen } = useMoveMoney();
-  useEffect(() => (open ? holdOpen() : undefined), [open, holdOpen]);
+  useHoldOpen(open, holdOpen);
   return (
     <Popover
       label={readyToAssign < 0 ? "Fix overassigned money" : "Assign money"}
@@ -91,23 +94,10 @@ function ManualForm({ onDone }: { onDone: () => void }) {
     field: "amount" | "from" | "to" | "form";
     message: string;
   } | null>(null);
-  const reading = readAmount(amount);
+  const reading = moveAmount(amount);
   const cents = reading.ok ? reading.cents : NaN;
 
-  const all: Option[] = [
-    {
-      id: READY_TO_ASSIGN,
-      name: "Ready to Assign",
-      group: "Inflow",
-      available: readyToAssign,
-    },
-    ...categories.map(({ id, name, group, available }) => ({
-      id,
-      name,
-      group,
-      available,
-    })),
-  ];
+  const all = moveOptions(categories, readyToAssign);
   // Money can only come from somewhere that holds it.
   const fromOptions = all.filter(
     (option) =>
@@ -121,10 +111,6 @@ function ManualForm({ onDone }: { onDone: () => void }) {
   const submit = () => {
     if (!reading.ok) {
       setError({ field: "amount", message: reading.message });
-      return;
-    }
-    if (!(cents > 0)) {
-      setError({ field: "amount", message: "Enter an amount above zero." });
       return;
     }
     const source = named(from);
@@ -150,37 +136,8 @@ function ManualForm({ onDone }: { onDone: () => void }) {
       });
       return;
     }
-    // Ready to Assign on either side is
-    // an assignment, negative when money goes back; two categories are a
-    // cover from one to the other.
-    const id = newId();
-    const command: Command =
-      source.id === READY_TO_ASSIGN
-        ? {
-            type: "assign",
-            id,
-            categoryId: target.id,
-            month: month.key,
-            amount: cents,
-          }
-        : target.id === READY_TO_ASSIGN
-          ? {
-              type: "assign",
-              id,
-              categoryId: source.id,
-              month: month.key,
-              amount: -cents,
-            }
-          : {
-              type: "cover",
-              id,
-              fromCategoryId: source.id,
-              toCategoryId: target.id,
-              month: month.key,
-              amount: cents,
-            };
     const blocked = move(
-      command,
+      moveCommand(source, target, month.key, cents),
       source.id === READY_TO_ASSIGN
         ? `Assigned ${money(cents)} to ${target.name}`
         : `Moved ${money(cents)} from ${source.name} to ${target.name}`,
@@ -252,7 +209,7 @@ function ManualForm({ onDone }: { onDone: () => void }) {
 
 // YNAB's grouping: what's needed, what history suggests, and what frees
 // money up.
-const autoGroups: [AutoAssignOption, string][][] = [
+export const autoGroups: [AutoAssignOption, string][][] = [
   [["underfunded", "Underfunded"]],
   [
     ["assigned-last-month", "Assigned last month"],

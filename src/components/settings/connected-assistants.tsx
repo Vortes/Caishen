@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Button } from "~/components/ui/button";
+import { useCopyText } from "~/components/ui/use-copy-text";
 import { Select } from "~/components/ui/select";
 import { Skeleton } from "~/components/ui/skeleton";
 import {
@@ -24,7 +25,6 @@ const ACCESS = [
 const DAY: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
 const day = (at: Date) => at.toLocaleDateString("en-US", DAY);
 
-// AI assistants the user signed in to Caishen, and what each may do.
 export function ConnectedAssistants() {
   const assistants = api.assistants.list.useQuery();
   return (
@@ -33,7 +33,7 @@ export function ConnectedAssistants() {
       intro="AI assistants like Claude or ChatGPT that you’ve signed in to Caishen. They work in your budget only when you ask them to."
     >
       <ConnectorAddress />
-      {assistants.isPending ? (
+      {assistants.isPending && (
         <>
           <SettingsDivider />
           <SettingRow
@@ -41,11 +41,26 @@ export function ConnectedAssistants() {
             description={<Skeleton width={160} />}
           />
         </>
-      ) : (
-        assistants.data?.map((assistant) => (
-          <AssistantRow key={assistant.id} assistant={assistant} />
-        ))
       )}
+      {assistants.error && (
+        <>
+          <SettingsDivider />
+          <SettingRow
+            label="Assistant access"
+            error="Couldn’t load connected assistants."
+          >
+            <Button
+              disabled={assistants.isFetching}
+              onClick={() => void assistants.refetch()}
+            >
+              Try again
+            </Button>
+          </SettingRow>
+        </>
+      )}
+      {assistants.data?.map((assistant) => (
+        <AssistantRow key={assistant.id} assistant={assistant} />
+      ))}
     </SettingsSection>
   );
 }
@@ -56,13 +71,7 @@ function ConnectorAddress() {
   const [address] = useState(() =>
     typeof window === "undefined" ? null : `${window.location.origin}/mcp`,
   );
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(timer);
-  }, [copied]);
+  const { copy, status } = useCopyText(address);
   return (
     <SettingRow
       label="Connect an assistant"
@@ -72,22 +81,14 @@ function ConnectorAddress() {
           <span translate="no">{address ?? "…"}</span>, then sign in.
         </>
       }
-      error={error}
+      error={
+        status === "failed"
+          ? "Couldn’t copy. Select the address and copy it instead."
+          : null
+      }
     >
-      <Button
-        disabled={!address}
-        onClick={async () => {
-          if (!address) return;
-          setError(null);
-          try {
-            await navigator.clipboard.writeText(address);
-            setCopied(true);
-          } catch {
-            setError("Couldn’t copy. Select the address and copy it instead.");
-          }
-        }}
-      >
-        {copied ? "Copied" : "Copy address"}
+      <Button disabled={!address || status === "copying"} onClick={copy}>
+        {status === "copied" ? "Copied" : "Copy address"}
       </Button>
     </SettingRow>
   );

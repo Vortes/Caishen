@@ -230,10 +230,12 @@ test("an operator key goes in at the caret, and leaving gives the result", async
   onCoarsePointer();
   const user = userEvent.setup();
   render(<Amount />);
-  await user.type(amount(), "84.20");
+  await user.type(amount(), "84.203");
+  amount().setSelectionRange(5, 5);
 
   await user.click(screen.getByRole("button", { name: "Divide by" }));
-  await user.keyboard("3");
+  expect(amount().selectionStart).toBe(6);
+  expect(amount().selectionEnd).toBe(6);
   expect(amount().value).toBe("84.20÷3");
 
   await user.click(screen.getByRole("button", { name: "Next" }));

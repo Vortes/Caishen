@@ -1,19 +1,9 @@
 import { screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
-import { findToast, renderShell, sent } from "./shell-harness";
-
-// Adding a category in a group the plan doesn't have yet, from a
-// transaction's Category field, without going back to the plan.
+import { findToast, openTransaction, renderShell, sent } from "./shell-harness";
 
 async function addCategoryForm(shell: Awaited<ReturnType<typeof renderShell>>) {
-  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
-  await shell.user.click(
-    screen.getByRole("button", { name: "Add transaction" }),
-  );
-  await shell.user.keyboard("{Escape}");
-  const transaction = within(
-    screen.getByRole("form", { name: "New transaction" }),
-  );
+  const transaction = within(await openTransaction(shell.user));
   const category = transaction.getByRole("combobox", { name: "Category" });
   await shell.user.click(category);
   await shell.user.type(category, "Dog walker");
@@ -64,17 +54,31 @@ test("a category in a new group is added from the Category field in one command"
 });
 
 test("a new group goes back to the group list with the group it had, by × or a fresh Backspace", async () => {
-  const shell = await renderShell();
+  const shell = await renderShell({
+    seedCommands: [
+      {
+        type: "category.add",
+        id: "rent",
+        categoryId: "rent",
+        name: "Rent",
+        group: "Housing",
+      },
+    ],
+  });
   const { form } = await addCategoryForm(shell);
   const back = async () =>
     form.findByRole("combobox", { name: "Category group" });
+  const initial = await back();
+  expect(initial).toHaveProperty("value", "Everyday");
+  await shell.user.clear(initial);
+  await shell.user.keyboard("Housing{Enter}");
 
   await nameNewGroup(shell, "Pets");
   await shell.user.click(
     form.getByRole("button", { name: "Back to existing groups" }),
   );
   let group = await back();
-  expect(group).toHaveProperty("value", "Everyday");
+  expect(group).toHaveProperty("value", "Housing");
   expect(document.activeElement).toBe(group);
 
   // Holding Backspace empties the name and stops there.
@@ -86,7 +90,7 @@ test("a new group goes back to the group list with the group it had, by × or a 
   // A fresh press in the empty field goes back.
   await shell.user.keyboard("{Backspace}");
   group = await back();
-  expect(group).toHaveProperty("value", "Everyday");
+  expect(group).toHaveProperty("value", "Housing");
   expect(form.getByRole("button", { name: "Add category" })).toBeTruthy();
   expect(shell.execute).not.toHaveBeenCalled();
 });

@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
-  bookSchema,
-  closePartnerLedger,
   createBook,
   execute,
   personalLedger,
@@ -24,53 +21,16 @@ import {
   type WireRow,
 } from "../../src/domain/rows";
 import { rowDataSchemas, rowIssues } from "../../src/domain/row-schemas";
-import { buildDevelopmentSeed } from "../../src/server/dev/seed-scenarios";
-import { buildCommandCorpus } from "./fixtures/command-corpus";
+import { storedBook } from "../change-set-oracle";
+import { buildRowBooks } from "./fixtures/row-books";
 import { monthAfter, syntheticBook } from "./fixtures/synthetic-book";
 
 // Stored JSON has no undefined fields, so comparisons go through JSON.
 const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
-// What rows hold of a book: everything but the audit, with assignments
-// folded.
-function stored(book: Book): Book {
-  const copy = json(book);
-  for (const budget of Object.values(copy.budgets))
-    budget.assignments = foldAssignments(budget.assignments);
-  copy.audit = [];
-  return json(copy);
-}
-
-const corpus = buildCommandCorpus();
-const seed = buildDevelopmentSeed({
-  userId: "alex",
-  partnerId: "jordan",
-  asOf: "2026-10-21",
-});
-const sample = bookSchema.parse(
-  JSON.parse(
-    readFileSync(
-      new URL("./fixtures/every-stored-value-book.json", import.meta.url),
-      "utf8",
-    ),
-  ),
-);
+const { books: sharedBooks, seed, sample, corpus } = buildRowBooks();
 const books: [string, Book][] = [
-  ["development seed", seed.book],
-  ["stored sample", sample],
-  ...corpus.steps.map((step, index): [string, Book] => [
-    `corpus step ${index + 1} (${step.command.type})`,
-    step.after,
-  ]),
-  [
-    "a budget after its partnership ended",
-    closePartnerLedger(corpus.book, "alex", {
-      id: "parted",
-      name: "Jordan",
-      at: "2026-10-28T12:00:00.000Z",
-      by: "jordan",
-    }),
-  ],
+  ...sharedBooks,
   ...[1, 2].map((value): [string, Book] => [
     `edge ${value}`,
     syntheticBook({
@@ -89,7 +49,11 @@ void test("every book round-trips through rows", () => {
   for (const [name, book] of books) {
     const rows = bookToRows(book);
     for (const row of rows) filled.add(row.table);
-    assert.deepStrictEqual(json(rowsToBook(rows)), stored(book), name);
+    assert.deepStrictEqual(
+      json(rowsToBook(rows)),
+      json(storedBook(book)),
+      name,
+    );
     assert.ok(
       rows.every((row) => !row.deleted && row.revision === 0),
       name,
@@ -106,15 +70,12 @@ void test("every book round-trips through rows", () => {
 
 void test("rows keep each collection's order in explicit sort columns", () => {
   const rows = bookToRows(corpus.book);
-  const of = (table: WireRow["table"]) =>
-    rows.filter((row) => row.table === table).map((row) => row.data!);
   // Groups are listed newest first; their sort counts up from the oldest.
   assert.deepStrictEqual(corpus.book.budgets.alex!.groups, ["Fun", "Bills"]);
   assert.deepStrictEqual(
-    of("categoryGroup").map((group) => [
-      (group as { name: string }).name,
-      (group as { sort: number }).sort,
-    ]),
+    rows
+      .filter((row) => row.table === "categoryGroup")
+      .map(({ data }) => [data?.name, data?.sort]),
     [
       ["Fun", 1],
       ["Bills", 0],
@@ -127,7 +88,10 @@ void test("rows keep each collection's order in explicit sort columns", () => {
   );
   // Rows given in any order build the same book.
   const shuffled = [...rows].reverse();
-  assert.deepStrictEqual(json(rowsToBook(shuffled)), stored(corpus.book));
+  assert.deepStrictEqual(
+    json(rowsToBook(shuffled)),
+    json(storedBook(corpus.book)),
+  );
 });
 
 void test("stored standing rules still read and are left out of every budget", () => {
@@ -178,6 +142,20 @@ void test("assignments fold to one per month and category, summing their amounts
   assert.equal(assignments[0]!.amount, 100);
 });
 
+void test("rows keep the original assignment IDs on both sides of overspending coverage", () => {
+  const assignments = bookToRows(sample).filter(
+    (row) => row.table === "assignment",
+  );
+  const dining = assignments.find((row) => row.id === "alex/dining/2026-10");
+  const emergency = assignments.find(
+    (row) => row.id === "alex/emergency/2026-10",
+  );
+  assert.equal(dining?.data?.id, "dev-seed:235");
+  assert.equal(dining?.data?.amount, 48_479);
+  assert.equal(emergency?.data?.id, "dev-seed:243");
+  assert.equal(emergency?.data?.amount, 26_521);
+});
+
 void test("row ids join key parts unambiguously", () => {
   for (const parts of [
     ["alex", "card:visa"],
@@ -198,7 +176,7 @@ void test("a partner's personal ledger from rows equals the one built from the h
       const ledger = rowsToPersonalLedger(visible, userId);
       assert.deepStrictEqual(
         json(ledger),
-        json(personalLedger(stored(book), userId)),
+        json(personalLedger(storedBook(book), userId)),
         `${name}, ${userId}`,
       );
       // The browser's rows rebuild the same ledger.
@@ -247,16 +225,23 @@ void test("a partner's browser rows hold none of the other partner's budget", ()
   const rows = bookToRows(corpus.book).filter((row) =>
     rowVisibleTo(row, "jordan"),
   );
+  assert.ok(rows.some((row) => row.table === "account"));
+  assert.ok(rows.some((row) => row.table === "partnerEntry"));
+  const shared = [
+    "member",
+    "partnerEntry",
+    "partnerSettlement",
+    "partnerRequest",
+  ];
+  for (const row of rows) {
+    if (shared.includes(row.table)) continue;
+    assert.equal(rowKeyParts(row.id)[0], "jordan", row.id);
+    assert.ok(row.data && "userId" in row.data, row.id);
+    assert.equal(row.data.userId, "jordan", row.id);
+  }
   const text = JSON.stringify(rows);
   for (const secret of ["Checking", "Savings", "Visa", "Brokerage", "car-loan"])
     assert.ok(!text.includes(secret), secret);
-  assert.ok(
-    rows.every(
-      (row) =>
-        !["budgetSettings", "transaction", "account"].includes(row.table) ||
-        rowKeyParts(row.id)[0] === "jordan",
-    ),
-  );
 });
 
 void test("rows sharing an id are refused rather than silently merged", () => {
@@ -333,9 +318,12 @@ void test("a split transaction stores each line as its own row and reads back wh
       ],
     ],
   );
-  const transaction = rows.find((row) => row.table === "transaction")!;
-  assert.equal("lines" in transaction.data!, false);
-  assert.deepStrictEqual(json(rowsToBook(rows)), stored(book));
+  const transaction = rows.find(
+    (row) => row.table === "transaction" && row.id === "alan/costco",
+  );
+  assert.ok(transaction?.data);
+  assert.equal("lines" in transaction.data, false);
+  assert.deepStrictEqual(json(rowsToBook(rows)), json(storedBook(book)));
   assert.deepStrictEqual(
     rows.filter((row) => rowIssues(row) !== null),
     [],

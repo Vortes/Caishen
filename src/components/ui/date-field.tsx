@@ -8,49 +8,30 @@ import {
   type KeyboardEvent,
   type Ref,
 } from "react";
-import { Calendar, type CalendarHandle } from "./calendar";
+import { isCalendarDate } from "~/domain/calendar-date";
+import { Calendar, isoDate, type CalendarHandle } from "./calendar";
 import { useFieldControl } from "./field";
 import styles from "./field.module.css";
 import { IconButton } from "./icon-button";
 import { Popover } from "./popover";
 import { useOpenState } from "./surface";
+import { useMergedRef } from "./use-merged-ref";
 
-// What a form can ask of the date field once it's on screen.
 export type DateFieldHandle = {
   // Moves focus to the chosen day, now or as soon as the calendar mounts.
   focusCalendar: () => void;
 };
 
-const pad = (value: number) => String(value).padStart(2, "0");
-const iso = (year: number, month: number, day: number) =>
-  `${year}-${pad(month)}-${pad(day)}`;
-
-function parts(date: string) {
-  const [year, month, day] = date.split("-").map(Number);
-  return { year: year!, month: month!, day: day! };
-}
-
-function daysIn(year: number, month: number) {
-  return new Date(Date.UTC(year, month, 0)).getUTCDate();
-}
-
-function isDate(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const { year, month, day } = parts(value);
-  return month >= 1 && month <= 12 && day >= 1 && day <= daysIn(year, month);
-}
-
 // Shown as MM/DD/YYYY, like the rest of a US register.
 function formatDate(date: string) {
-  if (!isDate(date)) return date;
-  const { year, month, day } = parts(date);
-  return `${pad(month)}/${pad(day)}/${year}`;
+  if (!isCalendarDate(date)) return date;
+  const [year, month, day] = date.split("-");
+  return `${month}/${day}/${year}`;
 }
 
 // The short form a register row shows, "Nov 2".
 const shortDate = (date: string) => {
-  const { year, month, day } = parts(date);
-  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("en-US", {
+  return new Date(`${date}T00:00:00Z`).toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
     timeZone: "UTC",
@@ -61,18 +42,18 @@ const shortDate = (date: string) => {
 // rewritten mid-word; on blur a missing or two-digit year is filled in.
 function parseDate(text: string, today: string, finished: boolean) {
   const value = text.trim();
-  if (isDate(value)) return value;
+  if (isCalendarDate(value)) return value;
   const match = finished
     ? /^(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2}|\d{4}))?$/.exec(value)
     : /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(value);
   if (!match) return null;
   const year = !match[3]
-    ? parts(today).year
+    ? Number(today.slice(0, 4))
     : match[3].length === 2
       ? 2000 + Number(match[3])
       : Number(match[3]);
-  const date = iso(year, Number(match[1]), Number(match[2]));
-  return isDate(date) ? date : null;
+  const date = isoDate(year, Number(match[1]), Number(match[2]));
+  return isCalendarDate(date) ? date : null;
 }
 
 // A date in a Field: typed as MM/DD/YYYY, or picked from a calendar that
@@ -131,19 +112,20 @@ export function DateField({
   // as the field holds a date again, or nothing.
   const unreadable = useRef(false);
   useEffect(() => {
-    if (unreadable.current && (isDate(value) || !value.trim())) {
+    if (unreadable.current && (isCalendarDate(value) || !value.trim())) {
       unreadable.current = false;
       report(null);
     }
   }, [value, report]);
   const [open, setOpen] = useOpenState(controlled, onOpenChange);
   const input = useRef<HTMLInputElement | null>(null);
+  const mergedRef = useMergedRef(input, inputRef);
   const trigger = useRef<HTMLButtonElement>(null);
   const calendar = useRef<CalendarHandle>(null);
   // Where focus was when the calendar was asked to take it, until it mounts.
   const pending = useRef<Element | null>(null);
   const calendarId = `${field.id}-calendar`;
-  const chosen = isDate(value) ? value : null;
+  const chosen = isCalendarDate(value) ? value : null;
   const locked = Boolean(readOnly) || Boolean(disabled);
   const shown = !locked && open;
   const fine = () => window.matchMedia("(pointer: fine)").matches;
@@ -240,10 +222,7 @@ export function DateField({
             </span>
           )}
           <input
-            ref={(element) => {
-              input.current = element;
-              assign(inputRef, element);
-            }}
+            ref={mergedRef}
             id={field.id}
             name={name}
             role="combobox"
@@ -345,9 +324,4 @@ export function DateField({
       </div>
     </Popover>
   );
-}
-
-function assign<T>(ref: Ref<T> | undefined, value: T | null) {
-  if (typeof ref === "function") ref(value);
-  else if (ref) ref.current = value;
 }

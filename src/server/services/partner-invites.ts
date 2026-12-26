@@ -158,7 +158,7 @@ async function limitInvitationEmails(db: Database, userId: string) {
     });
 }
 
-// Emails the invitation, keyed so a retried request doesn't send it twice.
+// The same invitation and email count give retries the same Resend key.
 async function emailInvitation(
   invitation: {
     id: string;
@@ -209,7 +209,7 @@ export async function sendPartnerInvitation(
   input: {
     email: string;
     washi: WashiId;
-    signature: { points: { x: number; y: number; t: number }[] }[];
+    signature: z.infer<typeof signatureSchema>;
   },
   dependencies: Partial<InvitationOutbox> = {},
 ) {
@@ -243,7 +243,6 @@ export async function sendPartnerInvitation(
   await limitInvitationEmails(db, userId);
   const id = randomUUID();
   const expiresAt = new Date(Date.now() + INVITATION_DAYS * 86_400_000);
-  // Nothing is saved yet, so the email's count is settled when it is.
   await emailInvitation(
     { id, email, senderName, washi: input.washi, emails: 0 },
     fetcher,
@@ -265,7 +264,7 @@ export async function sendPartnerInvitation(
         email,
         senderName,
         washi: input.washi,
-        signature: input.signature.map((stroke) => ({ points: stroke.points })),
+        signature: input.signature,
         emails: 1,
       },
       select: { id: true },
@@ -366,25 +365,35 @@ export async function openPartnerInvitation(
   const invitation = await db.partnerInvite.findUnique({
     where: { tokenHash: commandHash(token) },
   });
-  if (!invitation?.email) return { status: "invalid", from: null } as const;
+  if (!invitation?.email)
+    return {
+      invitation: { status: "invalid", from: null },
+      newcomer: false,
+    } as const;
   const status = standing(invitation);
   if (status === "used" && userId && invitation.usedBy === userId)
-    return { status: "joined" } as const;
+    return { invitation: { status: "joined" }, newcomer: false } as const;
   if (status !== "live")
-    return { status, from: invitation.senderName } as const;
-  // Someone signed in hears why they can't accept before the card flies.
-  if (userId) {
-    const room = await roomFor(db, userId, invitation);
-    if (room !== "room")
-      return { status: room, from: invitation.senderName } as const;
-  }
+    return {
+      invitation: { status, from: invitation.senderName },
+      newcomer: false,
+    } as const;
+  const room = userId ? await roomFor(db, userId, invitation) : "room";
+  if (room !== "room" && room !== "newcomer")
+    return {
+      invitation: { status: room, from: invitation.senderName },
+      newcomer: false,
+    } as const;
   return {
-    status,
-    id: invitation.id,
-    from: invitation.senderName!,
-    email: invitation.email,
-    washi: washiSchema.parse(invitation.washi),
-    signature: signatureSchema.parse(invitation.signature),
+    invitation: {
+      status,
+      id: invitation.id,
+      from: invitation.senderName!,
+      email: invitation.email,
+      washi: washiSchema.parse(invitation.washi),
+      signature: signatureSchema.parse(invitation.signature),
+    },
+    newcomer: room === "newcomer",
   } as const;
 }
 
@@ -411,7 +420,7 @@ async function roomFor(
   if (!members.some((member) => member.clerkUserId === invitation.createdBy))
     return "left";
   if (members.length >= 2) return "full";
-  return "room";
+  return own ? "room" : "newcomer";
 }
 
 const refuse = (message: string) =>

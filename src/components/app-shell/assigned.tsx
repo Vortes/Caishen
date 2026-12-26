@@ -19,7 +19,9 @@ import {
 import type { Command } from "~/domain/engine";
 import { money, type Category } from "./model";
 import { useShellData } from "./shell-data";
+import { useHoldOpen } from "./use-hold-open";
 import shell from "./shell.module.css";
+import planCell from "./plan-cell.module.css";
 import styles from "./assigned.module.css";
 
 export type AssignMoney = {
@@ -69,7 +71,7 @@ export function AssignedCell({ category }: { category: Category }) {
   const refocus = useRef(false);
   const errorId = useId();
   const editing = editor !== null;
-  useEffect(() => (editing ? holdOpen() : undefined), [editing, holdOpen]);
+  useHoldOpen(editing, holdOpen);
 
   useLayoutEffect(() => {
     if (editing || !refocus.current) return;
@@ -105,7 +107,6 @@ export function AssignedCell({ category }: { category: Category }) {
   }, [failed]);
 
   const open = () => {
-    if (editing) return;
     ready.current = true;
     setEditor({
       base: { month: month.key, assigned: category.assigned },
@@ -161,7 +162,7 @@ export function AssignedCell({ category }: { category: Category }) {
 
   return (
     <div
-      className={`${shell.columns} ${styles.overlay}`}
+      className={`${shell.columns} ${planCell.overlay}`}
       data-editing={editing || undefined}
     >
       <div className={styles.cell} data-optional>
@@ -225,7 +226,7 @@ export function AssignedCell({ category }: { category: Category }) {
           <button
             ref={buttonRef}
             type="button"
-            className={styles.amount}
+            className={`${planCell.amount} ${styles.amount}`}
             aria-label={`${money(category.assigned)} assigned to ${category.name}. Edit assigned amount`}
             onClick={open}
           >

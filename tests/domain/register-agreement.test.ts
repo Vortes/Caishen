@@ -9,6 +9,7 @@ import {
 } from "../../src/components/transactions/transaction-draft";
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { CommandInput } from "./fixtures/command";
 import {
   AccountingError,
   addMember,
@@ -59,14 +60,13 @@ void test("F1: the non-payer and household refuse a share reduction without the 
     });
 });
 
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 function agreementBook() {
   let book = withPeople(
     addMember(createBook("a", "A", "2026-10"), "b", "B", "2026-10"),
   );
   for (const actor of ["a", "b"]) book = withPerson(book, actor, "Employer");
   let sequence = 0;
-  const run = (actor: string, command: WithoutId<Command>) => {
+  const run = (actor: string, command: CommandInput) => {
     book = execute(book, actor, { ...command, id: `matrix-${++sequence}` });
   };
   for (const actor of ["a", "b"]) {
@@ -232,39 +232,83 @@ function agreementBook() {
         balance,
       });
     }
-  return [beforeReconciliation, book];
+  return [beforeReconciliation, book] as const;
 }
 
 void test("register capabilities and UI commands agree across both members' PersonalLedgers and the Book", () => {
   const shapes = new Set<string>();
-  let comparisons = 0;
-  for (const book of agreementBook())
+  const [before, locked] = agreementBook();
+  for (const [book, reconciled] of [
+    [before, undefined],
+    [locked, true],
+  ] as const)
     for (const actor of ["a", "b"]) {
       const ledger = personalLedger(book, actor);
       const view = projectBook(book, actor, "2026-10");
+      const purchase = ledger.budget.transactions.find(
+        (item) => item.id === "purchase",
+      )!;
+      assert.equal(purchase.reconciled, reconciled);
       const agree = (
         command: Command,
         capability: Capability,
         context: string,
       ) => {
         for (const state of [ledger, book]) {
-          if (capability.ok)
-            assert.doesNotThrow(
-              () => executeWithChanges(state, actor, command),
-              context,
-            );
-          else
+          if (!capability.ok) {
             assert.throws(
               () => executeWithChanges(state, actor, command),
               { name: "AccountingError", message: capability.reason },
               context,
             );
+            continue;
+          }
+          const { book: after } = executeWithChanges(state, actor, command);
+          if (command.type === "partner.edit") {
+            assert.equal(
+              after.partnerEntries!.find((item) => item.id === command.entryId)!
+                .share,
+              command.share,
+              context,
+            );
+          } else if (
+            "transactionIds" in command &&
+            command.transactionIds[0] === "purchase"
+          ) {
+            const budget =
+              "budget" in after ? after.budget : after.budgets[actor]!;
+            const saved = budget.transactions.find(
+              (item) => item.id === "purchase",
+            )!;
+            if (command.type === "transaction.approve")
+              assert.equal(saved.reviewed, true, context);
+            if (command.type === "transaction.reject")
+              assert.equal(saved.removed, true, context);
+            if (command.type === "transaction.categorize.batch")
+              assert.equal(saved.categoryId, "other", context);
+          }
         }
-        comparisons++;
       };
       for (const transaction of ledger.budget.transactions) {
         const entry = classifyRegisterEntry(ledger.budget, transaction);
         shapes.add(entry.shape.kind);
+        const { approve, reject, categorize, share } = entry.capabilities;
+        if (transaction === purchase) {
+          assert.ok(approve.ok && reject.ok && categorize.ok);
+          assert.equal(share.mode, "edit");
+        }
+        if (transaction.id === "statement-credit")
+          assert.deepEqual(reject, {
+            ok: false,
+            reason: "This transaction cannot be rejected from the register",
+          });
+        if (transaction.id === "transfer") {
+          assert.deepEqual(categorize, {
+            ok: false,
+            reason: "This transfer does not use a category",
+          });
+          assert.equal(share.mode, "none");
+        }
         const id = `${actor}:${transaction.id}`;
         const common = { id, recordedAt: "2026-10-20T12:00:00Z" };
         const edit = entry.capabilities.edit.ok
@@ -297,7 +341,7 @@ void test("register capabilities and UI commands agree across both members' Pers
             type: "transaction.approve",
             transactionIds: [transaction.id],
           },
-          entry.capabilities.approve,
+          approve,
           `${id}:approve`,
         );
         agree(
@@ -306,7 +350,7 @@ void test("register capabilities and UI commands agree across both members' Pers
             type: "transaction.reject",
             transactionIds: [transaction.id],
           },
-          entry.capabilities.reject,
+          reject,
           `${id}:reject`,
         );
         agree(
@@ -316,15 +360,15 @@ void test("register capabilities and UI commands agree across both members' Pers
             transactionIds: [transaction.id],
             categoryId: "other",
           },
-          entry.capabilities.categorize,
+          categorize,
           `${id}:categorize`,
         );
-        if (entry.capabilities.share.mode === "edit") {
-          const share =
+        if (share.mode === "edit") {
+          const existingShare =
             transaction.counterpartyShare ??
             transaction.lines?.find((line) => line.counterpartyShare)
               ?.counterpartyShare;
-          const shared = share ?? {
+          const shared = existingShare ?? {
             accountId: linkedPersonId(book, actor),
             amount: Math.floor(Math.abs(transaction.amount) / 2),
           };
@@ -354,24 +398,46 @@ void test("register capabilities and UI commands agree across both members' Pers
           );
         }
       }
-      for (const row of partnerLedgerRows(
+      const rows = partnerLedgerRows(
         ledger.budget,
         ledger.partnerEntries,
         "2026-10-31",
-      )) {
-        if (!row.entryId) continue;
-        const mode = row.shareMode;
+      );
+      assert.deepEqual(
+        rows.map((row) => row.entryId).sort(),
+        ["a", "b"]
+          .flatMap((payer) => [
+            `${payer}:full:full`,
+            `${payer}:full-category-input:full-category-input`,
+            `${payer}:partial:partial`,
+            `${payer}:split:shared`,
+          ])
+          .sort(),
+      );
+      for (const row of rows) {
+        assert.ok(row.entryId);
+        assert.equal(row.shareMode.mode, "edit");
+        const partial = row.entryId === `${row.payerId}:partial:partial`;
+        const full = row.entryId === `${row.payerId}:full:full`;
         agree(
           {
             type: "partner.edit",
             id: `${actor}:${row.id}:share`,
             entryId: row.entryId,
-            share: row.payerId === actor ? row.partner : row.you,
+            share:
+              partial || full
+                ? 750
+                : row.payerId === actor
+                  ? row.partner
+                  : row.you,
             recordedAt: "2026-10-20T12:00:00Z",
           },
-          mode.mode === "edit"
-            ? { ok: true }
-            : { ok: false, reason: mode.reason },
+          full
+            ? {
+                ok: false,
+                reason: "Choose a purpose category for your part of it",
+              }
+            : { ok: true },
           `${actor}:${row.id}:partner-share`,
         );
       }
@@ -381,7 +447,6 @@ void test("register capabilities and UI commands agree across both members' Pers
         )!.categoryId,
         undefined,
       );
-      assert.ok(ledger.budget.transactions.some((item) => item.reconciled));
     }
   assert.deepEqual([...shapes].sort(), [
     "adjustment",
@@ -394,7 +459,6 @@ void test("register capabilities and UI commands agree across both members' Pers
     "statement-credit",
     "transfer",
   ]);
-  assert.ok(comparisons > 350);
 });
 
 void test("source line facts follow a non-payer's full-share edit before the next preview", () => {

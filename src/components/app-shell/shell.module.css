@@ -304,14 +304,16 @@
 /* Opening and closing animate the section's height through a 0fr/1fr grid
    track while its rows fade. Closing is quicker and fades first, so rows
    never visibly get cut off. */
-.sectionBody {
+.sectionBody,
+.cardBody {
   display: grid;
   grid-template-rows: 1fr;
   transition:
     grid-template-rows 220ms var(--ease-panel),
     opacity 220ms var(--ease-panel);
 }
-.sectionBody[data-open="false"] {
+.sectionBody[data-open="false"],
+.cardBody[data-open="false"] {
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
@@ -660,15 +662,8 @@
 .rtaCard {
   display: contents;
 }
-/* The same figure step as the other inspector cards (.figure): one card's
-   headline, not the page's. */
 .rtaCard strong {
   color: var(--tone);
-  font-size: var(--type-figure);
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
 }
 .rtaCard p {
   color: var(--text-tertiary);
@@ -679,13 +674,6 @@
   display: flex;
   flex-direction: column;
   margin-top: 6px;
-}
-
-.monthButton:disabled {
-  background: transparent;
-  color: var(--text-tertiary);
-  opacity: 0.5;
-  transform: none;
 }
 
 /* The plan's focused views: one row of chips that scrolls sideways when the
@@ -732,8 +720,6 @@
 .root[data-overlay-scrollbars] .content:not([data-scrolling]) {
   scrollbar-width: none;
 }
-
-/* ---------- Controls: Linear-style filled pills ---------- */
 
 /* ---------- Resize handles ---------- */
 
@@ -867,20 +853,8 @@
 /* Folding animates the card's height through a 0fr/1fr grid track, as the
    sidebar's sections do. The content bleeds past the track so hover and
    focus outlines aren't clipped. */
-.cardBody {
-  display: grid;
-  grid-template-rows: 1fr;
-  transition:
-    grid-template-rows 220ms var(--ease-panel),
-    opacity 220ms var(--ease-panel);
-}
 .cardBody[data-open="false"] {
-  grid-template-rows: 0fr;
   margin-top: -2px;
-  opacity: 0;
-  transition:
-    grid-template-rows 180ms var(--ease-panel),
-    opacity 120ms ease-out;
 }
 .cardBody > div {
   display: flex;
@@ -919,6 +893,7 @@
   gap: 2px;
   padding: 4px 2px 2px;
 }
+.rtaCard strong,
 .figure strong {
   font-size: var(--type-figure);
   font-weight: 600;
@@ -1158,7 +1133,6 @@ button.actionItem:disabled {
    and selection surfaces don't butt against the header. Categories stay
    flush with each other so a selection run reads as one shape. */
 .groupRow + .row,
-.rowWrap:has(> .groupRow) + .rowWrap,
 .rowWrap:has(> .groupRow) + .categoryList {
   margin-top: 4px;
 }
@@ -1179,11 +1153,9 @@ button.actionItem:disabled {
 /* Rotated, the chevron keeps its box's center, but a > carries its weight
    on the open side and reads as sitting left, away from the name. A pixel
    toward the point centers it. */
-.groupRow[aria-expanded="false"] .groupCaret,
 .groupToggle[aria-expanded="false"] .groupCaret {
   transform: translateX(1px) rotate(-90deg);
 }
-/* The group's name toggles it; the + to add a category sits beside it. */
 .groupRow:has(.groupToggle) {
   cursor: pointer;
 }
@@ -1380,7 +1352,6 @@ button.actionItem:disabled {
   background: var(--surface-selected);
 }
 .root .row:focus-visible,
-.root .groupRow:focus-visible,
 .root .groupToggle:focus-visible {
   outline-offset: -2px;
   border-radius: 6px;
@@ -1417,11 +1388,6 @@ button.actionItem:disabled {
 }
 .rowName[data-jump] {
   padding-right: 32px;
-}
-@media (max-width: 560px) {
-  .root[data-has-selection] .controls {
-    bottom: calc(var(--size-row-lg) * 2 + var(--space-card));
-  }
 }
 .truncate {
   min-width: 0;
@@ -1584,19 +1550,6 @@ button.actionItem:disabled {
 }
 .signIn:hover {
   color: var(--text-primary);
-}
-.empty > .spin {
-  color: var(--text-tertiary);
-  animation: spin 900ms linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-.inlineIcon {
-  flex: none;
-  color: var(--text-tertiary);
 }
 .navEmpty {
   margin: 0;
@@ -1838,9 +1791,6 @@ button.actionItem:disabled {
   .root *,
   .root *::after {
     transition-duration: 0ms !important;
-  }
-  .empty > .spin {
-    animation: none;
   }
 }
 

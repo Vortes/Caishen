@@ -395,8 +395,7 @@
   flex-direction: column;
   padding: 4px;
 }
-/* The highlight follows the pointer and arrow keys instantly; it is the
-   focus indicator. */
+/* Select and SearchList share row sizing and the check column. */
 .option {
   display: flex;
   align-items: center;
@@ -404,15 +403,13 @@
   min-height: var(--size-row-sm);
   padding: 0 8px 0 4px;
   border-radius: var(--radius-row);
-  outline: none;
   cursor: pointer;
   user-select: none;
 }
-.option:focus {
+/* Select moves focus. SearchList keeps it in the field. */
+.list .option:focus {
   background: var(--surface-hover);
   color: var(--text-primary);
-}
-.list .option:focus-visible {
   outline: none;
 }
 .option[aria-selected="true"] {

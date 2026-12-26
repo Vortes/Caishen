@@ -35,15 +35,13 @@ function errorMessage(error: unknown) {
   return "Your photo couldn’t be saved. Try again.";
 }
 
-// What the profile menu shows: your photo and the budget's name. Both save
-// the moment they change, like every other setting.
 export function ProfileSettings({
   onRename,
   onUpdate,
 }: {
   // Returns why the rename can't run yet, or null once it's sent.
   onRename: (name: string) => string | null;
-  onUpdate?: UpdatePreferences;
+  onUpdate: UpdatePreferences;
 }) {
   const { preferences } = useShellData();
   return (
@@ -53,9 +51,7 @@ export function ProfileSettings({
         <SettingsDivider />
         <BudgetName onRename={onRename} />
       </SettingsSection>
-      {preferences && onUpdate && (
-        <ProfilePreferences value={preferences} onChange={onUpdate} />
-      )}
+      <ProfilePreferences value={preferences} onChange={onUpdate} />
       <ConnectedAssistants />
       <AccountSettings />
     </SettingsPage>
@@ -66,7 +62,6 @@ function ProfilePicture() {
   const { user } = useUser();
   const { budgetName } = useShellData();
   const input = useRef<HTMLInputElement>(null);
-  // The picked photo, while it's being cropped.
   const [picked, setPicked] = useState<string | null>(null);
   const [cropper, setCropper] = useState<Cropper | null>(null);
   const opening = !!picked && !cropper;
@@ -171,7 +166,6 @@ function ProfilePicture() {
   );
 }
 
-// The longest name the budget keeps.
 const MAX_NAME = 120;
 
 // Saves on Enter or when the field loses focus; Escape puts the name back.

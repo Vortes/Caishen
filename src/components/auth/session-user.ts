@@ -8,7 +8,7 @@ import { documentBudget } from "~/components/sync/startup";
 // loads. Display and sync wait for confirmation. A first download
 // started by the static document is authenticated separately by the server.
 
-export type SessionUser = {
+type SessionUser = {
   /** Null when signed out; undefined while no one is known yet. */
   userId: string | null | undefined;
   /** Clerk says so now. False while the person is only remembered. */
@@ -33,7 +33,7 @@ export function useSessionUser(): SessionUser {
  * loads with anyone else or no one, or can't load at all; a caller that
  * retries asks again.
  */
-export type ConfirmSignIn = (userId: string) => Promise<void>;
+type ConfirmSignIn = (userId: string) => Promise<void>;
 
 /** Stays the same function for as long as the component is mounted. */
 export function useConfirmSignIn(): ConfirmSignIn {

@@ -58,7 +58,7 @@ export function Menu({
   onOpenChange,
   side = "bottom",
   align = "start",
-  motion = "frequent",
+  motion,
   error,
   children,
 }: MenuProps) {
@@ -94,7 +94,9 @@ export function Menu({
           >
             {trigger}
           </Slot.Root>
-          <Primitive.Trigger asChild>{anchor}</Primitive.Trigger>
+          <Primitive.Trigger asChild aria-controls={open ? id : undefined}>
+            {anchor}
+          </Primitive.Trigger>
         </>
       ) : (
         <Primitive.Trigger asChild>{trigger}</Primitive.Trigger>
@@ -102,7 +104,7 @@ export function Menu({
       <Primitive.Portal container={container}>
         <Primitive.Content
           {...motionProps}
-          id={id}
+          {...(anchor && { id })}
           className={`${surface.surface} ${surface.motion} ${styles.menu}`}
           data-anchored={anchor ? "" : undefined}
           aria-label={label}
@@ -155,7 +157,7 @@ type ItemContent = {
 
 // What an action receives; preventDefault() keeps the menu open, for an
 // action that was refused and says why in the menu's error line.
-export type MenuSelectEvent = { preventDefault: () => void };
+type MenuSelectEvent = { preventDefault: () => void };
 
 type ActionItem = ItemContent & {
   onSelect: (event: MenuSelectEvent) => void;
@@ -217,15 +219,12 @@ export function MenuItem(props: ActionItem | LinkItem) {
       </Primitive.Item>
     );
   }
-  const { onSelect } = props;
   return (
     <Primitive.Item
       className={className}
       disabled={disabled}
       textValue={title}
-      onSelect={(event) =>
-        onSelect({ preventDefault: () => event.preventDefault() })
-      }
+      onSelect={props.onSelect}
     >
       {content}
     </Primitive.Item>

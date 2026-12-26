@@ -1,14 +1,14 @@
 {
-  "revision": 1,
-  "amount": 325000,
+  "revision": 2,
+  "amount": -3250,
   "status": "posted",
   "date": "2026-08-01",
-  "payee": "Cedar Labs \u00b7 payroll",
-  "operationId": "dev-seed:44",
-  "reason": "created",
+  "payee": "Office Supplies",
+  "operationId": "expense-edit",
+  "reason": "updated",
   "userId": "alex",
-  "transactionId": "salary-2026-08-1",
-  "sequence": 0,
+  "transactionId": "office-expenses",
+  "sequence": 1,
   "actorId": "alex",
   "at": "2026-10-21T12:00:00Z",
   "shareChanges": [
@@ -22,7 +22,7 @@
       }
     },
     {
-      "lineId": "supplies",
+      "lineId": "stationery",
       "previous": {
         "accountId": "counterparty:reimbursements",
         "amount": 1000,

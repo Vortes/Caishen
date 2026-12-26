@@ -11,7 +11,6 @@ import {
   cloneElement,
   isValidElement,
   useEffect,
-  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -19,9 +18,10 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { moveSelection } from "./move-selection";
+import { moveSelection, nextRowIndex } from "./move-selection";
 import { RowCheckbox } from "./row-checkbox";
 import { SelectAll } from "./select-all";
+import { useMergedRef } from "./use-merged-ref";
 import { useRowSelection } from "./use-row-selection";
 import selectionStyles from "./row-selection.module.css";
 import styles from "./register.module.css";
@@ -50,7 +50,7 @@ export type RegisterCells = {
   attributes?: Attributes & { title?: string; "aria-expanded"?: boolean };
 };
 
-export type RegisterSection<Row> = {
+type RegisterSection<Row> = {
   key: string;
   label: ReactNode;
   "aria-label"?: string;
@@ -59,7 +59,7 @@ export type RegisterSection<Row> = {
   onOpenChange: (open: boolean) => void;
 };
 
-export type RegisterProps<Row extends { id: string }> = Attributes & {
+type RegisterProps<Row extends { id: string }> = Attributes & {
   columns: readonly RegisterColumn[];
   rows: readonly Row[];
   cells: (row: Row) => RegisterCells;
@@ -93,6 +93,18 @@ export type RegisterProps<Row extends { id: string }> = Attributes & {
 const WINDOWED_AFTER = 200;
 // --size-row-lg, taken for a row until it is measured.
 const ROW_HEIGHT = 44;
+
+function rowButton(root: HTMLDivElement | null, id: string) {
+  return root?.querySelector<HTMLButtonElement>(
+    `[data-register-row="${CSS.escape(id)}"]`,
+  );
+}
+
+function tracks(columns: readonly RegisterColumn[]) {
+  return columns
+    .map((column) => (column.numeric ? "6.5rem" : "minmax(0, 1fr)"))
+    .join(" ");
+}
 
 // Grid tracks include the empty part of right-aligned cells and the gaps
 // between fields. Only the caller knows which columns it can open.
@@ -158,9 +170,10 @@ export function Register<Row extends { id: string }>({
     ...ordinary,
   ];
   const selectable = checkable ? visible.filter(checkable) : [];
-  const selected = selectable.filter((row) => checked.includes(row.id));
+  const selection = useRowSelection(checked);
+  const selected = selectable.filter((row) => selection.isChecked(row.id));
   const root = useRef<HTMLDivElement>(null);
-  useImperativeHandle(ref, () => root.current!);
+  const mergedRef = useMergedRef(root, ref);
   const windowed = ordinary.length > WINDOWED_AFTER;
   // Where the windowed rows begin in the scrolling panel, which also holds
   // the header, the pending group, and anything above the register.
@@ -204,11 +217,7 @@ export function Register<Row extends { id: string }>({
     const id = previousEditing.current;
     previousEditing.current = editingId;
     if (id && !editingId && document.activeElement === document.body)
-      root.current
-        ?.querySelector<HTMLButtonElement>(
-          `[data-register-row="${CSS.escape(id)}"]`,
-        )
-        ?.focus({ preventScroll: true });
+      rowButton(root.current, id)?.focus({ preventScroll: true });
   }, [editingId]);
   // A windowed register has no rows in the page until it knows its scrolling
   // panel, so a row selected from the address, a jump, shows up a render
@@ -223,9 +232,7 @@ export function Register<Row extends { id: string }>({
     .some((item) => item.index === selectedIndex);
   useEffect(() => {
     if (!selectedId) return;
-    const row = root.current?.querySelector<HTMLButtonElement>(
-      `[data-register-row="${CSS.escape(selectedId)}"]`,
-    );
+    const row = rowButton(root.current, selectedId);
     if (!row) {
       waitingFor.current = selectedId;
       return;
@@ -236,7 +243,6 @@ export function Register<Row extends { id: string }>({
     waitingFor.current = null;
     row.focus({ preventScroll: true });
   }, [selectedId, selectedInWindow]);
-  const selection = useRowSelection(checked);
   const anchor = useRef<string | null>(null);
   const checkTo = (id: string) => {
     const order = selectable.map((row) => row.id);
@@ -244,7 +250,7 @@ export function Register<Row extends { id: string }>({
     const to = order.indexOf(id);
     onCheck(
       from < 0 ? [id] : order.slice(Math.min(from, to), Math.max(from, to) + 1),
-      !checked.includes(id),
+      !selection.isChecked(id),
     );
     anchor.current = id;
   };
@@ -253,14 +259,14 @@ export function Register<Row extends { id: string }>({
       return <Fragment key={row.id}>{renderEditor?.(row)}</Fragment>;
     const cell = cells(row);
     const canCheck = checkable?.(row) ?? false;
-    const isChecked = canCheck && checked.includes(row.id);
+    const isChecked = canCheck && selection.isChecked(row.id);
     return (
       <div
         key={row.id}
         ref={index === undefined ? undefined : windowRows.measureElement}
         data-index={index}
         className={`${styles.rowWrap} ${checkable ? selectionStyles.row : ""}`}
-        {...(checkable ? selection.rowProps(row.id) : {})}
+        {...(canCheck && selection.rowProps(row.id))}
         onMouseDown={(event) => {
           if ((canCheck && event.shiftKey) || event.detail > 1)
             event.preventDefault();
@@ -356,35 +362,19 @@ export function Register<Row extends { id: string }>({
   return (
     <div
       {...attributes}
-      ref={root}
+      ref={mergedRef}
       className={`${styles.list} ${styles.register} ${selectionStyles.list}`}
       style={
         {
-          "--columns-wide":
-            layout?.wide ??
-            columns
-              .map((column) => (column.numeric ? "6.5rem" : "minmax(0, 1fr)"))
-              .join(" "),
-          "--columns-medium":
-            layout?.medium ??
-            (layout
-              ? undefined
-              : columns
-                  .filter((column) => !column.roomy)
-                  .map((column) =>
-                    column.numeric ? "6.5rem" : "minmax(0, 1fr)",
-                  )
-                  .join(" ")),
-          "--columns-narrow":
-            layout?.narrow ??
-            (layout
-              ? undefined
-              : columns
-                  .filter((column) => !column.optional && !column.roomy)
-                  .map((column) =>
-                    column.numeric ? "6.5rem" : "minmax(0, 1fr)",
-                  )
-                  .join(" ")),
+          "--columns-wide": layout?.wide ?? tracks(columns),
+          "--columns-medium": layout
+            ? layout.medium
+            : tracks(columns.filter((column) => !column.roomy)),
+          "--columns-narrow": layout
+            ? layout.narrow
+            : tracks(
+                columns.filter((column) => !column.optional && !column.roomy),
+              ),
           "--columns-compact": layout?.compact,
         } as CSSProperties
       }
@@ -418,7 +408,7 @@ export function Register<Row extends { id: string }>({
         if (event.key === "x" && id) {
           event.preventDefault();
           anchor.current = id;
-          onCheck([id], !checked.includes(id));
+          onCheck([id], !selection.isChecked(id));
           return;
         }
         if (
@@ -431,23 +421,10 @@ export function Register<Row extends { id: string }>({
           const focused = event.target.dataset.registerRow;
           const order = visible.filter((row) => row.id !== editingId);
           const at = order.findIndex((row) => row.id === focused);
-          const next =
-            order[
-              at === -1
-                ? 0
-                : Math.min(
-                    order.length - 1,
-                    Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)),
-                  )
-            ];
+          const next = order[nextRowIndex(event.key, at, order.length)];
           if (!next) return;
           // Already selected: only focus moves, as it does to any row.
-          if (next.id === selectedId)
-            root.current
-              ?.querySelector<HTMLButtonElement>(
-                `[data-register-row="${CSS.escape(next.id)}"]`,
-              )
-              ?.focus();
+          if (next.id === selectedId) rowButton(root.current, next.id)?.focus();
           else {
             anchor.current = next.id;
             onSelect(next.id);
@@ -459,37 +436,33 @@ export function Register<Row extends { id: string }>({
     >
       <div className={`${styles.columns} ${styles.columnHeader}`}>
         <SelectAll selection={{ selectable, selected }} onCheck={onCheck} />
-        {columns.map((column) => (
-          <Fragment key={column.key}>
-            {isValidElement<
+        {columns.map((column) => {
+          const custom =
+            isValidElement<
               Attributes & { className?: string; "aria-hidden"?: boolean }
-            >(column.label) && column.label.type !== Fragment ? (
-              cloneElement(column.label, {
-                "data-column": column.key,
-                "data-optional": column.optional ? true : undefined,
-                "data-roomy": column.roomy ? true : undefined,
-                "aria-hidden": true,
-                className:
-                  [
-                    column.label.props.className,
-                    column.numeric ? styles.numeric : undefined,
-                  ]
-                    .filter(Boolean)
-                    .join(" ") || undefined,
-              })
-            ) : (
-              <span
-                data-column={column.key}
-                data-optional={column.optional ? true : undefined}
-                data-roomy={column.roomy ? true : undefined}
-                className={column.numeric ? styles.numeric : undefined}
-                aria-hidden
-              >
-                {column.label}
-              </span>
-            )}
-          </Fragment>
-        ))}
+            >(column.label) && column.label.type !== Fragment
+              ? column.label
+              : null;
+          const header = {
+            "data-column": column.key,
+            "data-optional": column.optional ? true : undefined,
+            "data-roomy": column.roomy ? true : undefined,
+            "aria-hidden": true,
+            className:
+              [custom?.props.className, column.numeric && styles.numeric]
+                .filter(Boolean)
+                .join(" ") || undefined,
+          };
+          return (
+            <Fragment key={column.key}>
+              {custom ? (
+                cloneElement(custom, header)
+              ) : (
+                <span {...header}>{column.label}</span>
+              )}
+            </Fragment>
+          );
+        })}
       </div>
       {docked && (
         <div className={styles.editorDock}>{renderEditor?.(undefined)}</div>
@@ -505,7 +478,7 @@ export function Register<Row extends { id: string }>({
           >
             <button
               type="button"
-              className={`${styles.dayRow} ${styles.groupRow} ${styles.pendingHeader}`}
+              className={styles.pendingHeader}
               aria-expanded={section.open}
               onClick={() => section.onOpenChange(!section.open)}
             >

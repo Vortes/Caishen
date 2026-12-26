@@ -24,13 +24,12 @@ const payload = JSON.stringify({
 function signedHeaders(
   body: string,
   timestamp = Math.floor(Date.now() / 1000),
-  id = messageId,
 ): Headers {
   const signature = createHmac("sha256", key)
-    .update(`${id}.${timestamp}.${body}`)
+    .update(`${messageId}.${timestamp}.${body}`)
     .digest("base64");
   return new Headers({
-    "svix-id": id,
+    "svix-id": messageId,
     "svix-timestamp": String(timestamp),
     "svix-signature": `v1,${signature}`,
   });
@@ -137,7 +136,7 @@ void test("signed malformed JSON and unreadable streams return a sanitized error
       assert.ok(error instanceof ClerkWebhookError);
       assert.equal(error.status, 400);
       assert.equal(error.message, "Invalid Clerk webhook request.");
-      assert.ok(!error.message.includes("fixture-sensitive-payload"));
+      assert.doesNotMatch(JSON.stringify(error), /fixture-sensitive-payload/);
       assert.equal(error.cause, undefined);
       return true;
     },

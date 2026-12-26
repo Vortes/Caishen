@@ -122,13 +122,13 @@ function split(
     }
   }
   const piece = (part: typeof plus) =>
-    part.rest.length >= 3 && distance.some((value) => value !== 0)
+    part.rest.length >= 3
       ? { ...facet, moved: [...facet.moved], rest: part.rest, now: part.now }
       : null;
   return {
     plus: distance.some((value) => value > 0) ? piece(plus) : null,
     minus: distance.some((value) => value < 0) ? piece(minus) : null,
-    cut: cut.length === 2 ? cut : [],
+    cut,
   };
 }
 

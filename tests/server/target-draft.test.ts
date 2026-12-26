@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { CommandInput } from "../domain/fixtures/command";
 
 import {
   createBook,
   execute,
   projectBook,
-  type Command,
   type Target,
 } from "../../src/domain/engine";
 import {
@@ -17,14 +17,13 @@ import {
 } from "../../src/components/app-shell/target-draft";
 
 const month = "2026-10";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
 // A budget with a spending category, a card, and a loan, each of which can
 // hold a target.
 function budget(startMonth = month) {
   let book = createBook("alan", "Alan", startMonth);
   let sequence = 0;
-  const run = (command: WithoutId<Command>) => {
+  const run = (command: CommandInput) => {
     book = execute(book, "alan", { ...command, id: `setup-${++sequence}` });
   };
   run({
@@ -415,17 +414,30 @@ void test("reopening a saved target shows the choices it was saved with", () => 
     startMonth: "2026-10",
     snoozedMonths: [],
   };
+  const weekly: Target = {
+    ...base,
+    cadence: "weekly",
+    behavior: "refill",
+    amount: 2_000,
+    weekday: 2,
+  };
+  const payoff: Target = {
+    ...base,
+    cadence: "loan",
+    amount: 0,
+    dueDate: "2027-09-30",
+  };
+  const weeklyDraft = createTargetDraft("spending", month, weekly);
+  assert.equal(weeklyDraft.amount, "20.00");
+  assert.equal(weeklyDraft.weekday, 2);
+  assert.equal(weeklyDraft.behavior, "refill");
+  const loanDraft = createTargetDraft("loan", month, payoff);
+  assert.equal(loanDraft.schedule, "loan-payoff");
+  assert.equal(loanDraft.amount, "");
+  assert.equal(loanDraft.dueDate, "2027-09-30");
+
   const saved: [TargetKind, Target][] = [
-    [
-      "spending",
-      {
-        ...base,
-        cadence: "weekly",
-        behavior: "refill",
-        amount: 2_000,
-        weekday: 2,
-      },
-    ],
+    ["spending", weekly],
     ["spending", { ...base, cadence: "monthly", amount: 15_000, monthDay: 15 }],
     [
       "spending",
@@ -463,7 +475,7 @@ void test("reopening a saved target shows the choices it was saved with", () => 
       { ...base, cadence: "card-payoff", amount: 0, dueDate: "2027-04-30" },
     ],
     ["loan", { ...base, cadence: "loan", amount: 12_000 }],
-    ["loan", { ...base, cadence: "loan", amount: 0, dueDate: "2027-09-30" }],
+    ["loan", payoff],
   ];
   for (const [kind, target] of saved)
     assert.deepEqual(build(kind, {}, target), { ok: true, target });
@@ -530,8 +542,6 @@ void test("a yearly or repeating due date can be any day since the target starte
   });
 });
 
-// Every target in these descriptions starts this month and has never been
-// snoozed.
 const fresh = { startMonth: "2026-10", snoozedMonths: [] };
 
 void test("a monthly target reads as what to set aside or refill, and by when", () => {

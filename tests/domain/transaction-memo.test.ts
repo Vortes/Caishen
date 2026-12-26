@@ -1,23 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { CommandInput } from "./fixtures/command";
 import {
-  addMember,
   createBook,
   execute,
   projectBook,
   type Book,
-  type Command,
 } from "../../src/domain/engine";
-import { withPeople } from "../../src/domain/people";
-import { linkedPersonId } from "./fixtures/people";
+import { sharedDinner } from "./fixtures/paired-book";
+import { ZodError } from "zod";
 
 const month = "2026-10";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
 function budget() {
   let book: Book = createBook("owner", "Memos", month);
   let sequence = 0;
-  const run = (command: WithoutId<Command>) => {
+  const run = (command: CommandInput) => {
     book = execute(book, "owner", { ...command, id: `op-${++sequence}` });
     return book;
   };
@@ -74,12 +72,23 @@ void test("a memo longer than 500 characters is refused", () => {
   const f = budget();
   f.run({ ...grocer, memo: "a".repeat(500) });
   assert.equal(f.transaction("grocer").memo, "a".repeat(500));
-  assert.throws(() => f.run({ ...grocer, memo: "a".repeat(501) }));
+  assert.throws(
+    () => f.run({ ...grocer, memo: "a".repeat(501) }),
+    (error) => {
+      assert.ok(error instanceof ZodError);
+      const [issue] = error.issues;
+      assert.equal(issue?.code, "too_big");
+      assert.deepEqual(issue.path, ["memo"]);
+      assert.equal(issue.maximum, 500);
+      return true;
+    },
+  );
+  assert.equal(f.transaction("grocer").memo, "a".repeat(500));
 });
 
 void test("a transfer's memo is written to both sides", () => {
   const f = budget();
-  f.run({
+  const book = f.run({
     type: "transaction.upsert",
     transactionId: "move",
     accountId: "checking",
@@ -89,11 +98,7 @@ void test("a transfer's memo is written to both sides", () => {
     amount: -20_000,
     memo: "Emergency fund",
   });
-  const sides = projectBook(
-    f.run({ type: "category.add", categoryId: "unused", name: "Unused" }),
-    "owner",
-    month,
-  ).budget.transactions.filter(
+  const sides = projectBook(book, "owner", month).budget.transactions.filter(
     (item) => !item.removed && item.kind === "transfer",
   );
   assert.deepEqual(sides.map((item) => [item.accountId, item.memo]).sort(), [
@@ -142,66 +147,31 @@ void test("merging keeps the kept transaction's own memo", () => {
   assert.equal(f.transaction("imported").memo, "Kept memo");
 });
 
-// Anna pays for dinner and shares half with Alan.
-function sharedDinner() {
-  let book: Book = withPeople(
-    addMember(createBook("alan", "Alan", month), "anna", "Anna", month),
-  );
-  let sequence = 0;
-  const run = (actorId: string, command: WithoutId<Command>) => {
-    book = execute(book, actorId, {
-      ...command,
-      id: `operation-${++sequence}`,
-    });
-    return book;
-  };
-  run("anna", {
-    type: "account.add",
-    accountId: "checking",
-    name: "Checking",
-    kind: "cash",
-    openingBalance: 100_000,
-  });
-  run("anna", { type: "category.add", categoryId: "food", name: "Food" });
-  run("anna", {
-    type: "transaction.upsert",
-    transactionId: "dinner",
-    accountId: "checking",
-    date: "2026-10-12",
-    amount: -10_000,
-    payee: "Noodle House",
-    status: "posted",
-    categoryId: "food",
-    counterpartyShare: {
-      accountId: linkedPersonId(book, "anna"),
-      amount: 5_000,
-    },
-    recordedAt: "2026-10-12T20:00:00Z",
-    memo: "Sam’s farewell dinner",
-  });
-  const entryId = "anna:dinner:dinner";
+function dinnerWithMemo() {
+  const pair = sharedDinner({ memo: "Sam’s farewell dinner" });
+  const { run, entryId } = pair;
   return {
     run,
     entryId,
     row: (viewerId: string) =>
-      projectBook(book, viewerId, month).partnerLedger.find(
+      projectBook(pair.book, viewerId, month).partnerLedger.find(
         (item) => item.id === entryId,
       )!,
     dinner: () =>
-      projectBook(book, "anna", month).budget.transactions.find(
+      projectBook(pair.book, "anna", month).budget.transactions.find(
         (item) => item.id === "dinner",
       )!,
   };
 }
 
 void test("both partners see the memo on a shared purchase", () => {
-  const household = sharedDinner();
+  const household = dinnerWithMemo();
   assert.equal(household.row("anna").memo, "Sam’s farewell dinner");
   assert.equal(household.row("alan").memo, "Sam’s farewell dinner");
 });
 
 void test("the partner who didn't pay can change a shared purchase's memo", () => {
-  const household = sharedDinner();
+  const household = dinnerWithMemo();
   household.run("alan", {
     type: "partner.edit",
     entryId: household.entryId,

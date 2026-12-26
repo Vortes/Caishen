@@ -1,33 +1,15 @@
 "use client";
 
 import { newId } from "~/components/budget/format";
-import { isFormerPartner, personAccountId } from "~/domain/engine";
-import { isPartnerLedger } from "~/domain/partner-ledger";
-import { personRole } from "~/domain/person-role";
+import {
+  isCounterparty,
+  isFormerPartner,
+  isLinkedPerson,
+  personAccountId,
+} from "~/domain/engine";
 import type { Account } from "./model";
 import { useShellData } from "./shell-data";
 import { useTransactionEntry } from "./transaction-entry";
-
-// Every counterparty is a person (ADR 0014): someone who owes you, or whom
-// you owe. The one linked to the other member of the household is also on
-// Caishen, so what you share with them shows in their budget too.
-
-export const isPerson = (account: Pick<Account, "kind">) =>
-  account.kind === "person";
-
-/** Whether a person is also on Caishen: the partner. */
-export const isLinked = (
-  account: Pick<Account, "kind" | "linkedUserId" | "closed">,
-) => personRole(account) === "partner";
-
-/**
- * Whether either of you can owe the other: the partner, and a former
- * partner's frozen ledger. Anyone else's entries are what you paid for
- * them and what they paid you back.
- */
-export const owesBothWays = (
-  account: Pick<Account, "kind" | "linkedUserId" | "closed">,
-) => isPartnerLedger(account);
 
 /** Whether nothing is owed either way and no money waits for them. */
 export const isSettled = (account: Account, float: number) =>
@@ -57,14 +39,14 @@ export function usePeople() {
         lastUsed.set(id, transaction.date);
   }
   const people = accounts
-    .filter((item) => isPerson(item) && !isFormerPartner(item))
+    .filter((item) => isCounterparty(item) && !isFormerPartner(item))
     .sort(
       (a, b) =>
-        Number(isLinked(b)) - Number(isLinked(a)) ||
+        Number(isLinkedPerson(b)) - Number(isLinkedPerson(a)) ||
         (lastUsed.get(b.id) ?? "").localeCompare(lastUsed.get(a.id) ?? "") ||
         a.name.localeCompare(b.name),
     );
-  const partner = people.find(isLinked);
+  const partner = people.find(isLinkedPerson);
   const nameOf = (accountId: string) =>
     accounts.find((item) => item.id === accountId)?.name ?? "Someone";
   // A new person, with an account and a People envelope of their own.

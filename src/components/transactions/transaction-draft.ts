@@ -1,8 +1,14 @@
-import { readAmount } from "~/components/budget/amount";
+import { readAmount, type AmountReading } from "~/components/budget/amount";
 import { today } from "~/components/budget/format";
 import type { View } from "~/components/budget/types";
 import type { BankImport } from "./import-draft";
-import { isCleared, type Command } from "~/domain/engine";
+import {
+  isCleared,
+  type Command,
+  type CounterpartyShare,
+} from "~/domain/engine";
+import { budgetDay, isCalendarDate } from "~/domain/calendar-date";
+import { shareBasis, type ShareBasis } from "~/domain/counterparty";
 import {
   classifyRegisterEntry,
   directEntryAccounts,
@@ -13,19 +19,22 @@ import {
   transferNeedsCategory,
   READY_TO_ASSIGN,
 } from "~/domain/transfers";
-import { budgetDay } from "~/domain/user-command";
 import { reimbursementShareForPayee } from "~/domain/payee-memory";
 
 type Transaction = View["budget"]["transactions"][number];
 
+export type TransactionUpsert = Extract<
+  Command,
+  { type: "transaction.upsert" }
+>;
+
 export type PreparedTransactionChange = {
   rowIds: string[];
-  imported?: BankImport;
-  command: Command;
   summary: string;
-};
-
-export { READY_TO_ASSIGN } from "~/domain/transfers";
+} & (
+  | { imported: BankImport; command: TransactionUpsert }
+  | { imported?: never; command: Command }
+);
 
 // The category list's Split choice, which never names a category.
 export const SPLIT = "\u0000split";
@@ -33,10 +42,26 @@ export const SPLIT = "\u0000split";
 export type DraftShare = {
   accountId: string;
   amount: string;
-  // Half or all of the draft's amount, which the share then follows as the
-  // amount is typed. Kept by the editor only; a saved share is its amount.
-  basis?: "half" | "full";
+  // Keep the sizing choice through intermediate totals while typing.
+  basis?: ShareBasis;
 };
+
+export function draftShare(share: CounterpartyShare): DraftShare {
+  return { ...share, amount: (share.amount / 100).toFixed(2) };
+}
+
+export function draftShareBasis(share: DraftShare, amount: number) {
+  return (
+    share.basis ??
+    shareBasis({
+      amount,
+      counterpartyShare: {
+        accountId: share.accountId,
+        amount: parseAmount(share.amount) ?? 0,
+      },
+    })
+  );
+}
 
 // One line of a split: part of the amount, in one category.
 export type DraftLine = {
@@ -69,7 +94,7 @@ export type TransactionDraft = {
 
 // A field that can be in error: one of the draft's, one of a split line's,
 // or what the split's lines leave unassigned.
-export type LineField =
+type LineField =
   `lines.${string}.${"categoryId" | "counterpartyShare" | "outflow" | "inflow"}`;
 export type DraftFieldKey = keyof TransactionDraft | LineField | "remaining";
 export const lineField = (
@@ -160,14 +185,7 @@ export function createTransactionDraft(
         : transaction.amount) > 0
         ? READY_TO_ASSIGN
         : ""),
-    outflow:
-      transaction && transaction.amount < 0
-        ? (-transaction.amount / 100).toFixed(2)
-        : "",
-    inflow:
-      transaction && transaction.amount > 0
-        ? (transaction.amount / 100).toFixed(2)
-        : "",
+    ...amountFields(transaction?.amount ?? 0),
     status: transaction?.status ?? "posted",
     cleared: transaction ? isCleared(transaction) : false,
     expenseMonth: transaction?.expenseMonth ?? month,
@@ -183,9 +201,7 @@ export function createTransactionDraft(
         !transaction.lines?.length
           ? reimbursementShareForPayee(view.budget, transaction)
           : undefined);
-      return share
-        ? { ...share, amount: (share.amount / 100).toFixed(2) }
-        : undefined;
+      return share ? draftShare(share) : undefined;
     })(),
     lines: (transaction?.lines?.length === 1
       ? []
@@ -194,21 +210,23 @@ export function createTransactionDraft(
       lineId: line.id,
       categoryId: line.categoryId ?? "",
       counterpartyShare: line.counterpartyShare
-        ? {
-            ...line.counterpartyShare,
-            amount: (line.counterpartyShare.amount / 100).toFixed(2),
-          }
+        ? draftShare(line.counterpartyShare)
         : undefined,
       ...amountFields(line.amount),
     })),
   };
 }
 
-/** The draft's amount in signed cents, or undefined while it doesn't read. */
-// The shares and split lines a draft already carries, so classifying it names
-// a shared card inflow a refund rather than a statement credit. Amounts are
-// validated later; here they only describe the shape.
-export function draftShareFacts(draft: TransactionDraft) {
+// Shares and split lines distinguish a card refund from a statement credit.
+// The form supplies a direction while the amount is still blank.
+export function draftEntryFacts(
+  draft: TransactionDraft,
+  {
+    id,
+    adjustment,
+    amount,
+  }: { id: string; adjustment: boolean; amount: number },
+) {
   const share = (share: DraftShare | null | undefined) =>
     share
       ? {
@@ -217,6 +235,19 @@ export function draftShareFacts(draft: TransactionDraft) {
         }
       : undefined;
   return {
+    id,
+    accountId: draft.accountId,
+    date: draft.date,
+    payee: draft.payee,
+    amount,
+    status: draft.status,
+    kind: adjustment ? ("adjustment" as const) : undefined,
+    categoryId:
+      draft.categoryId === READY_TO_ASSIGN
+        ? undefined
+        : draft.categoryId || undefined,
+    transferAccountId: draft.transferAccountId || undefined,
+    loanId: draft.loanId || undefined,
     counterpartyShare: share(draft.counterpartyShare),
     lines: draft.lines.length
       ? draft.lines.map((line) => ({
@@ -229,6 +260,7 @@ export function draftShareFacts(draft: TransactionDraft) {
   };
 }
 
+/** The draft's amount in signed cents, or undefined while it doesn't read. */
 export function draftAmount(draft: { outflow: string; inflow: string }) {
   const outflow = draft.outflow.trim();
   const inflow = draft.inflow.trim();
@@ -251,7 +283,6 @@ export function splitRemaining(draft: TransactionDraft) {
   return total - lines.reduce<number>((sum, line) => sum + line!, 0);
 }
 
-/** Amount fields holding signed cents. */
 export function amountFields(cents: number) {
   return {
     outflow: cents < 0 ? (-cents / 100).toFixed(2) : "",
@@ -271,7 +302,7 @@ export function buildTransactionDraftCommand({
   transaction?: Transaction;
   operationId: string;
   entityId: string;
-}): Extract<Command, { type: "transaction.upsert" }> {
+}): TransactionUpsert {
   const fields: TransactionDraftFields = {};
   const account = view.accounts.find((item) => item.id === draft.accountId);
   const date = draft.date.trim();
@@ -288,21 +319,25 @@ export function buildTransactionDraftCommand({
   const boundary = Boolean(
     account && other && transferNeedsCategory(account, other),
   );
+  const both = outflowText && inflowText;
+  const amountText = outflowText || inflowText;
+  const reading = amountText && !both ? readAmount(amountText) : undefined;
+  const cents = reading?.ok && reading.cents > 0 ? reading.cents : 0;
+  const outflow = outflowText ? cents : 0;
+  const inflow = inflowText ? cents : 0;
+  const amount = inflow - outflow;
   const entry = account
-    ? classifyRegisterEntry(view.budget, {
-        id: transaction?.id ?? entityId,
-        accountId: account.id,
-        date,
-        payee,
-        amount: draftAmount(draft) ?? 0,
-        status: draft.status,
-        kind: transaction?.kind === "adjustment" ? "adjustment" : undefined,
-        categoryId:
-          categoryId === READY_TO_ASSIGN ? undefined : categoryId || undefined,
-        transferAccountId: draft.transferAccountId || undefined,
-        loanId: draft.loanId || undefined,
-        ...draftShareFacts(draft),
-      })
+    ? classifyRegisterEntry(
+        view.budget,
+        draftEntryFacts(
+          { ...draft, date, payee, categoryId },
+          {
+            id: transaction?.id ?? entityId,
+            adjustment: transaction?.kind === "adjustment",
+            amount,
+          },
+        ),
+      )
     : undefined;
   if (draft.transferAccountId && (!other || other.id === account?.id))
     fields.payee = "Choose a different account.";
@@ -334,30 +369,14 @@ export function buildTransactionDraftCommand({
   if (draft.status !== "pending" && draft.status !== "posted")
     fields.status = "Choose Pending or Posted.";
 
-  let outflow = 0;
-  let inflow = 0;
-  if (outflowText && inflowText) {
-    fields.outflow = "Enter an outflow or an inflow, not both.";
+  if (reading) {
+    const problem = amountProblem(reading, entry?.shape.kind === "adjustment");
+    if (problem) fields[outflowText ? "outflow" : "inflow"] = problem;
+  } else if (both || entry?.shape.kind !== "adjustment") {
+    fields.outflow = both
+      ? "Enter an outflow or an inflow, not both."
+      : "Enter an outflow or an inflow.";
     fields.inflow = fields.outflow;
-  } else if (!outflowText && !inflowText) {
-    if (entry?.shape.kind !== "adjustment") {
-      fields.outflow = "Enter an outflow or an inflow.";
-      fields.inflow = fields.outflow;
-    }
-  } else if (outflowText) {
-    const problem = amountProblem(
-      outflowText,
-      entry?.shape.kind === "adjustment",
-    );
-    if (problem) fields.outflow = problem;
-    else outflow = parseAmount(outflowText)!;
-  } else {
-    const problem = amountProblem(
-      inflowText,
-      entry?.shape.kind === "adjustment",
-    );
-    if (problem) fields.inflow = problem;
-    else inflow = parseAmount(inflowText)!;
   }
 
   if (other && date < other.date)
@@ -376,9 +395,7 @@ export function buildTransactionDraftCommand({
   }
   if (boundary) {
     const budgetAmount =
-      entry?.fields.budgetSide === "other"
-        ? outflow - inflow
-        : inflow - outflow;
+      entry?.fields.budgetSide === "other" ? -amount : amount;
     const category = view.categories.find((item) => item.id === categoryId);
     if (categoryId === READY_TO_ASSIGN) {
       if (budgetAmount < 0)
@@ -434,7 +451,7 @@ export function buildTransactionDraftCommand({
           "Enter an outflow or an inflow, not both.";
       else if (amount === undefined)
         fields[lineField(line.lineId, "outflow")] = amountProblem(
-          line.outflow.trim() || line.inflow.trim(),
+          readAmount(line.outflow.trim() || line.inflow.trim()),
         )!;
       else if (!amount)
         fields[lineField(line.lineId, "outflow")] = "Enter an amount.";
@@ -465,19 +482,19 @@ export function buildTransactionDraftCommand({
     entry?.shape.kind !== "adjustment"
   ) {
     const category = view.categories.find((item) => item.id === categoryId);
+    const missingCategory =
+      !categoryId &&
+      !(
+        draft.counterpartyShare &&
+        parseAmount(draft.counterpartyShare.amount) === (inflow || outflow)
+      );
     if (categoryId === READY_TO_ASSIGN) {
       if (outflowText)
         fields.categoryId = "Choose a spending category for an outflow.";
       else if (!entry?.fields.readyToAssign)
         fields.categoryId =
           "Use a card payment or statement credit for card inflows.";
-    } else if (
-      !categoryId &&
-      !(
-        draft.counterpartyShare &&
-        parseAmount(draft.counterpartyShare.amount) === (inflow || outflow)
-      )
-    )
+    } else if (missingCategory)
       fields.categoryId = "Choose a category for your part of it.";
     else if (
       categoryId &&
@@ -487,12 +504,7 @@ export function buildTransactionDraftCommand({
     if (
       transaction?.categoryId &&
       !existingEntry?.fields.clearCategory &&
-      (categoryId === READY_TO_ASSIGN ||
-        (!categoryId &&
-          !(
-            draft.counterpartyShare &&
-            parseAmount(draft.counterpartyShare.amount) === (inflow || outflow)
-          )))
+      (categoryId === READY_TO_ASSIGN || missingCategory)
     )
       fields.categoryId =
         "An existing category cannot be cleared. Choose a category.";
@@ -500,7 +512,7 @@ export function buildTransactionDraftCommand({
 
   const counterpartyShare = shareInput(
     draft.counterpartyShare,
-    inflow || -outflow,
+    amount,
     "counterpartyShare",
   );
   if (counterpartyShare && entry?.capabilities.share.mode === "none")
@@ -520,7 +532,7 @@ export function buildTransactionDraftCommand({
     accountId: account!.id,
     date,
     payee,
-    amount: inflow || -outflow,
+    amount,
     categoryId: split
       ? undefined
       : boundary
@@ -542,15 +554,6 @@ export function buildTransactionDraftCommand({
   };
 }
 
-function isCalendarDate(value: string) {
-  if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(value))
-    return false;
-  const date = new Date(`${value}T00:00:00Z`);
-  return (
-    Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
-  );
-}
-
 // Cents from what a person typed, which may be a calculation. The field
 // says which way the money goes, so a negative amount doesn't read.
 function parseAmount(text: string) {
@@ -559,8 +562,7 @@ function parseAmount(text: string) {
 }
 
 // Why the typed amount isn't allowed; adjustments may hold zero.
-function amountProblem(text: string, allowZero = false) {
-  const reading = readAmount(text);
+function amountProblem(reading: AmountReading, allowZero = false) {
   if (!reading.ok) return reading.message;
   if (reading.cents < 0 || (!allowZero && reading.cents === 0))
     return "Enter an amount above zero.";
@@ -569,44 +571,33 @@ function amountProblem(text: string, allowZero = false) {
 export function paymentPayees(view: View, draft: TransactionDraft) {
   const account = view.accounts.find((item) => item.id === draft.accountId);
   if (!account) return [];
-  const entry = classifyRegisterEntry(view.budget, {
-    id: "payment-choice",
-    accountId: account.id,
-    date: draft.date,
-    payee: draft.payee,
-    amount: draftAmount(draft) ?? 0,
-  });
   return [
     ...directEntryAccounts(view.accounts)
       .filter((item) => item.id !== account.id)
       .map((other) => {
-        const amount = draft.inflow
-          ? 1
-          : draft.outflow
-            ? -1
-            : !entry.fields.readyToAssign &&
-                classifyRegisterEntry(view.budget, {
-                  id: "payment-choice",
-                  accountId: other.id,
-                  date: draft.date,
-                  payee: draft.payee,
-                  amount: 0,
-                }).fields.loanPayment
-              ? 1
-              : -1;
+        const paymentFromCash =
+          account.kind === "credit" && other.kind === "cash";
+        const amount =
+          draft.inflow || (!draft.outflow && paymentFromCash) ? 1 : -1;
         return {
           value: `account:${other.id}`,
           label: transferPayee(account, other, amount),
+          inflow: amount > 0,
           accountId: other.id,
           loanId: "",
+          needsCategory: transferNeedsCategory(account, other),
+          categoryId: "",
         };
       }),
-    ...(entry.fields.loanPayment
+    ...(account.kind === "cash"
       ? view.budget.loans.map((loan) => ({
           value: `loan:${loan.id}`,
           label: `Payment to ${loan.name}`,
+          inflow: false,
           accountId: "",
           loanId: loan.id,
+          needsCategory: true,
+          categoryId: loan.categoryId,
         }))
       : []),
   ];

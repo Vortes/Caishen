@@ -1,28 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  addMember,
-  createBook,
-  execute,
-  projectBook,
-} from "../../src/domain/engine";
-import { withPeople } from "../../src/domain/people";
+import { execute, projectBook } from "../../src/domain/engine";
+import { pairedChecking } from "./fixtures/paired-book";
 
 function matchedSettlement() {
-  let book = withPeople(
-    addMember(createBook("alan", "Alan", "2026-10"), "anna", "Anna", "2026-10"),
-  );
-  for (const actor of ["alan", "anna"])
-    book = execute(book, actor, {
-      type: "account.add",
-      id: `checking-${actor}`,
-      accountId: "checking",
-      name: "Checking",
-      kind: "cash",
-      openingBalance: 100_000,
-    });
   return execute(
-    book,
+    pairedChecking().book,
     "alan",
     {
       type: "partner.settle",

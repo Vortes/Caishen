@@ -13,7 +13,7 @@ export function retryDelay(failures: number): number {
   return Math.min(30_000, 1000 * 2 ** (failures - 1));
 }
 
-export type OutboxOptions = {
+type OutboxOptions = {
   clientId: string;
   /** Brings in rows up to at least `revision`. */
   pull: (revision: number) => Promise<void>;
@@ -85,7 +85,7 @@ export class Outbox {
     return op.send
       ? op.send(baseRevision)
       : this.transport.execute({
-          command: op.command!,
+          command: op.command,
           baseRevision,
           clientId: this.options.clientId,
         });

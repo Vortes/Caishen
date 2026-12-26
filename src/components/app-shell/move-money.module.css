@@ -39,8 +39,6 @@
   color: var(--status-overspent);
 }
 
-/* The fields of the move-money and assign forms, between the header and
-   the footer. */
 .fields {
   display: flex;
   flex-direction: column;
@@ -54,33 +52,6 @@
   padding: 10px 12px 0;
 }
 
-.option {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: var(--size-row-sm);
-  padding: 0 8px 0 4px;
-  border-radius: var(--radius-row);
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-.option > :nth-child(2) {
-  flex: 1;
-}
-.check {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 16px;
-  color: var(--accent-solid);
-}
-.empty {
-  padding: 16px 8px;
-  color: var(--text-tertiary);
-  text-align: center;
-}
-
-/* Why the move can't be sent yet, above the buttons that retry it. */
 .formError {
   padding: 10px 12px 0;
 }
@@ -123,10 +94,4 @@
 }
 .pillButton:focus-visible {
   outline-offset: 2px;
-}
-
-@media (pointer: coarse) {
-  .option {
-    min-height: 44px;
-  }
 }

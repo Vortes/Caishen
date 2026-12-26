@@ -92,14 +92,11 @@ export async function migrateBankAccounts(
   try {
     await db.$transaction(
       async (tx) => {
-        await lockBankConnections(
-          tx,
-          userId,
-          legacy.map(({ id }) => id),
-        );
+        const ids = legacy.map(({ id }) => id);
+        await lockBankConnections(tx, userId, ids);
         const connections = await tx.bankConnection.findMany({
           where: {
-            id: { in: legacy.map(({ id }) => id) },
+            id: { in: ids },
             clerkUserId: userId,
             bankAccounts: { none: {} },
           },

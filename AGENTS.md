@@ -12,6 +12,7 @@ Caishen is a Next.js app for personal budgeting, shared expenses, and daily mone
 
 Read the relevant guides before doing that work:
 
+- Starting a fresh worktree, handing off work or publishing changes: [Caishen delivery skill](.agents/skills/caishen-delivery/SKILL.md).
 - Implementing application changes or changing repository tooling: [Development](docs/agents/development.md).
 - Changing how budgeting works: [Budgeting](docs/agents/budgeting.md).
 - Building or changing UI, or running E2E tests: [UI pipeline and E2E approval](docs/agents/ui-review.md).

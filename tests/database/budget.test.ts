@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "../../src/generated/prisma";
 import { isCounterparty } from "../../src/domain/engine";
-import { ObservedRevision } from "../../src/server/api/trpc";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
 import {
   apiFixture,
@@ -65,12 +64,7 @@ function purchase(amount: number) {
 void test("a signed-out request cannot read a budget", async () => {
   const db = new PrismaClient();
   try {
-    const api = createCaller({
-      db,
-      userId: null,
-      headers: new Headers(),
-      revision: new ObservedRevision(),
-    });
+    const api = createCaller({ db, userId: null });
     await assert.rejects(api.budget.state({ month }), { code: "UNAUTHORIZED" });
   } finally {
     await db.$disconnect();
@@ -79,12 +73,7 @@ void test("a signed-out request cannot read a budget", async () => {
 void test("a new user can create a budget through the API", async () => {
   const db = new PrismaClient();
   const userId = `test-new-${randomUUID()}`;
-  const api = createCaller({
-    db,
-    userId,
-    headers: new Headers(),
-    revision: new ObservedRevision(),
-  });
+  const api = createCaller({ db, userId });
   try {
     assert.equal((await api.budget.overview()).status, "new");
     await api.budget.onboard({
@@ -194,7 +183,34 @@ void test("another user's private accounts and purchases are inaccessible", asyn
     ).length,
     0,
   );
-  await assert.rejects(bob.run({ ...purchase(-100), transactionId: "stolen" }));
+  const own = await bob.run({
+    type: "account.add",
+    id: randomUUID(),
+    accountId: "bob-bank",
+    name: "Bob checking",
+    kind: "cash",
+    openingBalance: 10_000,
+    date: "2026-10-01",
+  });
+  const attempt = (accountId: string, categoryId?: string) =>
+    bob.api.budget.execute({
+      clientId: "test",
+      baseRevision: own.revision,
+      command: {
+        ...purchase(-100),
+        transactionId: "stolen",
+        accountId,
+        categoryId,
+      },
+    });
+  await assert.rejects(attempt("alice-bank"), {
+    code: "BAD_REQUEST",
+    message: /Account access denied/,
+  });
+  await assert.rejects(attempt("bob-bank", "alice-private"), {
+    code: "BAD_REQUEST",
+    message: /Category access denied/,
+  });
   const invitation = await invitationFrom(db, alice.userId);
   await bob.api.budget.joinInvitation({ id: invitation });
   const shared = await bob.state();
@@ -247,8 +263,6 @@ void test("joining a household survives a serialization conflict", async (t) => 
   await createCaller({
     db: retrying,
     userId: bob.userId,
-    headers: new Headers(),
-    revision: new ObservedRevision(),
   }).budget.joinInvitation({ id });
   assert.equal(conflict, false, "the database failure was exercised");
   assert.equal((await bob.state()).view!.members.length, 2);

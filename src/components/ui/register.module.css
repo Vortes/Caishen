@@ -15,7 +15,6 @@
 .columns {
   display: grid;
   align-items: center;
-  column-gap: 16px;
   width: 100%;
   padding: 0 var(--space-row-x) 0 var(--row-gutter);
   grid-template-columns: var(--columns);
@@ -53,8 +52,8 @@
   display: flex;
   justify-content: center;
 }
-/* The C column's toggle, over its row in the last column. */
-.clearedActions {
+.clearedActions,
+.rowActions {
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -97,7 +96,7 @@
   z-index: 2;
   top: 0;
   height: var(--size-row-md);
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid transparent;
   background: var(--surface-panel);
   color: var(--text-tertiary);
   font-size: var(--type-small);
@@ -114,10 +113,14 @@
   padding-top: 8px;
   background: var(--surface-panel);
 }
-.groupRow,
-.dayRow {
+.register .pendingHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
   height: var(--size-row-lg);
-  margin-top: 4px;
+  margin: 0;
+  padding: 0 var(--space-row-x) 0 var(--row-gutter);
   border: 0;
   border-radius: 6px;
   background: var(--surface-group);
@@ -126,19 +129,11 @@
   font-weight: 500;
   text-align: left;
 }
-.register .groupRow {
-  color: var(--text-secondary);
-  font-size: var(--type-body);
-  font-weight: 500;
+.register .pendingHeader:not(:last-child) {
+  margin-bottom: var(--space-inset);
 }
-.register .groupRow:hover {
+.register .pendingHeader:hover {
   color: var(--text-primary);
-}
-.dayRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 var(--space-row-x) 0 var(--row-gutter);
 }
 .groupCaret {
   color: var(--text-tertiary);
@@ -147,7 +142,7 @@
 /* Rotated, the chevron keeps its box's center, but a > carries its weight
    on the open side and reads as sitting left, away from the name. A pixel
    toward the point centers it. */
-.groupRow[aria-expanded="false"] .groupCaret {
+.pendingHeader[aria-expanded="false"] .groupCaret {
   transform: translateX(1px) rotate(-90deg);
 }
 .groupCount {
@@ -174,12 +169,6 @@
   border-radius: 50%;
   background: var(--text-secondary);
 }
-.row:hover {
-  background: var(--surface-hover);
-}
-.row[aria-current="true"] {
-  background: var(--surface-selected);
-}
 /* Pending rows sit one text step back from cleared ones, in a single tone:
    the bank hasn't settled them, so their amounts may still change. A
    pending inflow isn't in the balance yet, so it isn't green either. */
@@ -187,21 +176,16 @@
 .row[data-pending] .numeric[data-inflow] {
   color: var(--text-secondary);
 }
-/* The register's rules, under its column header and its pending rows, run
-   past the list's inset to the panel's edges, like the panel header's. The
-   border stays, transparent, so the rows keep their place. */
-.register .columnHeader {
-  border-bottom-color: transparent;
-}
 /* The first transaction clears the rule by the same inset as the pending
    group and the new-transaction editor, and keeps it when it opens in place,
    so its fields stay level with the text they replace. */
 .register .columnHeader + .rowWrap,
-.register .columnHeader + .row,
 .register .columnHeader + form,
 .register .columnHeader + .windowStart {
   margin-top: var(--space-inset);
 }
+/* The rules extend past the list's inset. Transparent borders keep the
+   rows in place. */
 .register .columnHeader::after,
 .pendingGroup::after {
   content: "";
@@ -215,13 +199,6 @@
 }
 /* The pending heading and rows, set apart from the cleared ones below. Each
    rule has the same 8px on both sides. */
-.pendingHeader {
-  width: 100%;
-  margin: 0;
-}
-.pendingHeader:not(:last-child) {
-  margin-bottom: var(--space-inset);
-}
 .pendingGroup {
   position: relative;
   margin-bottom: var(--space-inset);
@@ -231,11 +208,6 @@
 .rowWrap {
   position: relative;
 }
-/* Each row isolates its own stacking, so the row whose Assigned field is
-   open rises above the rows below for the field's error to hang over them. */
-.rowWrap:has([data-editing]) {
-  z-index: 3;
-}
 /* The checkbox overlays the row, so hover is tracked on the wrapper to keep
    the row highlighted while the pointer is on the checkbox. */
 .rowWrap:has(> .row):hover {
@@ -243,16 +215,6 @@
 }
 .rowWrap:has(> .row[aria-current="true"]) {
   background: var(--surface-selected);
-}
-.rowWrap > .row,
-.rowWrap:hover > .row,
-.rowWrap > .row[aria-current="true"] {
-  background: transparent;
-}
-.rowActions {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
 }
 .counterpartAction {
   grid-column: 2;
@@ -327,7 +289,7 @@
 }
 
 .row:focus-visible,
-.groupRow:focus-visible {
+.pendingHeader:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
   border-radius: 6px;

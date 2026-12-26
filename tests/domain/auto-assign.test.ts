@@ -202,26 +202,32 @@ void test("what's still to fund for your partner comes after dated targets, like
 });
 
 void test("weekly targets are funded one week at a time between other due dates", () => {
-  // October 2026 Saturdays: 3, 10, 17, 24, 31. $400 already covers the first four.
-  const scope = [
-    category("groceries", {
-      target: target({ cadence: "weekly", amount: 10000, weekday: 6 }),
-      assigned: 40000,
-      available: 13190,
-      needed: 10000,
-    }),
-    category("netflix", {
-      target: target({ cadence: "monthly", amount: 1549, monthDay: 23 }),
-      needed: 1549,
-    }),
-  ];
-  const plan = planAutoAssign({
-    option: "underfunded",
-    scope,
-    readyToAssign: 50000,
-    month,
-  });
-  assert.deepEqual(ids(plan), ["netflix:1549", "groceries:10000"]);
+  // October 2026 Saturdays fall on the 3rd, 10th, 17th, 24th and 31st.
+  const plan = (assigned: number, needed: number, readyToAssign: number) =>
+    planAutoAssign({
+      option: "underfunded",
+      readyToAssign,
+      month,
+      scope: [
+        category("groceries", {
+          target: target({ cadence: "weekly", amount: 10000, weekday: 6 }),
+          assigned,
+          available: 13190,
+          needed,
+        }),
+        category("netflix", {
+          target: target({ cadence: "monthly", amount: 1549, monthDay: 23 }),
+          needed: 1549,
+        }),
+      ],
+    });
+  assert.deepEqual(ids(plan(40_000, 10_000, 50_000)), [
+    "netflix:1549",
+    "groceries:10000",
+  ]);
+  const limited = plan(20_000, 30_000, 11_549);
+  assert.deepEqual(ids(limited), ["groceries:10000", "netflix:1549"]);
+  assert.equal(limited.short, 20_000);
 });
 
 void test("overspent categories with a target are covered and fully funded", () => {
@@ -232,9 +238,33 @@ void test("overspent categories with a target are covered and fully funded", () 
       available: -1299,
       needed: 1299,
     }),
+    category("groceries", {
+      target: target({ cadence: "monthly", amount: 5000 }),
+      assigned: 3000,
+      available: -500,
+      needed: 2000,
+    }),
+    category("fuel", {
+      target: target({ cadence: "monthly", amount: 5000 }),
+      assigned: 4500,
+      available: -1000,
+      needed: 500,
+    }),
     category("dining", { assigned: 0, available: -500 }),
   ];
-  assert.equal(optionAmount("underfunded", scope), 1799);
+  assert.equal(optionAmount("underfunded", scope), 4799);
+  const plan = planAutoAssign({
+    option: "underfunded",
+    scope,
+    readyToAssign: 4799,
+    month,
+  });
+  assert.deepEqual(ids(plan), [
+    "apartment:1299",
+    "groceries:2000",
+    "fuel:1000",
+    "dining:500",
+  ]);
 });
 
 void test("snoozed targets and categories without one are skipped unless overspent", () => {
@@ -245,6 +275,11 @@ void test("snoozed targets and categories without one are skipped unless overspe
       available: 20333,
     }),
     category("gifts", { available: 4500 }),
+    category("groceries", {
+      target: target({ cadence: "monthly", amount: 5000 }),
+      snoozed: true,
+      available: -725,
+    }),
   ];
   const plan = planAutoAssign({
     option: "underfunded",
@@ -252,44 +287,55 @@ void test("snoozed targets and categories without one are skipped unless overspe
     readyToAssign: 100000,
     month,
   });
-  assert.deepEqual(plan.changes, []);
+  assert.deepEqual(ids(plan), ["groceries:725"]);
 });
 
 void test("averages start at the first active month and exclude the current month", () => {
   const dining = category("dining", {
     history: {
-      assigned: [0, 0, 25000, 30000, 25000, 25000],
-      spent: [0, 4210, 28840, 26115, 31120, 31120],
+      assigned: [0, 0, 25000, 30000, 30000, 25000],
+      spent: [0, 4210, 28840, 26115, 30120, 31120],
     },
   });
   assert.deepEqual(pastAmounts(dining), {
     lastAssigned: 25000,
     lastSpent: 31120,
-    averageAssigned: 26250,
-    averageSpent: 24281,
+    averageAssigned: 27500,
+    averageSpent: 24081,
   });
 });
 
+const historyOptions = [
+  ["assigned-last-month", 192_814],
+  ["spent-last-month", 194_000],
+  ["average-assigned", 191_907],
+  ["average-spent", 192_000],
+] as const;
+
 void test("history options release money before funding increases", () => {
   const scope = [
+    category("rent", {
+      history: { assigned: [191_000, 192_814], spent: [190_000, 194_000] },
+    }),
     category("gifts", {
       assigned: 5000,
       available: 5000,
-      history: { assigned: [0], spent: [0] },
-    }),
-    category("rent", {
-      assigned: 0,
-      history: { assigned: [192814], spent: [192814] },
+      history: { assigned: [0, 0], spent: [0, 0] },
     }),
   ];
-  const plan = planAutoAssign({
-    option: "assigned-last-month",
-    scope,
-    readyToAssign: 190000,
-    month,
-  });
-  assert.deepEqual(ids(plan), ["gifts:-5000", "rent:192814"]);
-  assert.equal(plan.short, 0);
+  for (const [option, amount] of historyOptions) {
+    assert.equal(optionAmount(option, scope), amount, option);
+    for (const order of [scope, [...scope].reverse()]) {
+      const plan = planAutoAssign({
+        option,
+        scope: order,
+        readyToAssign: 190_000,
+        month,
+      });
+      assert.deepEqual(ids(plan), ["gifts:-5000", `rent:${amount}`], option);
+      assert.equal(plan.short, 0, option);
+    }
+  }
 });
 
 void test("money already spent stays assigned", () => {
@@ -336,13 +382,11 @@ void test("reduce overfunding returns what is assigned beyond the target", () =>
 });
 
 void test("history options skip categories with no earlier month", () => {
-  const plan = planAutoAssign({
-    option: "assigned-last-month",
-    scope: [category("new", { assigned: 5000, available: 5000 })],
-    readyToAssign: 0,
-    month,
-  });
-  assert.deepEqual(plan.changes, []);
+  const scope = [category("new", { assigned: 5000, available: 5000 })];
+  for (const [option] of historyOptions) {
+    const plan = planAutoAssign({ option, scope, readyToAssign: 0, month });
+    assert.deepEqual(plan.changes, [], option);
+  }
 });
 
 void test("resets show the money they return to Ready to Assign", () => {

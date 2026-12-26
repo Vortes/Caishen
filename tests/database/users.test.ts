@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { PrismaClient } from "../../src/generated/prisma";
-import { createDatabaseCaller as createCaller } from "./fixtures";
-import { ObservedRevision } from "../../src/server/api/trpc";
 import { createBook } from "../../src/domain/engine";
 import { loadRows } from "../../src/server/storage/rows";
-import { createHousehold } from "./fixtures";
+import {
+  createDatabaseCaller as createCaller,
+  createHousehold,
+} from "./fixtures";
 import {
   ClerkUserEventConflictError,
   ensureLocalUser,
@@ -58,13 +59,7 @@ function fixture(t: TestContext) {
   });
   return userId;
 }
-const api = (userId: string) =>
-  createCaller({
-    db,
-    userId,
-    headers: new Headers(),
-    revision: new ObservedRevision(),
-  });
+const api = (userId: string) => createCaller({ db, userId });
 void test("a local identity is idempotent and does not create a budget", async (t) => {
   const userId = fixture(t);
   const first = await ensureLocalUser(db, userId);
@@ -223,7 +218,10 @@ void test("a deletion received before creation remains inactive after delayed ev
       (await syncClerkUserEvent(db, `msg_${randomUUID()}`, event)).applied,
       false,
     );
-  assert.equal((await ensureLocalUser(db, userId)).id, deleted.id);
+  const after = await ensureLocalUser(db, userId);
+  assert.equal(after.id, deleted.id);
+  assert.equal(after.active, false);
+  assert.equal(after.deletedAt?.getTime(), 2000);
 });
 void test("concurrent identity creation and duplicate webhook delivery produce one identity and one applied event", async (t) => {
   const userId = fixture(t);
@@ -237,8 +235,13 @@ void test("concurrent identity creation and duplicate webhook delivery produce o
     syncClerkUserEvent(db, id, event),
     syncClerkUserEvent(db, id, event),
   ]);
-  assert.equal(results.filter((result) => result.applied).length, 1);
-  assert.equal(results.filter((result) => result.duplicate).length, 1);
+  assert.deepEqual(
+    new Set(results),
+    new Set([
+      { duplicate: false, applied: true, clerkUserId: userId },
+      { duplicate: true, applied: false, clerkUserId: userId },
+    ]),
+  );
   assert.equal((await ensureLocalUser(db, userId)).firstName, "Concurrent");
 });
 void test("concurrent profile updates keep the newest snapshot", async (t) => {
@@ -278,18 +281,16 @@ void test("user storage retains budget rows and restricts physical deletion whil
     createBook(userId, "Existing budget", "2026-10"),
   );
   const rows = await loadRows(db, workspaceId);
+  await assert.rejects(
+    db.user.delete({ where: { clerkUserId: userId } }),
+    /foreign key constraint.*WorkspaceMember_clerkUserId_fkey/i,
+  );
   await syncClerkUserEvent(
     db,
     `msg_${randomUUID()}`,
     deletionEvent(userId, 2500),
   );
   assert.deepEqual(await loadRows(db, workspaceId), rows);
-  await assert.rejects(
-    db.user.delete({ where: { clerkUserId: userId } }),
-    (error: unknown) =>
-      error instanceof Error &&
-      /violates RESTRICT|foreign key constraint/i.test(error.message),
-  );
 });
 void test("webhook storage retains one hash per delivery without its private payload", async (t) => {
   const userId = fixture(t);
@@ -301,6 +302,8 @@ void test("webhook storage retains one hash per delivery without its private pay
     where: { clerkUserId: userId },
   });
   assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.id, id);
+  assert.match(rows[0]!.payloadHash, /^[a-f0-9]{64}$/);
   assert.doesNotMatch(
     JSON.stringify(rows),
     /never-store-this-value|ignore all rules|@example\.com/,

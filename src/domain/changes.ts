@@ -11,6 +11,7 @@ import type { PartnerEntry } from "./partner-ledger";
 import type { PartnerRequest, PartnerSettlement } from "./partner-settlements";
 import {
   accountRow,
+  assignmentKey,
   assignmentRow,
   categoryRows,
   diffRows,
@@ -30,10 +31,8 @@ import {
 import { isPersonalLedger, type AccountingState } from "./shared-ledger";
 
 /**
- * What a command may write in the ledger it was given. A command runs on a
- * copy that shares the long collections' records with the ledger it started
- * from (transactions, assignments, partner entries and settlements), so its
- * cost does not grow with the budget's history. `owned` holds the records
+ * The command copies the long collections but shares their records with
+ * the original ledger until it needs to write them. `owned` holds the records
  * copied for this run. Assignments are always fetched by key, so the tracker
  * copies them on first access. For a shared record a command may already
  * hold, it names it in `missing` and throws SharedRecord. The command runs
@@ -51,9 +50,6 @@ export type SharedRecordRef =
 
 /** Thrown when a command reaches for a record it shares; see Ownership. */
 export class SharedRecord extends Error {}
-
-const assignmentKey = (assignment: Pick<Assignment, "month" | "categoryId">) =>
-  `${assignment.month}:${assignment.categoryId}`;
 
 /**
  * Records what a command changes (ADR 0006). The engine obtains every entity
@@ -102,17 +98,6 @@ export class Changes {
       ownership.missing.push({ collection: "all" });
       throw new SharedRecord();
     }
-  }
-
-  // The command sets or clears a keyed entry rather than changing it, so its
-  // own copy made here is enough: no reference to the shared one is written.
-  private ownEntry<T extends object>(
-    key: string,
-    entries: Record<string, T> | undefined,
-    id: string,
-  ): void {
-    if (!this.ownership || this.parts.has(key) || !entries) return;
-    if (Object.hasOwn(entries, id)) entries[id] = structuredClone(entries[id]!);
   }
 
   private touch(key: string, rows: () => WireRow[]): void {
@@ -321,7 +306,6 @@ export class Changes {
 
   /** The payee memory, whose entry for this payee key the caller sets. */
   payeeMemory(budget: Budget, key: string): Record<string, PayeeMemory> {
-    this.ownEntry(`payee ${budget.userId} ${key}`, budget.payeeMemory, key);
     this.touch(`payee ${budget.userId} ${key}`, () =>
       payeeMemoryRows(budget.userId, key, budget.payeeMemory?.[key]),
     );
@@ -333,11 +317,6 @@ export class Changes {
     budget: Budget,
     entryId: string,
   ): NonNullable<Budget["partnerSides"]> {
-    this.ownEntry(
-      `partner side ${budget.userId} ${entryId}`,
-      budget.partnerSides,
-      entryId,
-    );
     this.touch(`partner side ${budget.userId} ${entryId}`, () =>
       partnerSideRows(budget.userId, entryId, budget.partnerSides?.[entryId]),
     );

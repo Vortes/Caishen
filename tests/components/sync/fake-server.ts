@@ -1,4 +1,6 @@
+import type { CommandInput } from "../../domain/fixtures/command";
 import { TRPCError } from "@trpc/server";
+import type { RouterInputs } from "~/trpc/react";
 import {
   applyChangeSet,
   composeChangeSets,
@@ -20,6 +22,7 @@ import {
   execute,
   executeWithChanges,
   ledgerCommandSchema,
+  projectBook,
   type Book,
   type Command,
   type LedgerCommand,
@@ -30,6 +33,7 @@ import {
   type WireRow,
   diffRows,
   rowsToBook,
+  rowsToPersonalLedger,
   rowVisibleTo,
   type ChangeSet,
   type RowSet,
@@ -62,8 +66,6 @@ function clientFormat(build: string) {
   return Number.isSafeInteger(format) ? format : 0;
 }
 
-type WithoutId<T> = T extends unknown ? Omit<T, "id"> : never;
-
 export class FakeServer {
   revision = 0;
   rows: RowSet;
@@ -75,8 +77,6 @@ export class FakeServer {
   /** Whether a retried operation's change set is still kept. */
   keepsChangeSets = true;
   readonly executed: { actorId: string; input: ExecuteInput }[] = [];
-  /** Runs as each command arrives, before the server applies it. */
-  onExecute?: (input: ExecuteInput) => void;
   /** Pulls from a browser of an older format are answered staleClient. */
   minimumFormat = MINIMUM_CLIENT_FORMAT;
   readonly pulls: { viewerId: string; input: PullInput }[] = [];
@@ -126,35 +126,45 @@ export class FakeServer {
 
   rejectImport(
     userId: string,
-    input: {
-      operationId?: string;
-      connectionId: string;
-      logicalId: string;
-      expectedFingerprint?: string;
-      decidedAt?: string;
-    },
+    input: RouterInputs["budget"]["resolveImport"],
   ): ExecuteResult {
-    const operationId = input.operationId!;
+    const { operationId, expectedFingerprint } = input;
+    if (
+      !operationId ||
+      !expectedFingerprint ||
+      input.command ||
+      input.review ||
+      input.existingTransactionId
+    )
+      throw new SyncError("rejected", "Invalid bank import rejection.");
+    const hash = canonicalJson({
+      type: "bank.import.reject",
+      id: operationId,
+      connectionId: input.connectionId,
+      logicalId: input.logicalId,
+      fingerprint: expectedFingerprint,
+    });
     const previous = this.operations.get(operationId);
-    if (previous)
-      return {
-        revision: previous.revision,
-        changeSet: previous.changeSet,
-        rebased: false,
-      };
+    if (previous) return this.earlier(previous, userId, hash);
+    if (input.expectedRevision !== this.revision)
+      throw new SyncError(
+        "conflict",
+        "Your budget changed. Refresh before rejecting this import.",
+        this.revision,
+      );
     const changeSet = {
       ...rejectImportChange(
         this.rows,
         userId,
         input.connectionId,
         input.logicalId,
-        input.expectedFingerprint!,
+        expectedFingerprint,
         input.decidedAt ?? new Date().toISOString(),
       ),
       operationId,
     };
     return {
-      ...this.commit(userId, canonicalJson(input), changeSet),
+      ...this.commit(userId, hash, changeSet),
       rebased: false,
     };
   }
@@ -217,7 +227,6 @@ export class FakeServer {
 
   execute(actorId: string, input: ExecuteInput): ExecuteResult {
     this.executed.push({ actorId, input });
-    this.onExecute?.(input);
     return this.run(actorId, input.command, input.baseRevision);
   }
 
@@ -394,7 +403,7 @@ export class FakeServer {
 const isZodError = (error: unknown) =>
   error instanceof Error && error.name === "ZodError";
 
-type Delivery = { release: () => void; fail: () => void };
+type Delivery = { release: () => void };
 
 /**
  * One browser's connection to the fake server. Answers can be held back
@@ -460,7 +469,6 @@ export class FakeConnection implements SyncTransport {
     return new Promise((resolve, reject) =>
       this.held.push({
         release: () => settle(resolve, reject),
-        fail: () => reject(new TypeError("Failed to fetch")),
       }),
     );
   }
@@ -475,7 +483,7 @@ export function household(): Book {
     "2026-09",
   );
   let sequence = 0;
-  const run = (actorId: string, command: WithoutId<Command>) => {
+  const run = (actorId: string, command: CommandInput) => {
     book = execute(book, actorId, {
       ...command,
       id: `setup-${++sequence}`,
@@ -506,4 +514,24 @@ export function household(): Book {
     categoryId: "food",
   });
   return book;
+}
+
+export const month = "2026-10";
+
+export const assign = (
+  id: string,
+  categoryId: string,
+  amount: number,
+): Command => ({
+  type: "assign",
+  id,
+  categoryId,
+  month,
+  amount,
+});
+
+/** What the server holds, as Alex's browser should show it. */
+export function serverMonth(server: FakeServer) {
+  const ledger = rowsToPersonalLedger(rowsIn(server.rows), "alex");
+  return projectBook(ledger, "alex", month, month);
 }

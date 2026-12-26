@@ -1,12 +1,11 @@
 import type { View } from "~/components/budget/types";
 import type { Budget } from "~/domain/engine";
 import { newId } from "~/components/budget/format";
-import { transactionActions } from "./transaction-actions";
 import {
-  createImportDraft,
-  importRowId,
-  type BankImport,
-} from "./import-draft";
+  selectedTransactions,
+  transactionActions,
+} from "./transaction-actions";
+import { createImportDraft, type BankImport } from "./import-draft";
 import {
   buildTransactionDraftCommand,
   type PreparedTransactionChange,
@@ -35,11 +34,11 @@ export function prepareTransactionCategories(
 ): PreparedTransactionChange[] {
   const changes: PreparedTransactionChange[] = [];
   const transactionIds: string[] = [];
-  for (const rowId of ids) {
-    const transaction = view.budget.transactions.find(
-      (item) => item.id === rowId,
-    );
-    const imported = imports.find((item) => importRowId(item) === rowId);
+  for (const { rowId, transaction, imported } of selectedTransactions(
+    view,
+    imports,
+    ids,
+  )) {
     const item = transaction ?? imported;
     if (!item || !transactionActions(view, item).categorize)
       throw new Error("This selection changed. Select the transactions again.");

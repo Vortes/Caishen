@@ -7,8 +7,6 @@ import { AssignMoneyPopover } from "./assign-money";
 import { money } from "./model";
 import styles from "./shell.module.css";
 
-// The shell's card, titled Ready to Assign whatever the amount: its action opens the Assign Money popover, which reads
-// the live budget.
 export function RtaCard({ amount }: { amount: number }) {
   const state = amount > 0 ? "positive" : amount < 0 ? "over" : "zero";
   const action =

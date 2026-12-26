@@ -10,7 +10,7 @@ const ticks = new Set<{ current: Tick }>();
 let frame = 0;
 const run = (now: number) => {
   perf?.loop();
-  const started = performance.now();
+  const started = perf ? performance.now() : 0;
   for (const tick of [...ticks]) tick.current(now);
   perf?.frame(now, performance.now() - started);
   frame = ticks.size ? requestAnimationFrame(run) : 0;

@@ -38,11 +38,9 @@ type FlowState =
   // Saved, but its first update failed; the member can retry.
   | { step: "syncFailed"; connectionId: string; error: string };
 const initial: FlowState = { step: "idle" };
-// Ending without a reason to give is ending idle.
-const failed = (error: string): FlowState =>
-  error ? { step: "failed", error } : initial;
+const failed = (error: string): FlowState => ({ step: "failed", error });
 const failureMessage = (error: unknown, fallback: string) =>
-  error instanceof Error ? error.message : fallback;
+  error instanceof Error && error.message.trim() ? error.message : fallback;
 
 export function usePlaidLink() {
   const { isLoaded, userId } = useAuth();
@@ -79,14 +77,18 @@ export function usePlaidLink() {
     utils,
   };
 
-  const cancel = useCallback(() => {
-    generation.current += 1;
-    pendingReview.current = null;
-    busy.current = false;
+  const release = useCallback(() => {
     const previous = handler.current;
     handler.current = null;
     previous?.destroy();
   }, []);
+
+  const cancel = useCallback(() => {
+    generation.current += 1;
+    pendingReview.current = null;
+    busy.current = false;
+    release();
+  }, [release]);
 
   useEffect(() => cancel, [cancel, userId]);
 
@@ -100,11 +102,6 @@ export function usePlaidLink() {
       const sdk = await loadPlaid();
       if (generation.current !== current) return;
       let finished = false;
-      const release = () => {
-        const previous = handler.current;
-        handler.current = null;
-        previous?.destroy();
-      };
       const finish = async (
         publicToken: string,
         metadata: PlaidLinkMetadata,
@@ -137,15 +134,16 @@ export function usePlaidLink() {
                 metadata,
                 reviewId,
               });
+          if (generation.current !== current) return;
           saved = result.id;
           pendingReview.current = null;
-          if (generation.current !== current) return;
           setState({ step: "syncing", connectionId: result.id });
           await operations.current.sync.mutateAsync();
           await operations.current.utils.budget.invalidate();
           if (generation.current === current)
             setState({ step: "connected", connectionId: result.id });
         } catch (error) {
+          if (generation.current !== current) return;
           if (
             !saved &&
             reviewId &&
@@ -170,6 +168,7 @@ export function usePlaidLink() {
               });
               return;
             } catch (reviewFailure) {
+              if (generation.current !== current) return;
               error = reviewFailure;
             }
           }
@@ -227,20 +226,22 @@ export function usePlaidLink() {
               console.error("Link exit could not be recorded", failure),
             );
           setState(
-            failed(
-              error
-                ? (error.display_message ??
-                    error.error_message ??
-                    "Your bank connection ended before completion. Try again.")
-                : "",
-            ),
+            error
+              ? failed(
+                  [
+                    error.display_message?.trim(),
+                    error.error_message?.trim(),
+                  ].find(Boolean) ??
+                    "Your bank connection ended before completion. Try again.",
+                )
+              : initial,
           );
         },
       });
       setState({ step: "link", connectionId: session.connectionId });
       handler.current.open();
     },
-    [],
+    [release],
   );
 
   const start = useCallback(

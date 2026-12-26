@@ -1,51 +1,30 @@
 import { z } from "zod";
 import { Prisma, type DailyDelivery } from "~/generated/prisma";
-import { createResendClient } from "~/server/integrations/daily-review";
+import {
+  createResendClient,
+  deliveryFields,
+  type DailyReviewSchedule,
+} from "~/server/integrations/daily-review";
 import { providerIdSchema } from "~/server/integrations/validation";
 import { reportUnreadable, zodIssues } from "./stored-data";
 import type { Database } from "./household";
 
 export const dailyDeliveryPayloadSchema = z
   .object({
-    from: z
-      .string()
-      .min(3)
-      .max(320)
-      .refine((value) => !/[\r\n]/.test(value)),
-    to: z.string().email().max(320),
-    dedupeKey: z
-      .string()
-      .min(1)
-      .max(256)
-      .regex(/^[\x21-\x7e]+$/),
+    ...deliveryFields,
     scheduledAt: z.string().datetime().optional(),
     unsubscribeUrl: z.string().url().optional(),
-    message: z
-      .object({
-        subject: z
-          .string()
-          .min(1)
-          .max(200)
-          .refine((value) => !/[\r\n]/.test(value)),
-        text: z.string().min(1).max(10_000),
-      })
-      .strict(),
   })
   .strict();
 export type DailyDeliveryPayload = z.infer<typeof dailyDeliveryPayloadSchema>;
-export type DailyDeliveryTarget = {
-  localDate: string;
-  scheduledAt: string;
-  dedupeKey: string;
-};
 
 export async function claimDailyDelivery(
   db: Database,
   userId: string,
-  target: DailyDeliveryTarget,
+  target: Pick<DailyReviewSchedule, "localDate" | "scheduledAt">,
   now: Date,
 ) {
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; ; attempt++) {
     try {
       return await db.$transaction(
         async (tx) => {
@@ -117,7 +96,6 @@ export async function claimDailyDelivery(
       throw error;
     }
   }
-  throw new Error("The daily delivery could not be claimed.");
 }
 
 type CancelEmail = (providerId: string) => Promise<{ id: string }>;
@@ -135,7 +113,6 @@ async function recoverAttemptedDelivery(
     {
       localDate: delivery.localDate,
       scheduledAt: delivery.scheduledAt!.toISOString(),
-      dedupeKey: `daily-review:${delivery.clerkUserId}:${delivery.localDate}`,
     },
     now,
   );
@@ -204,6 +181,16 @@ async function recoverAttemptedDelivery(
   }
 }
 
+export const pendingDeliveryConditions: Prisma.DailyDeliveryWhereInput[] = [
+  { status: "scheduled", providerId: { not: null } },
+  {
+    status: { in: ["preparing", "sending", "failed", "unknown"] },
+    providerId: null,
+    firstAttemptAt: { not: null },
+  },
+  { status: "preparing", providerId: null, firstAttemptAt: null },
+];
+
 export async function cancelScheduledDailyReviews(
   db: Database,
   userId: string,
@@ -227,18 +214,7 @@ export async function cancelScheduledDailyReviews(
     scheduledAt: { gt: now },
   };
   const deliveries = await db.dailyDelivery.findMany({
-    where: {
-      ...where,
-      OR: [
-        { status: "scheduled", providerId: { not: null } },
-        {
-          status: { in: ["preparing", "sending", "failed", "unknown"] },
-          providerId: null,
-          firstAttemptAt: { not: null },
-        },
-        { status: "preparing", providerId: null, firstAttemptAt: null },
-      ],
-    },
+    where: { ...where, OR: pendingDeliveryConditions },
   });
   let canceled = 0;
   for (const pending of deliveries) {
