@@ -1,0 +1,15 @@
+{
+  "id": "open-savings",
+  "accountId": "savings",
+  "date": "2026-10-17",
+  "amount": 1234,
+  "payee": "Starting Balance",
+  "status": "posted",
+  "expenseMonth": "2026-10",
+  "revision": 1,
+  "reviewed": true,
+  "kind": "adjustment",
+  "userId": "alex",
+  "sort": 0,
+  "cleared": true
+}

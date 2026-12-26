@@ -14,7 +14,6 @@ export function XAxis({
   maxTicks?: number;
 }) {
   const ctx = useChartPart("XAxis");
-  if (!ctx.ready) return null;
 
   const step = Math.max(1, Math.ceil(ctx.dataLength / maxTicks));
   const y = ctx.plot.height + tickMargin;
@@ -29,9 +28,8 @@ export function XAxis({
           : String((raw as string | number | undefined) ?? "");
         return (
           <text
-            // biome-ignore lint/suspicious/noArrayIndexKey: index is the stable x position
             key={i}
-            x={ctx.xCenter(i) ?? 0}
+            x={ctx.xCenter(i)}
             y={y}
             textAnchor="middle"
             dominantBaseline="hanging"

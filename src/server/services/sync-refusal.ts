@@ -1,8 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import type { TRPC_ERROR_CODE_KEY } from "@trpc/server/rpc";
-
-export type SyncErrorKind =
-  "rejected" | "conflict" | "revertRefused" | "staleClient" | "noBudget";
+import type { SyncErrorKind } from "~/domain/sync-refusal";
 
 /**
  * A refusal the browser can act on, sent as `data.caishen` on the error

@@ -5,18 +5,19 @@ import {
   BufferGeometry,
   Matrix4,
   Mesh,
-  PerspectiveCamera,
+  type PerspectiveCamera,
   Scene,
   type ShaderMaterial,
   type Texture,
-  WebGLRenderer,
+  type WebGLRenderer,
 } from "three";
 import { washiById } from "~/domain/invitation";
 import { inviteConfig } from "./config";
-import { CAMERA_DISTANCE, LANDING, type View } from "./geometry";
+import { LANDING, type View } from "./geometry";
 import { shapeSheet } from "./harrier";
 import type { Stroke } from "./ink";
 import { createPaperMaterial, dyePaper } from "./paper-material";
+import { createPaperRenderer } from "./paper-renderer";
 import { sheet } from "./plane-motion";
 import { printTexture, type Invitation } from "./print";
 import { useFrame } from "./use-frame";
@@ -86,18 +87,12 @@ export function Sheet3D({
 
   useLayoutEffect(() => {
     const element = host.current!;
-    const renderer = new WebGLRenderer({
-      antialias: window.devicePixelRatio < 2,
-      alpha: true,
-    });
-    renderer.setClearColor(0x000000, 0);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const { renderer, camera, fit: fitPaper } = createPaperRenderer();
     Object.assign(renderer.domElement.style, {
       opacity: "0",
       transition: "opacity 200ms ease-out",
     });
     element.appendChild(renderer.domElement);
-    const camera = new PerspectiveCamera(30, 1, 200, 60000);
     const geometry = new BufferGeometry();
     writeAttribute(geometry, "position", flat.positions, 3);
     writeAttribute(geometry, "rest", flat.rests, 2);
@@ -114,17 +109,7 @@ export function Sheet3D({
     const fit = () => {
       const { width, height } = element.getBoundingClientRect();
       if (!width || !height) return;
-      renderer.setSize(width, height);
-      const middle = {
-        x: view.x + view.width / 2,
-        y: -(view.y + view.height / 2),
-      };
-      camera.aspect = width / height;
-      camera.fov =
-        (2 * Math.atan(view.height / 2 / CAMERA_DISTANCE) * 180) / Math.PI;
-      camera.position.set(middle.x, middle.y, CAMERA_DISTANCE);
-      camera.lookAt(middle.x, middle.y, 0);
-      camera.updateProjectionMatrix();
+      fitPaper(width, height, view);
       redraw();
     };
     fit();

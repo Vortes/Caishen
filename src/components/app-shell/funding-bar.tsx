@@ -1,18 +1,8 @@
 "use client";
 
 import type { ReactNode } from "react";
-import type { Category, Funding, PartnerFunding } from "./model";
+import type { Category, Funding } from "./model";
 import styles from "./funding-bar.module.css";
-
-// What the bar needs from a category; the design system builds these by hand.
-export type FundingBarCategory = Pick<
-  Category,
-  "funding" | "activity" | "available" | "status"
-> & {
-  target?: { sections: number[] };
-  pays?: Category["pays"];
-  partnerFunding?: Pick<PartnerFunding, "owed" | "setAside">;
-};
 
 // The bar has three colors, per YNAB: red for overspending, yellow while a
 // target is unmet, and green otherwise (met, snoozed, or no target).
@@ -35,14 +25,14 @@ type Piece = {
 // track up to the target. Money past a sectioned target adds an extra
 // section, and spending past the money assigned adds a red one, so a bar is
 // partly red when overspent and entirely red when nothing was assigned.
-export function fundingPieces(category: FundingBarCategory): Piece[] {
+function fundingPieces(category: Category): Piece[] {
+  const tone: Tone =
+    category.funding === "underfunded" ? "underfunded" : "funded";
   // The partner's envelope fills toward what you owe them on net, like a
   // card's payment category toward its balance (ADR 0015). Paying them
   // lowers what you owe, so it isn't drawn as spending.
   const owing = category.partnerFunding;
   if (owing?.owed && category.available >= 0) {
-    const tone: Tone =
-      category.funding === "underfunded" ? "underfunded" : "funded";
     return [
       { kind: "available" as const, tone, size: owing.setAside },
       { kind: "needed" as const, tone, size: owing.owed - owing.setAside },
@@ -54,12 +44,7 @@ export function fundingPieces(category: FundingBarCategory): Piece[] {
   const spent = -Math.min(0, category.activity);
   const funds = Math.max(0, category.available + spent);
   const covered = Math.min(spent, funds);
-  const tone: Tone =
-    category.funding === "underfunded" ? "underfunded" : "funded";
-
-  const sections = [...(category.target?.sections ?? [])].filter(
-    (size) => size > 0,
-  );
+  const sections = category.target?.sections.filter((size) => size > 0) ?? [];
   const planned = sections.reduce((sum, size) => sum + size, 0);
   if (!sections.length) {
     if (funds > 0) sections.push(funds);
@@ -86,7 +71,7 @@ export function fundingPieces(category: FundingBarCategory): Piece[] {
   return pieces;
 }
 
-const label: Record<Funding, string> = {
+export const fundingLabels: Record<Funding, string> = {
   funded: "Funded",
   underfunded: "Underfunded",
   overspent: "Overspent",
@@ -101,10 +86,11 @@ export function FundingBar({
   category,
   children,
 }: {
-  category: FundingBarCategory;
+  category: Category;
   children: ReactNode;
 }) {
-  const pieces = fundingPieces(category);
+  const pieces =
+    category.pays?.type === "card" ? null : fundingPieces(category);
   return (
     <span className={styles.stack}>
       <span className={styles.line}>
@@ -116,14 +102,15 @@ export function FundingBar({
             category.funding === "underfunded"
           ) && <span className={styles.status}>{category.status}</span>}
       </span>
-      {category.pays?.type !== "card" && (
+      {pieces && (
         <span
           className={styles.bar}
           role="img"
           aria-label={
-            category.status && category.status !== label[category.funding]
-              ? `${label[category.funding]}. ${category.status}`
-              : label[category.funding]
+            category.status &&
+            category.status !== fundingLabels[category.funding]
+              ? `${fundingLabels[category.funding]}. ${category.status}`
+              : fundingLabels[category.funding]
           }
         >
           {pieces.length ? (

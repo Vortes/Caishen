@@ -84,6 +84,11 @@ test("category groups and their categories are added separately and persist", as
   await expect.poll(groups).toEqual(["Bills", "Everyday"]);
   await expect(row("Rent")).toBeVisible();
   await expect(row("Coffee")).toBeVisible();
+  await bills.click();
+  await expect(row("Rent")).toBeHidden();
+  await expect(row("Coffee")).toBeVisible();
+  await bills.click();
+  await expect(row("Rent")).toBeVisible();
 });
 
 test("a category in a new group is added from a transaction's Category field and shows on the plan", async ({
@@ -133,10 +138,14 @@ test("a category in a new group is added from a transaction's Category field and
   await expect(pets).toBeVisible();
   if ((await pets.getAttribute("aria-expanded")) === "false")
     await pets.click();
-  await expect(
-    page
-      .getByRole("group", { name: "Categories", exact: true })
-      .locator("[data-row]")
-      .filter({ hasText: "Dog walker" }),
-  ).toBeVisible();
+  const categories = page
+    .getByRole("group", { name: "Categories", exact: true })
+    .locator("[data-row]");
+  const walker = categories.filter({ hasText: "Dog walker" });
+  await expect(walker).toBeVisible();
+  await pets.click();
+  await expect(walker).toBeHidden();
+  await expect(categories.filter({ hasText: budget.category })).toBeVisible();
+  await pets.click();
+  await expect(walker).toBeVisible();
 });

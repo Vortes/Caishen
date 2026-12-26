@@ -38,7 +38,7 @@ export function cleanupServices(
   auth: ReturnType<typeof createClerkClient>,
   db: PrismaClient,
   // Everyone the run created, so partners made in one run clean up together.
-  runUsers: () => string[] = () => [],
+  runUsers: () => string[],
 ): CleanupServices {
   return {
     findIdentity: async (email) => {
@@ -66,30 +66,8 @@ export function cleanupServices(
     deleteIdentity: async (userId) => {
       await auth.users.deleteUser(userId);
     },
-    clearData: async (userId) => {
-      // Concurrent test runs share the database, so a serializable cleanup can
-      // lose a write conflict; it is idempotent, so it is safe to retry.
-      for (let attempt = 1; ; attempt++) {
-        try {
-          await clearOwnedData(db, userId, runUsers());
-          return;
-        } catch (error) {
-          if (attempt >= 5 || !isSerializationFailure(error)) throw error;
-          // eslint-disable-next-line no-restricted-syntax -- backing off before retrying a transaction another worker's cleanup collided with
-          await new Promise((resolve) => setTimeout(resolve, attempt * 200));
-        }
-      }
-    },
+    clearData: (userId) => clearOwnedData(db, userId, runUsers()),
   };
-}
-
-function isSerializationFailure(error: unknown) {
-  return (
-    error instanceof Error &&
-    error.name === "PrismaClientKnownRequestError" &&
-    "code" in error &&
-    error.code === "P2034"
-  );
 }
 
 async function clearOwnedData(

@@ -1,12 +1,14 @@
 // Stable bank service entry points; each module owns one part of the workflow.
-export { importStateSchema } from "./banks/inbox";
-export { connectionColumnSchema } from "./banks/inbox";
+export {
+  importStateSchema,
+  connectionColumnSchema,
+  migrateBankAccounts,
+} from "./bank-account-migration";
 export type { ReadConnection } from "./banks/inbox";
 export { readBankConnection } from "./banks/inbox";
 export { bankConnectionView } from "./banks/inbox";
 export { bankAccountDetails } from "./banks/inbox";
 export { fetchPlaidWebhookKey } from "./banks/connections";
-export { migrateBankAccounts } from "./bank-account-migration";
 export { linkBankToken } from "./banks/connections";
 export { reviewBankLink } from "./banks/connections";
 export { exchangeBankToken } from "./banks/connections";

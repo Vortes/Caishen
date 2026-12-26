@@ -27,6 +27,16 @@ export function serverCommand({
     : `npm run build -- --no-lint && ${start}`;
 }
 
+export function assertE2EClerk(env: Record<string, string | undefined>) {
+  if (env.NODE_ENV === "production" || env.VERCEL_ENV === "production")
+    throw new Error("E2E identities cannot be used in production.");
+  if (
+    !env.CLERK_SECRET_KEY?.startsWith("sk_test_") ||
+    !env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY?.startsWith("pk_test_")
+  )
+    throw new Error("E2E tests require Clerk development keys.");
+}
+
 // The specs create and delete financial data, so the database must be one
 // made for that: the Postgres `npm run test:e2e` starts for the run, or, when
 // Playwright is run on its own, dev-caishen or a verified worktree branch
@@ -44,7 +54,7 @@ export function e2eEnvironment(
     new URL(env.DATABASE_URL_UNPOOLED!).pathname
   )
     throw new Error("E2E database URLs must name the same database.");
-  assertClerkTestKeys(env);
+  assertE2EClerk(env);
 
   const baseURL = env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3100";
   const url = new URL(baseURL);
@@ -62,12 +72,4 @@ export function e2eEnvironment(
       "E2E requires a managed localhost origin with an explicit port.",
     );
   return { baseURL: url.origin, port: url.port, hostname: url.hostname };
-}
-
-export function assertClerkTestKeys(env: Record<string, string | undefined>) {
-  if (
-    !env.CLERK_SECRET_KEY?.startsWith("sk_test_") ||
-    !env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY?.startsWith("pk_test_")
-  )
-    throw new Error("E2E tests require Clerk development keys.");
 }

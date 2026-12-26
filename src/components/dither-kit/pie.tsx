@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import type { AreaVariant } from "./chart-context";
-import { usePolarPart } from "./polar-context";
+import { usePolarChart } from "./polar-context";
 
 export type PieProps = {
   /** Fill texture applied to every slice. */
@@ -14,7 +14,7 @@ export type PieProps = {
  * sets the shared fill variant. The dithered wedges are painted on the canvas.
  */
 export function Pie({ variant = "gradient" }: PieProps) {
-  const ctx = usePolarPart("Pie", "pie");
+  const ctx = usePolarChart("Pie");
   const { registerVariant, unregisterVariant } = ctx;
 
   useEffect(() => {

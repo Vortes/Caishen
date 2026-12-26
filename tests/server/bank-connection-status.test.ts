@@ -30,10 +30,13 @@ for (const current of ["revoked", "disconnected"] as const)
     item("USER_PERMISSION_REVOKED"),
   ])
     void test(`a late ${webhook.webhook_code} webhook leaves a ${current} bank ${current}`, () => {
-      assert.equal(
-        webhookChange(webhook, current, now)?.change.status,
-        undefined,
-      );
+      assert.deepEqual(webhookChange(webhook, current, now), {
+        change:
+          webhook.webhook_code === "PENDING_EXPIRATION"
+            ? { consentExpiresAt: new Date("2026-11-01T00:00:00Z") }
+            : {},
+        update: false,
+      });
     });
 
 void test("a sign-in problem still marks a connected bank", () => {

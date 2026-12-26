@@ -1,15 +1,9 @@
 "use client";
-import {
-  ArrowLeftRightIcon,
-  ChartNoAxesCombinedIcon,
-  ChartPieIcon,
-  PanelLeftIcon,
-  WalletCardsIcon,
-  type LucideIcon,
-} from "lucide-react";
+import { PanelLeftIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { IconButton } from "~/components/ui/icon-button";
 import { SurfaceProvider } from "~/components/ui/surface";
+import { budgetLinks } from "~/components/app-shell/budget-links";
 import { useSavedSettings } from "~/components/app-shell/settings";
 import shell from "~/components/app-shell/shell.module.css";
 import styles from "./load-error.module.css";
@@ -24,12 +18,6 @@ export function EmptyAppFrame({ children }: { children: ReactNode }) {
     </div>
   );
 }
-const nav: { icon: LucideIcon; label: string }[] = [
-  { icon: WalletCardsIcon, label: "Plan" },
-  { icon: ChartPieIcon, label: "Reflect" },
-  { icon: ArrowLeftRightIcon, label: "All accounts" },
-  { icon: ChartNoAxesCombinedIcon, label: "Loans" },
-];
 
 // The shell's frame with nothing that depends on the budget: the same
 // sidebar and panel the skeleton draws, minus the bones. Inert until the
@@ -53,7 +41,7 @@ function Frame({ children }: { children: React.ReactNode }) {
             </div>
             <div className={shell.sidebarScroll}>
               <ul className={`${shell.navList} ${styles.dimNav}`}>
-                {nav.map(({ icon: Icon, label }) => (
+                {budgetLinks().map(({ icon: Icon, label }) => (
                   <li key={label}>
                     <span className={shell.navItem}>
                       <Icon size={14} className={shell.navIcon} aria-hidden />

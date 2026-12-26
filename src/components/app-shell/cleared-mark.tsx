@@ -3,7 +3,7 @@ import styles from "./shell.module.css";
 
 // YNAB's C column. Cleared is a green C, uncleared a gray one. A pending
 // transaction that isn't cleared yet shows a clock, and reconciling locks it.
-export type ClearedState = "cleared" | "uncleared" | "pending" | "reconciled";
+type ClearedState = "cleared" | "uncleared" | "pending" | "reconciled";
 
 export function clearedState(item: {
   cleared: boolean;

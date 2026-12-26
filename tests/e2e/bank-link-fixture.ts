@@ -1,17 +1,10 @@
-import { createTRPCClient, httpLink } from "@trpc/client";
 import type { Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
-import superjson from "superjson";
-import type { AppRouter } from "../../src/server/api/root";
 import type { PlaidLinkMetadata } from "../../src/lib/plaid-link-metadata";
-import {
-  CLIENT_FORMAT,
-  CLIENT_FORMAT_HEADER,
-} from "../../src/domain/client-format";
-import { expect } from "./shell-fixture";
+import { budgetApi, expect } from "./shell-fixture";
 
-export const checking = {
+const checking = {
   id: "provider-checking",
   name: "Everyday Checking",
   mask: "1234",
@@ -32,7 +25,7 @@ const card = {
   type: "credit",
   subtype: "credit card",
 };
-export type Verdict = "all" | "some" | "none" | "unknown";
+type Verdict = "all" | "some" | "none" | "unknown";
 type FixtureTransaction = {
   transaction_id: string;
   account_id: string;
@@ -43,7 +36,9 @@ type FixtureTransaction = {
   date: string;
   name: string;
 };
+type Balances = { checking: number; available?: number; card?: number };
 type FixtureUpdate = {
+  balances: Balances;
   added: FixtureTransaction[];
   removed: { transaction_id: string; account_id: string }[];
 };
@@ -51,9 +46,10 @@ const publicToken = (
   accounts: PlaidLinkMetadata["accounts"],
   transactions: FixtureTransaction[] = [],
   updates: FixtureUpdate[] = [],
+  balances?: Balances,
 ) =>
   // Deflated to fit the length the app allows a public token.
-  `caishen-e2e-plaid:${deflateRawSync(JSON.stringify({ id: randomUUID(), accounts, transactions, updates })).toString("base64url")}`;
+  `caishen-e2e-plaid:${deflateRawSync(JSON.stringify({ id: randomUUID(), accounts, transactions, updates, balances })).toString("base64url")}`;
 
 // What a bank reports of one transaction. Plaid's sign: money leaving the
 // account is positive.
@@ -70,37 +66,8 @@ type BankTransaction = {
   posts?: string;
 };
 
-function bankApi(page: Page, baseURL: string) {
-  return createTRPCClient<AppRouter>({
-    links: [
-      httpLink({
-        url: `${baseURL}/api/trpc`,
-        transformer: superjson,
-        headers: { [CLIENT_FORMAT_HEADER]: String(CLIENT_FORMAT) },
-        fetch: async (url, options) => {
-          const address =
-            typeof url === "string"
-              ? url
-              : url instanceof URL
-                ? url.href
-                : url.url;
-          const response = await page.context().request.fetch(address, {
-            method: options?.method,
-            headers: Object.fromEntries(new Headers(options?.headers)),
-            data: typeof options?.body === "string" ? options.body : undefined,
-          });
-          return new Response(await response.text(), {
-            status: response.status(),
-            headers: response.headers(),
-          });
-        },
-      }),
-    ],
-  });
-}
-
 export async function seedConnectedBank(page: Page, baseURL: string) {
-  const api = bankApi(page, baseURL);
+  const api = budgetApi(page.context().request, baseURL);
   await api.budget.plaidExchange.mutate({
     publicToken: publicToken([checking]),
     metadata: {
@@ -125,11 +92,12 @@ export async function connectBank(
     account: string;
     // The budget's name for the bank's credit card, when it has one.
     card?: string;
-    transactions: BankTransaction[];
-    updates?: BankTransaction[][];
+    transactions: [BankTransaction, ...BankTransaction[]];
+    balances: Balances;
+    updates?: { transactions: BankTransaction[]; balances: Balances }[];
   },
 ) {
-  const api = bankApi(page, baseURL);
+  const api = budgetApi(page.context().request, baseURL);
   const accounts = bank.card ? [checking, card] : [checking];
   const run = randomUUID();
   const id = (name: string) => `transaction-${run}-${name}`;
@@ -153,9 +121,10 @@ export async function connectBank(
     publicToken: publicToken(
       accounts,
       bank.transactions.map(fact),
-      bank.updates?.map((update) => ({
-        added: update.map(fact),
-        removed: update.flatMap((transaction) =>
+      bank.updates?.map(({ transactions, balances }) => ({
+        balances,
+        added: transactions.map(fact),
+        removed: transactions.flatMap((transaction) =>
           transaction.posts
             ? [
                 {
@@ -166,6 +135,7 @@ export async function connectBank(
             : [],
         ),
       })),
+      bank.balances,
     ),
     metadata: {
       institution: { institution_id: "ins-e2e-chase" },
@@ -174,7 +144,7 @@ export async function connectBank(
   });
   await api.budget.sync.mutate();
   const { revision } = await api.budget.state.query({
-    month: bank.transactions[0]!.date.slice(0, 7),
+    month: bank.transactions[0].date.slice(0, 7),
   });
   await api.budget.setupBankAccounts.mutate({
     connectionId: connection.id,
@@ -200,15 +170,16 @@ export async function connectBank(
   return { sync: () => api.budget.sync.mutate() };
 }
 
-// Matching the two partners' payments is application work.
 export const connectSettlementBank = (
   page: Page,
   baseURL: string,
   payment: { date: string; amount: number; name: string },
+  balance: number,
 ) =>
   connectBank(page, baseURL, {
     account: "Settlement checking",
     transactions: [payment],
+    balances: { checking: balance },
   });
 
 export async function completePlaidLink(page: Page, verdict: Verdict) {
@@ -233,17 +204,6 @@ export async function completePlaidLink(page: Page, verdict: Verdict) {
         body: `window.Plaid = { create(options) { let dialog; return { open() { if (options.token === 'e2e-update-link') { dialog = document.createElement('dialog'); dialog.setAttribute('aria-label', 'Plaid account selection'); dialog.textContent = 'Choose accounts to share with Caishen'; document.body.appendChild(dialog); dialog.showModal(); } else options.onSuccess(${JSON.stringify(token)}, ${JSON.stringify(metadata)}); }, destroy() { dialog?.remove(); } }; } };`,
       }),
   );
-  const issues = page.getByRole("button", {
-    name: "Collapse issues badge",
-    exact: true,
-  });
-  if (await issues.isVisible()) await issues.click();
-  const widths = page.getByRole("button", {
-    name: "Panel widths",
-    exact: true,
-    expanded: true,
-  });
-  if (await widths.isVisible()) await widths.click();
   await page.getByRole("button", { name: "Banks", exact: true }).click();
   await page
     .getByRole("button", { name: "Connect a bank", exact: true })
@@ -258,17 +218,6 @@ export async function completePlaidLink(page: Page, verdict: Verdict) {
 }
 
 export async function bankCount(page: Page, count: number) {
-  const issues = page.getByRole("button", {
-    name: "Collapse issues badge",
-    exact: true,
-  });
-  if (await issues.isVisible()) await issues.click();
-  const widths = page.getByRole("button", {
-    name: "Panel widths",
-    exact: true,
-    expanded: true,
-  });
-  if (await widths.isVisible()) await widths.click();
   await page.getByRole("button", { name: "Banks", exact: true }).click();
   const banks = page.getByRole("dialog", {
     name: "Connected banks",

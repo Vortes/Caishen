@@ -68,9 +68,11 @@ test("spending categories keep their funding progress graphic", async () => {
 test("the Underfunded view includes a card whose reserve is short of its balance", async () => {
   const shell = await renderShell({ seedCommands: [card, reserve] });
   const views = screen.getByRole("group", { name: "Plan views" });
+  expect(screen.getByRole("button", { name: /^Gifts/ })).toBeTruthy();
   await shell.user.click(
     within(views).getByRole("button", { name: /^Underfunded/ }),
   );
+  expect(screen.queryByRole("button", { name: /^Gifts/ })).toBeNull();
   expect(
     screen.queryByRole("button", { name: /^Chase Sapphire payment/ }),
   ).not.toBeNull();

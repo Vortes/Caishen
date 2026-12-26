@@ -14,6 +14,5 @@ export function controlClock() {
   vi.setSystemTime(new Date("2026-10-20T19:00:00Z"));
 }
 
-/** Lets a stretch of the page's time pass at once. */
 export const pass = (milliseconds: number) =>
   act(() => vi.advanceTimersByTimeAsync(milliseconds));

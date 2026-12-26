@@ -7,7 +7,7 @@ import type { StoredBudget } from "./persistence";
 export const STORE_SCHEMA_VERSION = 1;
 export const DATABASE_PREFIX = "caishen:";
 
-type Meta = { revision: number; storeSchemaVersion: number; build: string };
+type Meta = { revision: number; storeSchemaVersion: number };
 
 export interface BudgetDatabase extends DBSchema {
   rows: { key: [string, string]; value: WireRow };

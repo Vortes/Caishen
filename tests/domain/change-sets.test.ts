@@ -5,56 +5,56 @@ import {
   execute,
   executeWithChanges,
   personalLedger,
-  type Book,
 } from "../../src/domain/engine";
 import {
+  bookToRows,
   rowKey,
   rowVisibleTo,
   sameJson,
   type ChangeSet,
   type WireRow,
 } from "../../src/domain/rows";
-import { changeSetProblems, oracleChecks } from "../change-set-oracle";
 import { buildCommandCorpus, type CorpusStep } from "./fixtures/command-corpus";
 
 const corpus = buildCommandCorpus();
+const commandTypes = commandSchema.options.map(
+  (option) => option.shape.type.value,
+);
 const key = (row: WireRow) => `${row.table} ${row.id}`;
 const keys = (changeSet: ChangeSet) => changeSet.after.map(key);
-const step = (type: string, nth = 0): CorpusStep =>
-  corpus.steps.filter((item) => item.command.type === type)[nth]!;
+function step(type: CorpusStep["command"]["type"]): CorpusStep {
+  const match = corpus.steps.find((item) => item.command.type === type);
+  assert.ok(match, `Missing corpus step: ${type}`);
+  return match;
+}
 
-void test("the change-set oracle checks every command any test runs", () => {
-  const checked = oracleChecks();
+void test("the test runner preloads the change-set oracle for execute and executeWithChanges", async () => {
   execute(corpus.book, "alex", {
     type: "income.expect",
     id: "oracle-installed",
     month: "2026-04",
     amount: 1,
   });
+  // Importing the oracle also installs it, so run both entry points first.
+  const { oracleChecks } = await import("../change-set-oracle");
   assert.equal(
     oracleChecks(),
-    checked + 1,
+    corpus.steps.length + 1,
     "load tests/change-set-oracle.ts in every test process",
   );
 });
 
 void test("the corpus runs every command type", () => {
-  const types = commandSchema.options.map((option) => option.shape.type.value);
   const run = new Set(corpus.steps.map((item) => item.command.type));
   assert.deepStrictEqual(
-    types.filter((type) => !run.has(type)),
+    commandTypes.filter((type) => !run.has(type)),
     [],
     "add every new command type to tests/domain/fixtures/command-corpus.ts",
   );
 });
 
-void test("every corpus change set equals a full comparison of the household's rows", () => {
-  for (const [index, item] of corpus.steps.entries()) {
-    assert.deepStrictEqual(
-      changeSetProblems(item.before, item.after, item.changeSet),
-      [],
-      `step ${index + 1}, ${item.command.type}`,
-    );
+void test("every corpus change set identifies its operation and changes at least one row", () => {
+  for (const item of corpus.steps) {
     assert.equal(item.changeSet.operationId, item.command.id);
     assert.ok(
       item.changeSet.after.length > 0,
@@ -64,15 +64,9 @@ void test("every corpus change set equals a full comparison of the household's r
 });
 
 void test("a partner's browser computes the change set the server computes for their rows", () => {
-  let compared = 0;
+  const compared = new Set<CorpusStep["command"]["type"]>();
   for (const item of corpus.steps) {
-    if (Object.keys(item.before.budgets).length !== 2) continue;
-    if (
-      ["partner.settle", "partner.settlement.confirm"].includes(
-        item.command.type,
-      )
-    )
-      continue;
+    if (item.command.type === "partner.settle") continue;
     const ledger = personalLedger(item.before, item.actorId);
     const { changeSet } = executeWithChanges(
       ledger,
@@ -91,18 +85,36 @@ void test("a partner's browser computes the change set the server computes for t
       sameJson(changeSet, server),
       `${item.command.type} (${item.command.id})`,
     );
-    compared++;
+    compared.add(item.command.type);
   }
-  assert.ok(compared > 15);
+  const eligible = commandTypes.filter((type) => type !== "partner.settle");
+  assert.deepStrictEqual(compared, new Set(eligible));
 });
 
 void test("change sets include the rows a command changes far from itself", () => {
-  // Reconciling marks every cleared transaction of the account.
   const reconcile = step("account.reconcile");
-  assert.ok(
-    keys(reconcile.changeSet).filter((id) => id.startsWith("transaction "))
-      .length >= 5,
+  const transactions = reconcile.changeSet.after.filter(
+    (row) => row.table === "transaction",
   );
+  assert.deepStrictEqual(
+    transactions.map((row) => row.data?.id).sort(),
+    [
+      step("account.add").command.id,
+      "groceries",
+      "warehouse",
+      "unreviewed",
+      "paycheck",
+      "move",
+      "register-payment-1:2026-01-20",
+      "register-payment-4:2026-01-10:car",
+      "car-payment",
+      "register-payment-5:2026-01-14:car",
+    ].sort(),
+  );
+  for (const row of transactions) {
+    assert.equal(row.data?.accountId, "checking", row.id);
+    assert.equal(row.data?.reconciled, true, row.id);
+  }
   assert.ok(
     keys(reconcile.changeSet).includes(`account ${rowKey("alex", "checking")}`),
   );
@@ -118,12 +130,12 @@ void test("change sets include the rows a command changes far from itself", () =
     (transaction) => transaction.id === "car-payment",
   )!.linkedId!;
   const payment = loanEdit.changeSet.after.find(
-    (row) => row.id === rowKey("alex", "car", paymentId),
+    (row) =>
+      row.table === "loanPayment" &&
+      row.id === rowKey("alex", "car", paymentId),
   );
-  assert.deepStrictEqual(
-    [payment?.table, (payment?.data as { sort: number } | null)?.sort],
-    ["loanPayment", 2],
-  );
+  assert.ok(payment?.table === "loanPayment");
+  assert.equal(payment.data?.sort, 2);
   // Moving a transfer to another account retires the old counterpart.
   const moved = corpus.steps.find(
     (item) =>
@@ -131,18 +143,19 @@ void test("change sets include the rows a command changes far from itself", () =
       item.command.transactionId === "move" &&
       item.command.transferAccountId === "brokerage",
   )!;
+  const original = corpus.steps.find(
+    (item) =>
+      item.command.type === "transaction.upsert" &&
+      item.command.transactionId === "move" &&
+      item.command.transferAccountId === "savings",
+  )!;
   const retired = moved.changeSet.after.find(
     (row) =>
-      row.id ===
-      rowKey(
-        "alex",
-        `${corpus.steps.find((item) => item.command.type === "transaction.upsert" && item.command.transactionId === "move" && item.command.transferAccountId === "savings")!.command.id}:counterpart`,
-      ),
+      row.table === "transaction" &&
+      row.id === rowKey("alex", `${original.command.id}:counterpart`),
   );
-  assert.equal(
-    (retired?.data as { removed?: boolean } | undefined)?.removed,
-    true,
-  );
+  assert.ok(retired?.table === "transaction");
+  assert.equal(retired.data?.removed, true);
   // Sharing a purchase with the partner writes the household's ledger.
   const market = corpus.steps.find(
     (item) =>
@@ -192,7 +205,8 @@ void test("a retried operation changes no rows", () => {
   });
 });
 
-void test("the oracle reports misses, extras, and wrong prior values", () => {
+void test("the oracle reports misses, extras, and wrong prior values", async () => {
+  const { changeSetProblems } = await import("../change-set-oracle");
   const item = step("transaction.categorize");
   const { before, after, changeSet } = item;
   const without = (index: number): ChangeSet => ({
@@ -204,19 +218,15 @@ void test("the oracle reports misses, extras, and wrong prior values", () => {
     changeSetProblems(before, after, without(0)).join("\n"),
     /^missed: /m,
   );
-  const unchanged = (book: Book) =>
-    ({
-      table: "account",
-      id: rowKey("alex", "checking"),
-      revision: 0,
-      deleted: false,
-      data: { ...book.budgets.alex!.accounts[0]!, userId: "alex", sort: 0 },
-    }) as WireRow;
+  const unchanged = bookToRows(before).find(
+    (row) => row.table === "account" && row.id === rowKey("alex", "checking"),
+  );
+  assert.ok(unchanged);
   assert.match(
     changeSetProblems(before, after, {
       ...changeSet,
-      before: [...changeSet.before, unchanged(before)],
-      after: [...changeSet.after, unchanged(after)],
+      before: [...changeSet.before, unchanged],
+      after: [...changeSet.after, unchanged],
     }).join("\n"),
     /^extra: account/m,
   );

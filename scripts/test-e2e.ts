@@ -1,6 +1,6 @@
 import nextEnv from "@next/env";
 import { fileURLToPath } from "node:url";
-import { assertClerkTestKeys } from "../tests/e2e/environment";
+import { assertE2EClerk } from "../tests/e2e/environment";
 
 const usage = `Usage: npm run test:e2e [-- <playwright test arguments>]
 
@@ -27,7 +27,7 @@ async function main() {
   // Use Playwright's environment precedence for the preflight, but leave
   // its .env.local values out of the Postgres and migration processes.
   nextEnv.loadEnvConfig(process.cwd(), true);
-  assertClerkTestKeys(process.env);
+  assertE2EClerk(process.env);
   nextEnv.resetEnv();
 
   const { run, withTestPostgres } =
@@ -35,6 +35,7 @@ async function main() {
   const playwright = fileURLToPath(import.meta.resolve("@playwright/test/cli"));
   const runPlaywright = (databaseUrl: string) =>
     run(process.execPath, [playwright, "test", ...args], {
+      CAISHEN_E2E_TEMPORARY_POSTGRES: new URL(databaseUrl).host,
       DATABASE_URL: databaseUrl,
       DATABASE_URL_UNPOOLED: databaseUrl,
     });

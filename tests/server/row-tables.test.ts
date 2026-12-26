@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { bookSchema, closePartnerLedger } from "../../src/domain/engine";
+import { rowDataSchemas } from "../../src/domain/row-schemas";
 import {
+  accountRow,
   bookToRows,
   rowKey,
   rowVisibleTo,
@@ -10,7 +11,6 @@ import {
   type WireRow,
 } from "../../src/domain/rows";
 import { Prisma } from "../../src/generated/prisma";
-import { buildDevelopmentSeed } from "../../src/server/dev/seed-scenarios";
 import { importStateRows } from "../../src/server/services/bank-import-rows";
 import { importStateSchema } from "../../src/server/services/banks";
 import {
@@ -21,7 +21,7 @@ import {
   tableSpecs,
   toColumns,
 } from "../../src/server/storage/row-tables";
-import { buildCommandCorpus } from "../domain/fixtures/command-corpus";
+import { buildRowBooks } from "../domain/fixtures/row-books";
 
 const sample = (path: string): unknown =>
   JSON.parse(
@@ -32,36 +32,9 @@ const sample = (path: string): unknown =>
 
 // Rows of every table, with every optional field used somewhere.
 function everyRow(): WireRow[] {
-  const corpus = buildCommandCorpus();
-  const seed = buildDevelopmentSeed({
-    userId: "alex",
-    partnerId: "jordan",
-    asOf: "2026-10-21",
-  });
+  const { books } = buildRowBooks();
   const rows = [
-    ...bookToRows(seed.book),
-    ...bookToRows(
-      bookSchema.parse(
-        JSON.parse(
-          readFileSync(
-            new URL(
-              "../domain/fixtures/every-stored-value-book.json",
-              import.meta.url,
-            ),
-            "utf8",
-          ),
-        ),
-      ),
-    ),
-    ...corpus.steps.flatMap((step) => bookToRows(step.after)),
-    ...bookToRows(
-      closePartnerLedger(corpus.book, "alex", {
-        id: "parted",
-        name: "Jordan",
-        at: "2026-10-28T12:00:00.000Z",
-        by: "jordan",
-      }),
-    ),
+    ...books.flatMap(([, book]) => bookToRows(book)),
     ...importStateRows(
       "alex",
       "connection",
@@ -125,21 +98,17 @@ void test("each row table has a database table with a column per field", () => {
     );
     assert.ok(model, spec.model);
     const scalars = model.fields.filter((field) => field.kind !== "object");
-    const columns = [
-      ...(spec.key === "key" ? keyColumns(spec) : []),
-      ...spec.columns,
-    ];
     assert.deepEqual(
       scalars.map((field) => field.name).sort(),
       [
         "workspaceId",
         "revision",
         "deleted",
-        ...columns.map((c) => c.name),
+        ...spec.columns.map((c) => c.name),
       ].sort(),
       spec.model,
     );
-    for (const column of columns) {
+    for (const column of spec.columns) {
       const field = scalars.find((item) => item.name === column.name)!;
       assert.equal(
         field.type,
@@ -173,8 +142,7 @@ void test("the rows a partner's browser holds are read by the column naming them
       !spec.visibleTo,
       spec.table,
     );
-    if (spec.visibleTo && spec.key !== "key")
-      assert.equal(spec.key[0], spec.visibleTo, spec.table);
+    if (spec.visibleTo) assert.equal(spec.key[0], spec.visibleTo, spec.table);
   }
 });
 
@@ -217,18 +185,17 @@ void test("every row is stored whole and read back the same", () => {
   for (const spec of tableSpecs)
     assert.deepEqual(
       [...(used.get(spec.model) ?? [])].sort(),
-      [
-        ...(spec.key === "key" ? ["key"] : []),
-        ...spec.columns.map((column) => column.name),
-      ].sort(),
+      spec.columns.map((column) => column.name).sort(),
       spec.model,
     );
 });
 
 void test("rows that can't be stored whole are refused", () => {
-  const account = everyRow().find((row) => row.table === "account")!;
+  const data = rowDataSchemas.account.parse(
+    sample("rows.account/stored-1.json"),
+  );
+  const account = accountRow(data.userId, data, data.sort);
   const spec = tableSpec("account");
-  const data = account.data as Record<string, unknown>;
   const refused = (changed: Record<string, unknown>, message: RegExp) =>
     assert.throws(
       () => toColumns(spec, { ...account, data: changed } as WireRow),

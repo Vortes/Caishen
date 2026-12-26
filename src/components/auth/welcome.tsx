@@ -8,9 +8,6 @@ import { EntryPage } from "~/components/entry/entry-page";
 import { SHELL_PATH } from "~/components/workspace/routes";
 import styles from "~/components/entry/welcome.module.css";
 
-// Welcome's brand treatment allows a 96px
-// display headline, violet-tinted panels, a solid primary button, and the
-// brand's pinwheel drawn faintly across the story panel.
 export function Welcome() {
   return (
     <EntryPage>
@@ -67,8 +64,6 @@ export function Welcome() {
   );
 }
 
-// The wordmark: the pinwheel tile and "caishen." in lowercase, the
-// period in the brand's violet.
 function Wordmark() {
   return (
     <span className={styles.wordmark}>
@@ -80,8 +75,6 @@ function Wordmark() {
   );
 }
 
-// The story panel's atmosphere: the brand's own pinwheel, drawn huge in the
-// panel's hue and cropped by its edge, instead of a generic glow.
 function Pinwheel() {
   return (
     <svg className={styles.pinwheel} viewBox="0 0 100 100" aria-hidden>

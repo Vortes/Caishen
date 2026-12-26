@@ -18,6 +18,13 @@ export function showsEveryMonth(screen: Screen | null) {
   return screen?.type === "register";
 }
 
+const screenPaths: Record<Screen["type"], string> = {
+  plan: SHELL_PATH,
+  reflect: `${SHELL_PATH}/reflect`,
+  register: `${SHELL_PATH}/accounts`,
+  loans: `${SHELL_PATH}/loans`,
+};
+
 const settingsPages: Record<SettingsPage, string> = {
   profile: SETTINGS_PATH,
   appearance: `${SETTINGS_PATH}/appearance`,
@@ -28,10 +35,7 @@ const settingsPages: Record<SettingsPage, string> = {
 // built ahead; one that does name an item is built the first time it's
 // opened.
 export const fixedShellPaths = [
-  SHELL_PATH,
-  `${SHELL_PATH}/reflect`,
-  `${SHELL_PATH}/accounts`,
-  `${SHELL_PATH}/loans`,
+  ...Object.values(screenPaths),
   ...Object.values(settingsPages),
 ];
 
@@ -46,17 +50,19 @@ export function settingsPageAt(pathname: string) {
 }
 
 export function screenAt(pathname: string): Screen | null {
-  if (pathname === SHELL_PATH) return { type: "plan" };
-  if (pathname === `${SHELL_PATH}/reflect`) return { type: "reflect" };
-  if (pathname === `${SHELL_PATH}/accounts`)
+  if (pathname === screenPaths.plan) return { type: "plan" };
+  if (pathname === screenPaths.reflect) return { type: "reflect" };
+  if (pathname === screenPaths.register)
     return { type: "register", accountId: null };
-  if (pathname === `${SHELL_PATH}/loans`)
-    return { type: "loans", loanId: null };
-  const item = /^\/app\/(accounts|loans)\/([^/]+)$/.exec(pathname);
-  if (!item) return null;
+  if (pathname === screenPaths.loans) return { type: "loans", loanId: null };
+  const slash = pathname.lastIndexOf("/");
+  const base = pathname.slice(0, slash);
+  const item = pathname.slice(slash + 1);
+  if (!item || (base !== screenPaths.register && base !== screenPaths.loans))
+    return null;
   try {
-    const id = decodeURIComponent(item[2]!);
-    return item[1] === "accounts"
+    const id = decodeURIComponent(item);
+    return base === screenPaths.register
       ? { type: "register", accountId: id }
       : { type: "loans", loanId: id };
   } catch {
@@ -68,14 +74,14 @@ export function screenHref(screen: Screen, search = new URLSearchParams()) {
   const query = new URLSearchParams();
   const month = search.get("month");
   if (month) query.set("month", month);
+  const id =
+    screen.type === "register"
+      ? screen.accountId
+      : screen.type === "loans"
+        ? screen.loanId
+        : null;
   const path =
-    screen.type === "plan"
-      ? SHELL_PATH
-      : screen.type === "reflect"
-        ? `${SHELL_PATH}/reflect`
-        : screen.type === "register"
-          ? `${SHELL_PATH}/accounts${screen.accountId ? `/${encodeURIComponent(screen.accountId)}` : ""}`
-          : `${SHELL_PATH}/loans${screen.loanId ? `/${encodeURIComponent(screen.loanId)}` : ""}`;
+    screenPaths[screen.type] + (id ? `/${encodeURIComponent(id)}` : "");
   return `${path}${query.size ? `?${query}` : ""}`;
 }
 

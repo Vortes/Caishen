@@ -1,71 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  addMember,
-  createBook,
-  execute,
-  projectBook,
-  type Book,
-  type Command,
-} from "../../src/domain/engine";
-import { withPeople } from "../../src/domain/people";
+import { projectBook } from "../../src/domain/engine";
+import { sharedDinner } from "./fixtures/paired-book";
 import { linkedPersonId } from "./fixtures/people";
 
 const month = "2026-10";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
 // Anna pays a $100 dinner and shares half with Alan, who covered Steve with
 // her: his $50 is $25 of his own dinner and $25 of a gift.
 function dinner() {
-  let book: Book = withPeople(
-    addMember(createBook("alan", "Alan", month), "anna", "Anna", month),
-  );
-  let sequence = 0;
-  const run = (actorId: string, command: WithoutId<Command>) => {
-    book = execute(book, actorId, {
-      ...command,
-      id: `operation-${++sequence}`,
-    });
-    return book;
-  };
-  run("anna", {
-    type: "account.add",
-    accountId: "checking",
-    name: "Checking",
-    kind: "cash",
-    openingBalance: 100_000,
-  });
-  run("anna", { type: "category.add", categoryId: "food", name: "Food" });
-  run("anna", {
-    type: "transaction.upsert",
-    transactionId: "dinner",
-    accountId: "checking",
-    date: "2026-10-12",
-    amount: -10_000,
-    payee: "Noodle House",
-    status: "posted",
-    categoryId: "food",
-    counterpartyShare: {
-      accountId: linkedPersonId(book, "anna"),
-      amount: 5_000,
-    },
-    recordedAt: "2026-10-12T20:00:00Z",
-  });
+  const pair = sharedDinner();
+  const { run, entryId } = pair;
   run("alan", { type: "category.add", categoryId: "dining", name: "Dining" });
   run("alan", { type: "category.add", categoryId: "gifts", name: "Gifts" });
   return {
     run,
-    // Anna, as Alan's linked person.
-    partnerId: linkedPersonId(book, "alan"),
-    entryId: "anna:dinner:dinner",
-    view: () => projectBook(book, "alan", month),
+    partnerId: linkedPersonId(pair.book, "alan"),
+    entryId,
+    view: () => projectBook(pair.book, "alan", month),
   };
 }
 
-const activity = (view: ReturnType<typeof projectBook>, id: string) =>
-  view.categories.find((category) => category.id === id)!.activity;
-
-void test("splitting your side of a partner's purchase spends each line in its category", () => {
+function splitDinner() {
   const household = dinner();
   household.run("alan", {
     type: "partner.categorize",
@@ -76,6 +32,14 @@ void test("splitting your side of a partner's purchase spends each line in its c
       { lineId: "steve", categoryId: "gifts", amount: -2_500 },
     ],
   });
+  return household;
+}
+
+const activity = (view: ReturnType<typeof projectBook>, id: string) =>
+  view.categories.find((category) => category.id === id)!.activity;
+
+void test("splitting your side of a partner's purchase spends each line in its category", () => {
+  const household = splitDinner();
   const view = household.view();
   assert.equal(activity(view, "dining"), -2_500);
   assert.equal(activity(view, "gifts"), -2_500);
@@ -118,16 +82,7 @@ void test("a split that doesn't add up to your part, or names a paired envelope,
 });
 
 void test("deleting a category moves its split lines to the one taking its history", () => {
-  const household = dinner();
-  household.run("alan", {
-    type: "partner.categorize",
-    entryId: household.entryId,
-    categoryId: null,
-    lines: [
-      { lineId: "mine", categoryId: "dining", amount: -2_500 },
-      { lineId: "steve", categoryId: "gifts", amount: -2_500 },
-    ],
-  });
+  const household = splitDinner();
   household.run("alan", {
     type: "category.delete",
     categoryId: "gifts",
@@ -143,16 +98,7 @@ void test("deleting a category moves its split lines to the one taking its histo
 });
 
 void test("a share edited after the split leaves the rest to categorize, and one category replaces the split", () => {
-  const household = dinner();
-  household.run("alan", {
-    type: "partner.categorize",
-    entryId: household.entryId,
-    categoryId: null,
-    lines: [
-      { lineId: "mine", categoryId: "dining", amount: -2_500 },
-      { lineId: "steve", categoryId: "gifts", amount: -2_500 },
-    ],
-  });
+  const household = splitDinner();
   household.run("anna", {
     type: "partner.edit",
     entryId: household.entryId,

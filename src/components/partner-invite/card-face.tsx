@@ -2,7 +2,7 @@ import { useId, useRef, useState } from "react";
 import { inviteConfig, palette } from "./config";
 import { DECKLE_PATH } from "./geometry";
 import { harrierCreases } from "./harrier";
-import { strokeSegments, wetness, type Stroke } from "./ink";
+import { inkPools, strokeSegments, wetness, type Stroke } from "./ink";
 import {
   INVITE,
   lineLabels,
@@ -187,34 +187,21 @@ function Ink({ stroke }: { stroke: Stroke }) {
   }, wet > 0);
   const color = palette.ink(wet);
   const segments = strokeSegments(stroke);
-  const first = stroke.points[0];
-  const last = stroke.points[stroke.points.length - 1];
-  const pool = inviteConfig.ink.thick * 0.42 * inviteConfig.ink.pool;
   return (
     <g ref={group}>
-      {segments.map((segment, index) => (
+      {segments.map(({ width, ...coordinates }, index) => (
         <line
           key={index}
           data-ink
-          {...segment}
+          {...coordinates}
           stroke={color}
-          strokeWidth={segment.width}
+          strokeWidth={width}
           strokeLinecap="round"
         />
       ))}
-      {pool > 0 &&
-        first &&
-        last &&
-        [first, last].map((point, index) => (
-          <circle
-            key={index}
-            data-ink
-            cx={point.x}
-            cy={point.y}
-            r={pool + 0.4}
-            fill={color}
-          />
-        ))}
+      {inkPools(stroke).map(({ x, y, radius }, index) => (
+        <circle key={index} data-ink cx={x} cy={y} r={radius} fill={color} />
+      ))}
       {/* Wet ink is glossy: a thin highlight that fades as it dries. */}
       {wet > 0 &&
         segments.map((segment, index) => (

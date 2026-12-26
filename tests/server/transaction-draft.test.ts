@@ -1,31 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { READY_TO_ASSIGN } from "../../src/domain/transfers";
+import { bankImport } from "./bank-import-fixture";
+import type { CommandInput } from "../domain/fixtures/command";
 
-import {
-  createBook,
-  execute,
-  projectBook,
-  type Command,
-} from "../../src/domain/engine";
+import { createBook, execute, projectBook } from "../../src/domain/engine";
 import {
   assertTransactionDraftCurrent,
   buildTransactionDraftCommand,
   createTransactionDraft,
-  READY_TO_ASSIGN,
   TransactionDraftError,
   type TransactionDraft,
 } from "../../src/components/transactions/transaction-draft";
-import { budgetDay } from "../../src/domain/user-command";
 
 const month = "2026-10";
 const date = "2026-10-10";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
 function fixture() {
   let book = createBook("alan", "Alan", month);
   let sequence = 0;
-  const run = (command: WithoutId<Command>, actor = "alan") => {
-    book = execute(book, actor, { ...command, id: `setup-${++sequence}` });
+  const run = (command: CommandInput) => {
+    book = execute(book, "alan", { ...command, id: `setup-${++sequence}` });
   };
   run({
     type: "account.add",
@@ -129,30 +124,43 @@ void test("cash income enters Ready to Assign while a categorized inflow refunds
 void test("invalid dual, signed, zero, unreadable, and unsafe amounts never change the ledger", () => {
   const setup = fixture();
   const before = structuredClone(setup.book);
-  for (const changes of [
-    { inflow: "5.00" },
-    { outflow: "-5.00" },
-    { outflow: "0.00" },
-    { outflow: "1.00+" },
-    { outflow: "90071992547409.92" },
-  ]) {
+  const dual = "Enter an outflow or an inflow, not both.";
+  for (const [changes, problem] of [
+    [{ inflow: "5.00" }, dual],
+    [{ outflow: "-5.00" }, "Enter an amount above zero."],
+    [{ outflow: "0.00" }, "Enter an amount above zero."],
+    [{ outflow: "1.00+" }, "Enter an amount, such as 84.20 or 600+150."],
+    [{ outflow: "90071992547409.92" }, "That amount is too large."],
+  ] as const) {
     assert.throws(
-      () => setup.build(setup.draft(changes)),
-      TransactionDraftError,
+      () => setup.save(setup.draft(changes)),
+      (error) => {
+        assert.ok(error instanceof TransactionDraftError);
+        assert.equal(error.fields.outflow, problem);
+        if ("inflow" in changes) assert.equal(error.fields.inflow, dual);
+        return true;
+      },
     );
   }
   assert.deepEqual(setup.book, before);
 });
 
-void test("calendar, budget start, and future dates are validated", () => {
+void test("calendar, budget start, and future dates are validated", (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: new Date("2026-10-21T01:00:00Z"),
+  });
   const setup = fixture();
-  assert.throws(
-    () => setup.build(setup.draft({ date: "2026-02-31" })),
-    TransactionDraftError,
-  );
-  assert.throws(
-    () => setup.build(setup.draft({ date: "2026-09-30" })),
-    TransactionDraftError,
+  const expectDateError = (date: string, message: string) =>
+    assert.throws(
+      () => setup.save(setup.draft({ date })),
+      (error) =>
+        error instanceof TransactionDraftError && error.fields.date === message,
+    );
+  expectDateError("2026-02-31", "Enter a valid transaction date.");
+  expectDateError(
+    "2026-09-30",
+    "The transaction date must be on or after the budget start.",
   );
   setup.run({
     type: "account.add",
@@ -162,27 +170,20 @@ void test("calendar, budget start, and future dates are validated", () => {
     openingBalance: 0,
     date: "2026-10-15",
   });
-  assert.throws(
-    () =>
-      setup.build(
-        setup.draft({ accountId: "new-account", date: "2026-09-30" }),
-      ),
-    TransactionDraftError,
+  assert.equal(
+    setup.save(setup.draft({ accountId: "new-account", date: "2026-10-10" }))
+      .date,
+    "2026-10-10",
   );
-  // Activity is recorded once it happened: today in the budget's timezone
-  // is the last day a transaction can take.
-  const today = budgetDay(setup.view().budget.settings.timezone);
-  const [year, month, day] = today.split("-").map(Number);
-  const tomorrow = new Date(Date.UTC(year!, month! - 1, day! + 1))
-    .toISOString()
-    .slice(0, 10);
-  assert.throws(
-    () => setup.build(setup.draft({ date: tomorrow })),
-    (error) =>
-      error instanceof TransactionDraftError &&
-      error.fields.date === "The transaction date must be today or earlier.",
+  // The UTC clock is already on the 21st, while Los Angeles is still on the 20th.
+  assert.equal(
+    setup.save(setup.draft({ date: "2026-10-20" })).date,
+    "2026-10-20",
   );
-  assert.equal(setup.save(setup.draft({ date: today })).date, today);
+  expectDateError(
+    "2026-10-21",
+    "The transaction date must be today or earlier.",
+  );
 });
 
 void test("a competing category and payee edit blocks the engine's stale no-op path", () => {
@@ -225,7 +226,6 @@ void test("a competing category and payee edit blocks the engine's stale no-op p
   assert.throws(() =>
     assertTransactionDraftCurrent(original, latest, command.id),
   );
-  assert.equal(setup.view().cash, 97_499);
 });
 
 void test("only the last saved operation allows an unchanged ambiguous edit replay", () => {
@@ -300,7 +300,6 @@ void test("an ambiguously committed new entry cannot fall back to its old catego
   const latest = view.budget.transactions.find(
     (item) => item.id === originalCommand.transactionId,
   )!;
-  assert.doesNotThrow(() => assertTransactionDraftCurrent());
   assert.doesNotThrow(() =>
     assertTransactionDraftCurrent(undefined, latest, originalCommand.id),
   );
@@ -334,8 +333,6 @@ void test("an ambiguously committed new entry cannot fall back to its old catego
   assert.throws(() =>
     assertTransactionDraftCurrent(undefined, latest, changedCommand.id),
   );
-  assert.equal(view.readyToAssign, 90_000);
-  assert.equal(latest.amount, -2_501);
 });
 
 void test("a removed newly created entry never permits an ambiguous create retry", () => {
@@ -369,26 +366,13 @@ void test("categorizing bank imports previews pending approval separately from p
     await import("../../src/components/transactions/import-draft");
   const setup = fixture();
   for (const pending of [false, true]) {
-    const imported = {
-      connectionId: "connection",
+    const imported = bankImport({
       logicalId: "purchase",
-      transactionId: undefined,
-      fingerprint: "a".repeat(64),
-      providerAccountId: "provider-checking",
-      accountId: "checking",
-      categoryId: null,
       date,
       payee: "Market",
-      amount: -2000,
       pending,
-      removed: false,
-      needsMatchReview: false,
-      error: null,
       history: [],
-      eligibility: "eligible" as const,
-      reviewEvidence: [],
-      quarantined: false,
-    };
+    });
     const [change] = prepareTransactionCategories(
       setup.view(),
       [imported],

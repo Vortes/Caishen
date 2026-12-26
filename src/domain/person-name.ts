@@ -1,9 +1,11 @@
 import type { Account } from "./engine";
 import { personRole } from "./person-role";
 
-/** How two spellings of one person's name compare. */
+export const normalizePersonName = (name: string) =>
+  name.trim().replace(/\s+/g, " ");
+
 export const personKey = (name: string) =>
-  name.trim().replace(/\s+/g, " ").toLowerCase();
+  normalizePersonName(name).toLowerCase();
 
 /** The person whose name is a payee's, when exactly one is. */
 export function personNamed(

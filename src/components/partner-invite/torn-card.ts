@@ -4,7 +4,6 @@ import {
   Group,
   Matrix4,
   Mesh,
-  type ShaderMaterial,
   type Texture,
   type Vector2,
 } from "three";
@@ -15,7 +14,7 @@ import { clamp, easeInOut, easeOut, lerp, smoothstep, span } from "./motion";
 import { createPaperMaterial } from "./paper-material";
 import { random } from "./random";
 import { sealInk, sealPlacement } from "./seal";
-import { timeline } from "./timeline";
+import { bonding, timeline } from "./timeline";
 
 // The card from the moment it tears to the moment it's taken, in 3D. A
 // tear starts at the top edge and runs down: behind its tip the flap on
@@ -70,13 +69,10 @@ export type Peel = { along: Point; reach: number };
 const LEAN = { from: 80, to: 320, end: 0.65 * Math.PI, bend: 1 / 700 };
 function peelShape(reach: number) {
   const radius = 9 + reach * 0.025;
-  const lift =
-    Math.PI -
-    (Math.PI - LEAN.end) *
-      smoothstep((reach - LEAN.from) / (LEAN.to - LEAN.from));
+  const lean = smoothstep((reach - LEAN.from) / (LEAN.to - LEAN.from));
+  const lift = Math.PI - (Math.PI - LEAN.end) * lean;
   const arc = radius * lift;
-  const bend =
-    LEAN.bend * smoothstep((reach - LEAN.from) / (LEAN.to - LEAN.from));
+  const bend = LEAN.bend * lean;
   // The fold keeps pace with the tip until it has rolled over; then the
   // tip, out on the straight, stays about where it's held.
   const fold = reach < arc ? reach : arc + (reach - arc) / (1 - Math.cos(lift));
@@ -85,7 +81,7 @@ function peelShape(reach: number) {
 
 // Where along the pull your half starts (its leading edge or corner), and
 // how far it runs from there.
-function extent(along: Point) {
+export function extent(along: Point) {
   const ends = [0, hw].flatMap((x) =>
     [-hh, hh].map((y) => x * along.x + y * along.y),
   );
@@ -245,14 +241,12 @@ const COURSE = LINE.map((_, row) => {
   return near.reduce((sum, point) => sum + point.x, 0) / near.length;
 });
 
-type Half = Mesh<BufferGeometry, ShaderMaterial> & {
-  userData: { side: 1 | -1 };
-};
+export type TornCard = ReturnType<typeof createTornCard>;
 
 export function createTornCard(washi: Washi) {
   const group = new Group();
   group.matrixAutoUpdate = false;
-  for (const side of [-1, 1] as const) {
+  const halves = ([-1, 1] as const).map((side) => {
     const material = createPaperMaterial(washi);
     material.transparent = true;
     material.uniforms.uTear!.value = 1;
@@ -260,17 +254,15 @@ export function createTornCard(washi: Washi) {
     material.uniforms.uLifted!.value = side > 0 ? 1 : 0;
     const geometry = new BufferGeometry();
     const vertices = (ROWS + 1) * (COLUMNS + 1);
-    for (const [name, size] of [
-      ["position", 3],
-      ["rest", 2],
-      ["seam", 1],
-      ["torn", 1],
-    ] as const) {
-      geometry.setAttribute(
-        name,
-        new BufferAttribute(new Float32Array(vertices * size), size),
-      );
-    }
+    const attribute = (name: string, size: number) => {
+      const values = new Float32Array(vertices * size);
+      geometry.setAttribute(name, new BufferAttribute(values, size));
+      return values;
+    };
+    const position = attribute("position", 3);
+    const rest = attribute("rest", 2);
+    const seam = attribute("seam", 1);
+    const torn = attribute("torn", 1);
     const index: number[] = [];
     const at = (row: number, column: number) => row * (COLUMNS + 1) + column;
     for (let row = 0; row < ROWS; row++) {
@@ -286,25 +278,25 @@ export function createTornCard(washi: Washi) {
       }
     }
     geometry.setIndex(index);
-    const mesh = new Mesh(geometry, material) as Half;
-    mesh.userData.side = side;
+    const mesh = new Mesh(geometry, material);
     mesh.frustumCulled = false;
     // The right half draws over the left.
     mesh.renderOrder = side > 0 ? 2 : 1;
     group.add(mesh);
-  }
-  return group;
+    return { side, mesh, position, rest, seam, torn };
+  });
+  return { group, halves };
 }
 
-export function disposeTornCard(group: Group) {
-  for (const child of group.children as Mesh[]) {
-    child.geometry.dispose();
-    (child.material as ShaderMaterial).dispose();
+export function disposeTornCard({ halves }: TornCard) {
+  for (const { mesh } of halves) {
+    mesh.geometry.dispose();
+    mesh.material.dispose();
   }
 }
 
 export function updateTornCard(
-  group: Group,
+  { group, halves }: TornCard,
   print: Texture,
   seal: Texture,
   frame: CardFrame,
@@ -319,13 +311,7 @@ export function updateTornCard(
   const placement = sealPlacement;
   // Seconds into the bond phase, which starts with the tear.
   const seconds = frame.tear * tear.duration + frame.bond * bond.duration;
-  const slide = easeInOut(
-    span(
-      seconds,
-      tear.slideFrom * tear.duration,
-      tear.duration + bond.slideTo * bond.duration,
-    ),
-  );
+  const slide = easeInOut(span(seconds, bonding.slideFrom, bonding.slideTo));
   const flat = easeInOut(span(slide, LANDING_FROM, 1));
   const press = Math.sin(Math.PI * span(frame.bond, ...bond.press));
   const take = easeOut(span(frame.bond, ...bond.take));
@@ -371,9 +357,7 @@ export function updateTornCard(
   const reshape = group.userData.shape !== shape;
   group.userData.shape = shape;
   const peeled = { x: 0, y: 0, z: 0 };
-  for (const child of group.children) {
-    const mesh = child as Half;
-    const { side } = mesh.userData;
+  for (const { side, mesh, position, rest, seam, torn } of halves) {
     // Where the seal meets this half, in its own card coordinates.
     const own = side > 0 ? right : left;
     const sealAt = { x: -own.x, y: placement.y - own.y };
@@ -382,10 +366,6 @@ export function updateTornCard(
     const genieing = keep && frame.genie;
     const kept = keep && keptBox(keep);
     const attributes = mesh.geometry.attributes;
-    const position = attributes.position!.array as Float32Array;
-    const rest = attributes.rest!.array as Float32Array;
-    const seam = attributes.seam!.array as Float32Array;
-    const torn = attributes.torn!.array as Float32Array;
     for (let row = 0; reshape && row <= ROWS; row++) {
       const { x: x0, y } = LINE[row]!;
       const behind = tip - (y + hh);
@@ -436,7 +416,6 @@ export function updateTornCard(
     u.uDent!.value = dent;
     (u.uSealAt!.value as Vector2).set(sealAt.x, sealAt.y);
     u.uSealTilt!.value = placement.tilt;
-    u.uSealSize!.value = size;
     u.uSealField!.value = ink.field;
     u.uSealPool!.value = ink.pool;
     u.uSealWet!.value = frame.sealWet;

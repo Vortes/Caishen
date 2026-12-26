@@ -1,5 +1,4 @@
-/** The response header carrying the household revision (ADR 0006). */
-export const REVISION_HEADER = "x-caishen-revision";
+import { REVISION_HEADER } from "~/domain/client-format";
 
 /**
  * The household revisions a request saw, for the revision header: a browser

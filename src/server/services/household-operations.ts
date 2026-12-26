@@ -43,10 +43,6 @@ import { domainError, operationHash } from "./safety";
 import { budgetMaintenance, reportUnreadable } from "./stored-data";
 import { readInvitationToJoin } from "./partner-invites";
 
-// The server's household operations outside bank updates: creating a
-// budget, joining or leaving a partner, and applying category changes
-// together.
-
 /** Creates a member's personal budget in a household of their own. */
 export async function onboard(
   db: Database,
@@ -181,19 +177,8 @@ async function wholeBook(db: Database, userId: string) {
       message: "Create your own personal budget first.",
     });
   const ledger = householdLedger(household, userId);
-  if (ledger.status !== "ready" || ledger.personal || ledger.failures.length)
-    throw budgetMaintenance();
-  return { household, book: ledger.state as Book };
-}
-
-/** Accepts an invitation by email: signing it joins the sender's household. */
-export function joinByInvitation(
-  db: Database,
-  userId: string,
-  id: string,
-  observe?: RevisionObserver,
-): Promise<OperationResult> {
-  return join(db, userId, () => readInvitationToJoin(db, userId, id), observe);
+  if (ledger.status !== "ready" || ledger.personal) throw budgetMaintenance();
+  return { household, book: ledger.state };
 }
 
 /**
@@ -217,16 +202,17 @@ export async function onboardByInvitation(
   return joinByInvitation(db, userId, invitation, observe);
 }
 
-async function join(
+/** Accepts an invitation by email: signing it joins the sender's household. */
+export async function joinByInvitation(
   db: Database,
   userId: string,
-  read: () => Promise<{ id: string; workspaceId: string; createdBy: string }>,
+  id: string,
   observe?: RevisionObserver,
 ): Promise<OperationResult> {
   return retryOnConflict(
     "A budget changed while joining. Try again.",
     async () => {
-      const invite = await read();
+      const invite = await readInvitationToJoin(db, userId, id);
       const own = await wholeBook(db, userId);
       const host = await wholeBook(db, invite.createdBy);
       if (host.household.workspaceId !== invite.workspaceId)
@@ -452,7 +438,7 @@ export async function setOnboardingCategories(
       "Your budget changed. Refresh before saving categories.",
       opened.household.revision,
     );
-  const original = opened.ledger.state as Book;
+  const original = opened.ledger.state;
   const book = execute(original, actorId, {
     type: "category.import",
     id: input.operationId,

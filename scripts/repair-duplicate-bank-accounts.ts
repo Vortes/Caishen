@@ -76,11 +76,14 @@ async function main() {
     );
   if (values.production) {
     const neon = neonDevelopment(process.env);
-    const { endpointId } = neonEndpointId(process.env.DATABASE_URL ?? "");
+    const { endpointId, hostname } = neonEndpointId(
+      process.env.DATABASE_URL ?? "",
+    );
     const endpoint = neonEndpointBranch(endpointId, neon.projectId);
     if (
       endpoint.projectId !== neon.projectId ||
-      endpoint.branchId !== neon.productionBranchId
+      endpoint.branchId !== neon.productionBranchId ||
+      !endpoint.hosts.includes(hostname)
     )
       throw new Error(
         "--production requires this project's production database.",

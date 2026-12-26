@@ -16,7 +16,7 @@ const deployed = (process.env.CAISHEN_BUILD ?? "development") !== "development";
 
 export function useLaunchCache() {
   useEffect(() => {
-    if (!("serviceWorker" in navigator)) return;
+    if (deployed && !("serviceWorker" in navigator)) return;
     const start = () => void (deployed ? keep() : remove());
     // After the page has loaded: nothing here helps this visit.
     if (document.readyState === "complete") start();
@@ -47,13 +47,12 @@ async function keep() {
 async function remove() {
   try {
     const registration =
-      await navigator.serviceWorker.getRegistration(SHELL_PATH);
-    if (!registration) return;
-    await registration.unregister();
-    await dropLaunchCache();
+      await navigator.serviceWorker?.getRegistration(SHELL_PATH);
+    await registration?.unregister();
   } catch {
-    // Nothing to remove, or storage is unavailable.
+    // The browser may still allow cache access without worker access.
   }
+  await dropLaunchCache();
 }
 
 /**
@@ -62,10 +61,15 @@ async function remove() {
  * then gets the current build from the network instead of this one again.
  */
 export async function dropLaunchCache() {
+  let names: string[];
   try {
-    for (const name of await caches.keys())
-      if (name.startsWith("caishen-shell-")) await caches.delete(name);
+    names = await caches.keys();
   } catch {
-    // Nothing is kept: storage is unavailable, or was never used.
+    return;
   }
+  await Promise.allSettled(
+    names
+      .filter((name) => name.startsWith("caishen-shell-"))
+      .map(async (name) => caches.delete(name)),
+  );
 }

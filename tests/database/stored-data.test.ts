@@ -6,10 +6,11 @@ import { rowKey, rowOwner, type WireRow } from "../../src/domain/rows";
 import { PrismaClient } from "../../src/generated/prisma";
 import {
   createDatabaseCaller as createCaller,
+  pullAll,
+  deleteWorkspaces,
   databaseClientBuild,
   invitationFrom,
 } from "./fixtures";
-import { ObservedRevision } from "../../src/server/api/trpc";
 import {
   BUDGET_MAINTENANCE_MESSAGE,
   CONNECTION_MAINTENANCE_MESSAGE,
@@ -51,15 +52,8 @@ void test("an unreadable personal budget puts only its owner's plan under mainte
   const db = new PrismaClient();
   const a = `test-unreadable-a-${randomUUID()}`,
     b = `test-unreadable-b-${randomUUID()}`;
-  const api = (userId: string) =>
-    createCaller({
-      revision: new ObservedRevision(),
-      db,
-      userId,
-      headers: new Headers(),
-    });
-  const alice = api(a),
-    bob = api(b);
+  const alice = createCaller({ db, userId: a });
+  const bob = createCaller({ db, userId: b });
   try {
     for (const [caller, name] of [
       [alice, "Alice"],
@@ -244,10 +238,7 @@ void test("an unreadable personal budget puts only its owner's plan under mainte
       ),
       maintenance,
     );
-    const pulled = await bob.sync.pull({
-      since: null,
-      clientBuild: databaseClientBuild,
-    });
+    const pulled = await pullAll(bob);
     assert.ok(pulled.rows.length > 0);
     assert.ok(!pulled.rows.some((row) => rowOwner(row) === a));
 
@@ -275,20 +266,7 @@ void test("an unreadable personal budget puts only its owner's plan under mainte
       ["rows", "BankConnection.imports"],
     );
   } finally {
-    const memberships = await db.workspaceMember.findMany({
-      where: { clerkUserId: { in: [a, b] } },
-    });
-    await db.workspace.deleteMany({
-      where: {
-        OR: [
-          { id: { in: memberships.map((m) => m.workspaceId) } },
-          {
-            members: { none: {} },
-            budgetMembers: { some: { userId: b } },
-          },
-        ],
-      },
-    });
+    await deleteWorkspaces(db, [a, b]);
     await db.bankConnection.deleteMany({
       where: { clerkUserId: { in: [a, b] } },
     });
@@ -300,12 +278,7 @@ void test("an unreadable personal budget puts only its owner's plan under mainte
 void test("standing rules an earlier release stored still load, sync, and undo", async () => {
   const db = new PrismaClient();
   const a = `test-rules-${randomUUID()}`;
-  const alice = createCaller({
-    revision: new ObservedRevision(),
-    db,
-    userId: a,
-    headers: new Headers(),
-  });
+  const alice = createCaller({ db, userId: a });
   try {
     await alice.budget.onboard({
       name: "Alice",
@@ -360,11 +333,12 @@ void test("standing rules an earlier release stored still load, sync, and undo",
 
     const state = await alice.budget.state({ month });
     assert.equal(state.status, "ready");
-    const pulled = await alice.sync.pull({
-      since: null,
-      clientBuild: databaseClientBuild,
-    });
-    assert.ok(pulled.rows.some((row) => row.id === rule.id && !row.deleted));
+    assert.equal(state.revision, revision);
+    const pulled = await pullAll(alice);
+    assert.deepEqual(
+      pulled.rows.find((row) => row.table === "rule" && row.id === rule.id),
+      { ...rule, revision },
+    );
     ({ revision } = await alice.budget.execute({
       clientId: "test",
       baseRevision: state.revision,
@@ -387,14 +361,24 @@ void test("standing rules an earlier release stored still load, sync, and undo",
     assert.ok(
       undone.changeSet?.after.some((row) => row.id === rule.id && row.deleted),
     );
+    const delta = await pullAll(alice, pulled.revision);
+    assert.equal(delta.revision, undone.revision);
+    assert.deepEqual(
+      delta.rows.find((row) => row.table === "rule" && row.id === rule.id),
+      { ...rule, revision: undone.revision, deleted: true, data: null },
+    );
+    assert.ok(
+      delta.rows.some(
+        (row) =>
+          row.table === "category" &&
+          row.id === rowKey(a, "travel") &&
+          !row.deleted &&
+          row.data?.name === "Travel",
+      ),
+    );
     assert.equal((await alice.budget.state({ month })).status, "ready");
   } finally {
-    const memberships = await db.workspaceMember.findMany({
-      where: { clerkUserId: a },
-    });
-    await db.workspace.deleteMany({
-      where: { id: { in: memberships.map((m) => m.workspaceId) } },
-    });
+    await deleteWorkspaces(db, [a]);
     await db.user.deleteMany({ where: { clerkUserId: a } });
     await db.$disconnect();
   }

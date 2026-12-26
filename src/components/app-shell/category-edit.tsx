@@ -13,21 +13,25 @@ import { Field, FormError, FormFooter } from "~/components/ui/field";
 import { Popover } from "~/components/ui/popover";
 import { TextInput } from "~/components/ui/text-input";
 import type { Command } from "~/domain/engine";
-import { useAddCategory } from "./add-category";
+import {
+  categoryNameError,
+  groupNameError,
+  MAX_NAME_LENGTH,
+  useAddCategory,
+} from "./add-category";
+import { useHoldOpen } from "./use-hold-open";
 import { FundingBar } from "./funding-bar";
 import type { Category } from "./model";
 import { Destination } from "./move-money";
 import { PopoverSteps } from "./popover-steps";
 import { useShellData } from "./shell-data";
 import shell from "./shell.module.css";
+import planCell from "./plan-cell.module.css";
 // The move-money form's layout, which this form shares.
 import move from "./move-money.module.css";
 import styles from "./category-edit.module.css";
 
-// The engine's limit for names.
-const MAX_LENGTH = 120;
-
-export type Editing =
+type Editing =
   | { type: "category"; category: Category }
   | { type: "group"; name: string; categories: Category[] };
 
@@ -61,7 +65,7 @@ export function CategoryNameCell({
   return (
     // The overlay covers the row, so a drag measures from the row's top.
     <div
-      className={`${shell.columns} ${styles.overlay}`}
+      className={`${shell.columns} ${planCell.overlay} ${styles.overlay}`}
       onPointerDown={onPointerDown}
     >
       <span className={shell.rowName}>
@@ -106,7 +110,7 @@ export function EditNamePopover({
   children: ReactElement;
 }) {
   const { holdOpen } = useAddCategory();
-  useEffect(() => (open ? holdOpen() : undefined), [open, holdOpen]);
+  useHoldOpen(open, holdOpen);
   const name =
     editing.type === "category" ? editing.category.name : editing.name;
   return (
@@ -177,33 +181,25 @@ function EditForm({
 
   const rename = () => {
     const trimmed = name.trim();
-    if (!trimmed) {
-      setError({
-        field: "name",
-        message: group
-          ? "Enter a name for the group."
-          : "Enter a name for the category.",
-      });
-      return;
-    }
-    if (trimmed === current) {
+    if (trimmed && trimmed === current) {
       onDone();
       return;
     }
-    const same = (other: string) =>
-      other.toLowerCase() === trimmed.toLowerCase();
+    const problem =
+      editing.type === "category"
+        ? categoryNameError(
+            groups,
+            editing.category.group,
+            trimmed,
+            editing.category,
+          )
+        : groupNameError(groups, trimmed, editing.name);
+    if (problem) {
+      setError({ field: "name", message: problem });
+      return;
+    }
     if (editing.type === "category") {
       const { category } = editing;
-      const taken = groups
-        .find((item) => item.name === category.group)
-        ?.categories.find((item) => item !== category && same(item.name));
-      if (taken) {
-        setError({
-          field: "name",
-          message: `${category.group} already has ${taken.name}.`,
-        });
-        return;
-      }
       send(
         {
           type: "category.rename",
@@ -214,16 +210,6 @@ function EditForm({
         `Renamed ${category.name} to ${trimmed}`,
       );
     } else {
-      const taken = groups.find(
-        (item) => item.name !== editing.name && same(item.name),
-      );
-      if (taken) {
-        setError({
-          field: "name",
-          message: `You already have a group called ${taken.name}.`,
-        });
-        return;
-      }
       send(
         {
           type: "group.rename",
@@ -268,17 +254,10 @@ function EditForm({
   );
 
   if (step === "move") {
-    const options = categories
-      .filter(
-        (item) =>
-          editableCategory(item) && !doomed.some((gone) => gone.id === item.id),
-      )
-      .map(({ id, name, group, available }) => ({
-        id,
-        name,
-        group,
-        available,
-      }));
+    const options = categories.filter(
+      (item) =>
+        editableCategory(item) && !doomed.some((gone) => gone.id === item.id),
+    );
     return (
       <PopoverSteps step={step}>
         <form
@@ -361,7 +340,7 @@ function EditForm({
           >
             <TextInput
               inputRef={inputRef}
-              maxLength={MAX_LENGTH}
+              maxLength={MAX_NAME_LENGTH}
               value={name}
               onChange={(next) => {
                 setName(next);

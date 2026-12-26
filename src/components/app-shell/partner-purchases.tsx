@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { newId } from "~/components/budget/format";
 import { Button } from "~/components/ui/button";
 import { Field, FormError } from "~/components/ui/field";
 import { Tag } from "~/components/ui/tag";
 import { CategoryField, spendingCategoryOptions } from "./category-field";
 import { Section } from "./cards";
+import { categorizePurchase } from "./partner-actions";
 import {
   money,
   shortDay,
@@ -140,14 +140,11 @@ function PurchaseCategory({ purchase }: { purchase: PartnerPurchase }) {
     setError(null);
     if (!next) return;
     const label = options.find((option) => option.value === next)?.label;
-    const failure = saveCommand(
-      {
-        type: "partner.categorize",
-        id: newId(),
-        entryId: purchase.entryId,
-        categoryId: next,
-      },
-      `Your ${money(purchase.amount)} of ${purchase.payee} is in ${label ?? "that category"}. Only you see that.`,
+    const failure = categorizePurchase(
+      saveCommand,
+      purchase,
+      next,
+      label ?? "that category",
     );
     if (failure) {
       setCategoryId("");

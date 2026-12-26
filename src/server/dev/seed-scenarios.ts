@@ -4,6 +4,7 @@ import {
   closePartnerLedger,
   createBook,
   execute,
+  nextMonth,
   personAccountId,
   personEnvelopeId,
   projectBook,
@@ -11,6 +12,7 @@ import {
   type CommandSource,
   type Target,
 } from "~/domain/engine";
+import { budgetDay, isCalendarDate } from "~/domain/calendar-date";
 import { partnerAccountOf, partnerEntryId } from "~/domain/partner-ledger";
 import { withPeople } from "~/domain/people";
 type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
@@ -39,20 +41,24 @@ export type DevelopmentSeedScenario = (typeof developmentSeedScenarios)[number];
 export const soloSeedScenario = (scenario: DevelopmentSeedScenario) =>
   scenario === "invitation" || scenario === "former-partner";
 
-export function shiftMonth(month: string, offset: number): string {
-  const date = new Date(`${month}-01T00:00:00Z`);
-  date.setUTCMonth(date.getUTCMonth() + offset);
-  return date.toISOString().slice(0, 7);
+export function developmentToday(now = new Date()): string {
+  return budgetDay("America/Los_Angeles", now);
 }
 
-export function developmentToday(now = new Date()): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Los_Angeles",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(now);
+export function assertSeedDate(asOf: string) {
+  if (!isCalendarDate(asOf))
+    throw new Error("Use a valid YYYY-MM-DD seed date.");
 }
+
+const seedCategory = ([categoryId, name, group]: readonly [
+  string,
+  string,
+  string,
+]) => ({
+  categoryId,
+  name,
+  group,
+});
 
 const categories = [
   ["rent", "Rent", "Home"],
@@ -72,28 +78,7 @@ const categories = [
   ["weekend", "Weekend projects", "True expenses"],
 ] as const;
 
-export function buildDevelopmentSeed({
-  userId,
-  partnerId,
-  asOf = developmentToday(),
-  scenario = "household",
-}: {
-  userId: string;
-  partnerId: string;
-  asOf?: string;
-  scenario?: DevelopmentSeedScenario;
-}) {
-  if (userId === partnerId)
-    throw new Error("Choose two different participants.");
-  if (
-    !/^\d{4}-\d{2}-\d{2}$/.test(asOf) ||
-    new Date(`${asOf}T00:00:00Z`).toISOString().slice(0, 10) !== asOf
-  )
-    throw new Error("Use a valid YYYY-MM-DD seed date.");
-  if (scenario === "simple")
-    return buildSimpleSeed({ userId, partnerId, asOf });
-  const month = asOf.slice(0, 7);
-  const firstMonth = shiftMonth(month, -2);
+function seedHousehold(userId: string, partnerId: string, firstMonth: string) {
   let book = withPeople(
     addMember(
       createBook(userId, "Demo · Alex’s budget", firstMonth),
@@ -115,13 +100,42 @@ export function buildDevelopmentSeed({
     book = execute(book, actorId, command, source);
     operations.push({ actorId, source, command });
   };
+  const partnerOf = (memberId: string) =>
+    partnerAccountOf(book.budgets[memberId]!)!.id;
+  return {
+    get book() {
+      return book;
+    },
+    operations,
+    run,
+    partnerOf,
+  };
+}
+
+export function buildDevelopmentSeed({
+  userId,
+  partnerId,
+  asOf = developmentToday(),
+  scenario = "household",
+}: {
+  userId: string;
+  partnerId: string;
+  asOf?: string;
+  scenario?: DevelopmentSeedScenario;
+}) {
+  if (userId === partnerId)
+    throw new Error("Choose two different participants.");
+  assertSeedDate(asOf);
+  if (scenario === "simple")
+    return buildSimpleSeed({ userId, partnerId, asOf });
+  const month = asOf.slice(0, 7);
+  const firstMonth = nextMonth(month, -2);
+  const household = seedHousehold(userId, partnerId, firstMonth);
+  const { run, operations, partnerOf } = household;
   const date = (period: string, day: number) => {
     const limit = period === month ? Number(asOf.slice(8)) : 28;
     return `${period}-${String(Math.min(day, limit)).padStart(2, "0")}`;
   };
-  // Each member's person linked to the other.
-  const partnerOf = (memberId: string) =>
-    partnerAccountOf(book.budgets[memberId]!)!.id;
   // Alex's other people: an employer who reimburses work costs, a friend
   // who still owes for a concert and dinner, and a friend who is settled.
   const cedarLabs = personAccountId("cedar-labs");
@@ -239,7 +253,7 @@ export function buildDevelopmentSeed({
     for (let offset = -2; offset <= 1; offset++)
       run(actorId, {
         type: "income.expect",
-        month: shiftMonth(month, offset),
+        month: nextMonth(month, offset),
         amount: index ? 570000 : 650000,
       });
     for (const [accountId, name, kind, openingBalance] of [
@@ -263,11 +277,7 @@ export function buildDevelopmentSeed({
       });
     run(actorId, {
       type: "category.import",
-      categories: categories.map(([categoryId, name, group]) => ({
-        categoryId,
-        name,
-        group,
-      })),
+      categories: categories.map(seedCategory),
     });
     run(actorId, {
       type: "loan.add",
@@ -314,14 +324,14 @@ export function buildDevelopmentSeed({
       behavior: "refill",
       amount: 120000,
       startMonth: firstMonth,
-      dueDate: `${shiftMonth(month, 8)}-15`,
+      dueDate: `${nextMonth(month, 8)}-15`,
     });
     target(actorId, "registration", {
       cadence: "custom",
       behavior: "contribution",
       amount: 36000,
       startMonth: firstMonth,
-      dueDate: `${shiftMonth(month, 4)}-15`,
+      dueDate: `${nextMonth(month, 4)}-15`,
       repeatEvery: 12,
       repeatUnit: "months",
     });
@@ -330,7 +340,7 @@ export function buildDevelopmentSeed({
       behavior: "balance",
       amount: 500000,
       startMonth: firstMonth,
-      dueDate: `${shiftMonth(month, 10)}-01`,
+      dueDate: `${nextMonth(month, 10)}-01`,
     });
     target(actorId, "card:amex", {
       cadence: "card-monthly",
@@ -343,11 +353,11 @@ export function buildDevelopmentSeed({
       behavior: "contribution",
       amount: 0,
       startMonth: firstMonth,
-      dueDate: `${shiftMonth(month, 6)}-01`,
+      dueDate: `${nextMonth(month, 6)}-01`,
     });
   }
   for (let offset = -2; offset <= 0; offset++) {
-    const period = shiftMonth(month, offset);
+    const period = nextMonth(month, offset);
     const current = offset === 0;
     const suffix = period;
     for (const [index, actorId] of [userId, partnerId].entries()) {
@@ -431,7 +441,7 @@ export function buildDevelopmentSeed({
           period,
           day,
           `coffee-${index}-${suffix}-${day}`,
-          ["Blue Bottle Coffee", "Andytown Coffee", "Tartine Bakery"][day % 3]!,
+          "Tartine Bakery",
           475 + ((day * 31 + index * 47) % 640),
           "dining",
           "amex",
@@ -542,9 +552,11 @@ export function buildDevelopmentSeed({
     categorizeSide(partnerId, `groceries-b-${suffix}`, "groceries");
     if (!current) {
       // Settle up each month: whoever owes pays the Partner balance.
-      const owedToYou = projectBook(book, userId, period).accounts.find(
-        (account) => account.id === partnerOf(userId),
-      )!.balance;
+      const owedToYou = projectBook(
+        household.book,
+        userId,
+        period,
+      ).accounts.find((account) => account.id === partnerOf(userId))!.balance;
       if (owedToYou)
         settle(
           `settlement-${suffix}`,
@@ -867,7 +879,7 @@ export function buildDevelopmentSeed({
     payee: "Cedar Labs · pending payroll",
     status: "pending",
   });
-  const dining = projectBook(book, userId, month).categories.find(
+  const dining = projectBook(household.book, userId, month).categories.find(
     (category) => category.id === "dining",
   )!;
   if (dining.available < 0)
@@ -917,18 +929,20 @@ export function buildDevelopmentSeed({
   );
   run(userId, {
     type: "transaction.approve",
-    transactionIds: book.budgets[userId]!.transactions.filter(
+    transactionIds: household.book.budgets[userId]!.transactions.filter(
       (transaction) => !transaction.removed && !transaction.reviewed,
     ).map((transaction) => transaction.id),
   });
 
-  if (scenario !== "household")
-    book = closePartnerLedger(book, userId, {
-      id: "demo-partner",
-      name: "Jordan",
-      at: `${asOf}T20:00:00.000Z`,
-      by: userId,
-    });
+  const book =
+    scenario === "household"
+      ? household.book
+      : closePartnerLedger(household.book, userId, {
+          id: "demo-partner",
+          name: "Jordan",
+          at: `${asOf}T20:00:00.000Z`,
+          by: userId,
+        });
   const parsed = bookSchema.parse(book);
   return {
     book: parsed,
@@ -959,27 +973,10 @@ function buildSimpleSeed({
   asOf: string;
 }) {
   const month = asOf.slice(0, 7);
-  let book = withPeople(
-    addMember(
-      createBook(userId, "Demo · Alex’s budget", month),
-      partnerId,
-      "Demo · Jordan’s budget",
-      month,
-    ),
-  );
-  const operations: SeedOperation[] = [];
-  const run = (actorId: string, input: WithoutId<Command>) => {
-    const command: Command = {
-      ...input,
-      id: `dev-seed:${operations.length + 1}`,
-    };
-    book = execute(book, actorId, command, "user");
-    operations.push({ actorId, source: "user", command });
-  };
+  const household = seedHousehold(userId, partnerId, month);
+  const { run, operations, partnerOf } = household;
   const date = (day: number) =>
     `${month}-${String(Math.min(day, Number(asOf.slice(8)))).padStart(2, "0")}`;
-  const partnerOf = (memberId: string) =>
-    partnerAccountOf(book.budgets[memberId]!)!.id;
   const buy = (
     actorId: string,
     day: number,
@@ -1026,17 +1023,15 @@ function buildSimpleSeed({
       });
     run(actorId, {
       type: "category.import",
-      categories: [
-        ["rent", "Rent", "Home"],
-        ["parking", "Parking", "Home"],
-        ["groceries", "Groceries", "Everyday"],
-        ["dining", "Dining out", "Everyday"],
-        ["fun", "Fun money", "Everyday"],
-      ].map(([categoryId, name, group]) => ({
-        categoryId: categoryId!,
-        name: name!,
-        group: group!,
-      })),
+      categories: (
+        [
+          ["rent", "Rent", "Home"],
+          ["parking", "Parking", "Home"],
+          ["groceries", "Groceries", "Everyday"],
+          ["dining", "Dining out", "Everyday"],
+          ["fun", "Fun money", "Everyday"],
+        ] as const
+      ).map(seedCategory),
     });
     for (const [categoryId, amount] of [
       ["rent", 136195],
@@ -1077,7 +1072,7 @@ function buildSimpleSeed({
       });
   }
   return {
-    book: bookSchema.parse(book),
+    book: bookSchema.parse(household.book),
     operations,
     month,
     firstMonth: month,

@@ -60,17 +60,7 @@ void test("concurrent daily workers resolve real serializable conflicts and sche
   const accepted: { scheduledAt?: string }[] = [];
   const scoped = base.$extends({
     query: {
-      workspaceMember: {
-        findMany({ args, query }) {
-          args.where = { ...args.where, clerkUserId: current.userId };
-          return query(args);
-        },
-      },
       dailyDelivery: {
-        findMany({ args, query }) {
-          args.where = { ...args.where, clerkUserId: current.userId };
-          return query(args);
-        },
         async findUnique({ args, query }) {
           const result = await query(args);
           if (!result && waiting < 2) {
@@ -150,17 +140,7 @@ for (const committed of [false, true]) {
     const providerAccepted = new Map<string, { body: string; id: string }>();
     const scoped = base.$extends({
       query: {
-        workspaceMember: {
-          findMany({ args, query }) {
-            args.where = { ...args.where, clerkUserId: current.userId };
-            return query(args);
-          },
-        },
         dailyDelivery: {
-          findMany({ args, query }) {
-            args.where = { ...args.where, clerkUserId: current.userId };
-            return query(args);
-          },
           async update({ args, query }) {
             if (args.data.status === "scheduled" && loseAcknowledgement) {
               loseAcknowledgement = false;
@@ -214,6 +194,7 @@ for (const committed of [false, true]) {
         (await runDailyJob(db, batchTime, dependencies)).scheduled,
         0,
       );
+      assert.equal(requests.length, committed ? 1 : 2);
       assert.equal(providerAccepted.size, 1);
     } finally {
       process.env.EMAIL_FROM = "Fixture <daily@example.com>";
@@ -227,23 +208,6 @@ void test("a failed cancellation for an owner who became inactive is recovered b
   const current = await fixture();
   let sends = 0;
   let cancels = 0;
-  const scoped = base.$extends({
-    query: {
-      workspaceMember: {
-        findMany({ args, query }) {
-          args.where = { ...args.where, clerkUserId: current.userId };
-          return query(args);
-        },
-      },
-      dailyDelivery: {
-        findMany({ args, query }) {
-          args.where = { ...args.where, clerkUserId: current.userId };
-          return query(args);
-        },
-      },
-    },
-  });
-  const db = scoped as unknown as Database;
   const dependencies: NonNullable<Parameters<typeof runDailyJob>[2]> = {
     verifiedEmail: async () => "verified@example.com",
     send: async () => {
@@ -263,12 +227,12 @@ void test("a failed cancellation for an owner who became inactive is recovered b
   };
   try {
     // Maintenance follows delivery, so the same run retries the cancel.
-    const first = await runDailyJob(db, batchTime, dependencies);
+    const first = await runDailyJob(base, batchTime, dependencies);
     assert.equal(first.scheduled, 1);
     assert.equal(first.canceled, 1);
     assert.equal(first.failed, 1);
     const retry = await runDailyJob(
-      db,
+      base,
       new Date("2026-10-17T01:20:00Z"),
       dependencies,
     );
@@ -278,7 +242,12 @@ void test("a failed cancellation for an owner who became inactive is recovered b
     assert.equal(retry.failed, 0);
     assert.equal(sends, 1);
     assert.equal(cancels, 2);
-    assert.equal((await runDailyJob(db, batchTime, dependencies)).canceled, 0);
+    assert.equal(
+      (await runDailyJob(base, batchTime, dependencies)).canceled,
+      0,
+    );
+    assert.equal(sends, 1);
+    assert.equal(cancels, 2);
   } finally {
     await current.cleanup();
   }
@@ -290,23 +259,6 @@ for (const inactiveDuringSend of [false, true]) {
     const accepted = new Map<string, { body: string; id: string }>();
     const requests: string[] = [];
     const cancellations: string[] = [];
-    const scoped = base.$extends({
-      query: {
-        workspaceMember: {
-          findMany({ args, query }) {
-            args.where = { ...args.where, clerkUserId: current.userId };
-            return query(args);
-          },
-        },
-        dailyDelivery: {
-          findMany({ args, query }) {
-            args.where = { ...args.where, clerkUserId: current.userId };
-            return query(args);
-          },
-        },
-      },
-    });
-    const db = scoped as unknown as Database;
     const send: NonNullable<
       NonNullable<Parameters<typeof runDailyJob>[2]>["send"]
     > = async (payload) => {
@@ -346,7 +298,7 @@ for (const inactiveDuringSend of [false, true]) {
         ),
     };
     try {
-      const first = await runDailyJob(db, batchTime, dependencies);
+      const first = await runDailyJob(base, batchTime, dependencies);
       assert.equal(first.failed, 1);
       if (inactiveDuringSend) {
         assert.equal(first.canceled, 1);
@@ -357,7 +309,7 @@ for (const inactiveDuringSend of [false, true]) {
           data: { active: false },
         });
         const retry = await runDailyJob(
-          db,
+          base,
           new Date("2026-10-17T01:20:00Z"),
           dependencies,
         );
@@ -371,9 +323,11 @@ for (const inactiveDuringSend of [false, true]) {
       assert.equal(requests[0], requests[1]);
       assert.deepEqual(cancellations, ["provider_ambiguous_fixture"]);
       assert.equal(
-        (await runDailyJob(db, batchTime, dependencies)).canceled,
+        (await runDailyJob(base, batchTime, dependencies)).canceled,
         0,
       );
+      assert.equal(requests.length, 2);
+      assert.deepEqual(cancellations, ["provider_ambiguous_fixture"]);
       assert.equal(accepted.size, 1);
     } finally {
       await current.cleanup();

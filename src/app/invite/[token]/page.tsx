@@ -22,11 +22,15 @@ export default async function InvitationPage({
   searchParams,
 }: {
   params: Promise<{ token: string }>;
-  searchParams: Promise<{ "sign-in"?: string }>;
+  searchParams: Promise<{ "sign-in"?: string | string[] }>;
 }) {
   const { token } = await params;
   const { userId } = await auth();
-  const invitation = await openPartnerInvitation(db, userId, token);
+  const { invitation, newcomer } = await openPartnerInvitation(
+    db,
+    userId,
+    token,
+  );
   if (invitation.status === "joined") redirect(SHELL_PATH);
   return (
     <TRPCReactProvider>
@@ -36,13 +40,7 @@ export default async function InvitationPage({
         invitation={invitation}
         visitor={
           userId
-            ? {
-                signedIn: true,
-                // No budget yet: setting one up accepts the invitation.
-                newcomer: !(await db.workspaceMember.findUnique({
-                  where: { clerkUserId: userId },
-                })),
-              }
+            ? { signedIn: true, newcomer }
             : {
                 signedIn: false,
                 signIn: (await searchParams)["sign-in"] !== undefined,

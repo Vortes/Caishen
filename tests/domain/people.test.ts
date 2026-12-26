@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { CommandInput } from "./fixtures/command";
 import {
   addMember,
   createBook,
   execute,
   projectBook,
   type Book,
-  type Command,
 } from "../../src/domain/engine";
 import { lacksPeople, withPeople } from "../../src/domain/people";
 import {
@@ -19,14 +19,13 @@ import {
 const month = "2026-10";
 const LEGACY_ENVELOPE = "envelope:reimbursements";
 const LEGACY_PARTNER = "counterparty:partner";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
 // Mom owes 3,000 for dinner, 2,000 of lunch, and 1,500 for a taxi, and
 // repaid 1,000. Her envelope holds a float in October and November.
 function momBook(): Book {
   let book = withPeople(createBook("alan", "Alan", month));
   let sequence = 0;
-  const run = (command: WithoutId<Command>) => {
+  const run = (command: CommandInput) => {
     book = execute(book, "alan", { ...command, id: `step-${++sequence}` });
   };
   run({

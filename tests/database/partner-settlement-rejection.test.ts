@@ -3,13 +3,11 @@ import { randomUUID } from "node:crypto";
 import test, { mock } from "node:test";
 import { addMember, createBook, execute } from "../../src/domain/engine";
 import {
-  CLIENT_FORMAT,
-  CLIENT_FORMAT_HEADER,
-} from "../../src/domain/client-format";
+  createDatabaseCaller as createCaller,
+  setEnvironment,
+} from "./fixtures";
 import { bookToRows } from "../../src/domain/rows";
 import { PrismaClient } from "../../src/generated/prisma";
-import { createCaller } from "../../src/server/api/root";
-import { ObservedRevision } from "../../src/server/api/trpc";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
 import {
   applyTransactionSync,
@@ -32,16 +30,17 @@ import {
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
 
-void test("rejecting a settlement returns both imports to review and later syncs leave them unmatched", async () => {
+void test("rejecting a settlement returns both imports to review and later syncs leave them unmatched", async (t) => {
   const suffix = randomUUID();
   const alan = `test-settlement-alan-${suffix}`;
   const anna = `test-settlement-anna-${suffix}`;
   const workspaceId = `test-settlement-${suffix}`;
-  const previous = { ...process.env };
-  process.env.PLAID_CLIENT_ID = "settlement-test";
-  process.env.PLAID_SECRET = "settlement-test";
-  process.env.PLAID_ENV = "sandbox";
-  process.env.BANK_TOKEN_ENCRYPTION_KEY = "a".repeat(64);
+  setEnvironment(t, {
+    PLAID_CLIENT_ID: "settlement-test",
+    PLAID_SECRET: "settlement-test",
+    PLAID_ENV: "sandbox",
+    BANK_TOKEN_ENCRYPTION_KEY: "a".repeat(64),
+  });
   try {
     await db.user.createMany({
       data: [
@@ -57,6 +56,7 @@ void test("rejecting a settlement returns both imports to review and later syncs
       addMember(createBook(alan, "Alan", "2026-10"), anna, "Anna", "2026-10"),
     );
     const imports = [];
+    const payments = new Map<string, string>();
     for (const [userId, amount, payee] of [
       [alan, -50, "Venmo from Anna"],
       [anna, 50, "Venmo to Alan"],
@@ -100,6 +100,7 @@ void test("rejecting a settlement returns both imports to review and later syncs
         { added: [fact], modified: [], removed: [] },
         connectionId,
       ).records;
+      payments.set(userId, records[0]!.id);
       imports.push(
         ...importStateRows(userId, connectionId, {
           records,
@@ -110,13 +111,7 @@ void test("rejecting a settlement returns both imports to review and later syncs
       );
     }
     await replaceRows(db, workspaceId, [...bookToRows(book), ...imports], 1);
-    const caller = (userId: string) =>
-      createCaller({
-        db,
-        userId,
-        headers: new Headers({ [CLIENT_FORMAT_HEADER]: String(CLIENT_FORMAT) }),
-        revision: new ObservedRevision(),
-      });
+    const caller = (userId: string) => createCaller({ db, userId });
     const api = caller(alan);
     assert.deepEqual(await settleFromImports(db, alan), {
       settled: 1,
@@ -137,12 +132,20 @@ void test("rejecting a settlement returns both imports to review and later syncs
       clientId: "test",
     });
     assert.deepEqual(
-      (await bankInbox(db, alan)).map((item) => [item.payee, item.amount]),
-      [["Venmo from Anna", 5_000]],
+      (await bankInbox(db, alan)).map((item) => [
+        item.logicalId,
+        item.payee,
+        item.amount,
+      ]),
+      [[payments.get(alan), "Venmo from Anna", 5_000]],
     );
     assert.deepEqual(
-      (await bankInbox(db, anna)).map((item) => [item.payee, item.amount]),
-      [["Venmo to Alan", -5_000]],
+      (await bankInbox(db, anna)).map((item) => [
+        item.logicalId,
+        item.payee,
+        item.amount,
+      ]),
+      [[payments.get(anna), "Venmo to Alan", -5_000]],
     );
     const accounts = [
       plaidAccount({
@@ -167,19 +170,13 @@ void test("rejecting a settlement returns both imports to review and later syncs
         100_000,
       );
       assert.deepEqual(state.view.partnerSettlements, []);
-      assert.equal(state.imports.length, 1);
+      assert.deepEqual(
+        state.imports.map((item) => item.logicalId),
+        [payments.get(userId)],
+      );
     }
   } finally {
     mock.restoreAll();
-    for (const key of [
-      "PLAID_CLIENT_ID",
-      "PLAID_SECRET",
-      "PLAID_ENV",
-      "BANK_TOKEN_ENCRYPTION_KEY",
-    ]) {
-      if (previous[key] === undefined) delete process.env[key];
-      else process.env[key] = previous[key];
-    }
     await db.bankConnection.deleteMany({
       where: { clerkUserId: { in: [alan, anna] } },
     });

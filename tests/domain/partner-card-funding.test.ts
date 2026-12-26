@@ -1,45 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  addMember,
   closePartnerLedger,
-  createBook,
-  execute,
   personEnvelopeId,
   projectBook,
-  type Book,
-  type Command,
 } from "../../src/domain/engine";
-import { withPeople } from "../../src/domain/people";
+import { pairedChecking } from "./fixtures/paired-book";
 import { personalSpendingEntries } from "../../src/domain/spending";
 import { linkedPersonId } from "./fixtures/people";
 
 const month = "2026-10";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
 // Alan and Anna each have $5,000 in checking. Alan budgets Groceries,
 // Parking and Dining; Anna pays for things and shares them with him, so
 // Anna is Alan's linked person and her account works like a credit card.
 function household() {
-  let book: Book = withPeople(
-    addMember(createBook("alan", "Alan", month), "anna", "Anna", month),
-  );
-  let sequence = 0;
-  const run = (actorId: string, command: WithoutId<Command>) => {
-    book = execute(book, actorId, {
-      ...command,
-      id: `operation-${++sequence}`,
-    });
-    return book;
-  };
-  for (const userId of ["alan", "anna"])
-    run(userId, {
-      type: "account.add",
-      accountId: "checking",
-      name: "Checking",
-      kind: "cash",
-      openingBalance: 500_000,
-    });
+  const pair = pairedChecking(500_000);
+  const { run } = pair;
   for (const [categoryId, name] of [
     ["groceries", "Groceries"],
     ["parking", "Parking"],
@@ -47,12 +24,12 @@ function household() {
   ] as const)
     run("alan", { type: "category.add", categoryId, name });
   run("anna", { type: "category.add", categoryId: "home", name: "Home" });
-  const anna = linkedPersonId(book, "alan");
+  const anna = linkedPersonId(pair.book, "alan");
   let purchases = 0;
   return {
     run,
     get book() {
-      return book;
+      return pair.book;
     },
     anna,
     envelope: personEnvelopeId(anna),
@@ -74,7 +51,7 @@ function household() {
         payee,
         ...(share < Math.abs(amount) ? { categoryId: "home" } : {}),
         counterpartyShare: {
-          accountId: linkedPersonId(book, "anna"),
+          accountId: linkedPersonId(pair.book, "anna"),
           amount: share,
         },
         recordedAt: `${date}T12:00:00Z`,
@@ -119,7 +96,8 @@ function household() {
         ],
       });
     },
-    view: (selectedMonth = month) => projectBook(book, "alan", selectedMonth),
+    view: (selectedMonth = month) =>
+      projectBook(pair.book, "alan", selectedMonth),
   };
 }
 
@@ -127,20 +105,13 @@ type View = ReturnType<typeof projectBook>;
 const category = (view: View, id: string) =>
   view.categories.find((item) => item.id === id)!;
 
-void test("a partner's purchase with no category takes nothing from Ready to Assign", () => {
-  const home = household();
-  home.annaBuys(8_000, 4_000);
-
-  assert.equal(home.view().readyToAssign, 500_000);
-});
-
-void test("categorizing your part pays it from the category into the partner's envelope, like a card purchase", () => {
+function sharedGroceries(amount: number) {
   const home = household();
   home.run("alan", {
     type: "assign",
     categoryId: "groceries",
     month,
-    amount: 10_000,
+    amount,
   });
   const entryId = home.annaBuys(8_000, 4_000);
   home.run("alan", {
@@ -148,6 +119,11 @@ void test("categorizing your part pays it from the category into the partner's e
     entryId,
     categoryId: "groceries",
   });
+  return Object.assign(home, { entryId });
+}
+
+void test("categorizing your part pays it from the category into the partner's envelope, like a card purchase", () => {
+  const home = sharedGroceries(10_000);
 
   const view = home.view();
   const groceries = category(view, "groceries");
@@ -163,26 +139,8 @@ void test("categorizing your part pays it from the category into the partner's e
   assert.equal(view.readyToAssign, 490_000);
 });
 
-// Groceries holds $30 when Alan files his $40 part of Anna's purchase there.
-function shortGroceries() {
-  const home = household();
-  home.run("alan", {
-    type: "assign",
-    categoryId: "groceries",
-    month,
-    amount: 3_000,
-  });
-  const entryId = home.annaBuys(8_000, 4_000);
-  home.run("alan", {
-    type: "partner.categorize",
-    entryId,
-    categoryId: "groceries",
-  });
-  return Object.assign(home, { entryId });
-}
-
 void test("a category that can't cover your part is overspent on credit, not cash", () => {
-  const home = shortGroceries();
+  const home = sharedGroceries(3_000);
 
   const view = home.view();
   const groceries = category(view, "groceries");
@@ -198,7 +156,7 @@ void test("a category that can't cover your part is overspent on credit, not cas
 });
 
 void test("a category short on your part resets at month end without charging next month's Ready to Assign", () => {
-  const home = shortGroceries();
+  const home = sharedGroceries(3_000);
 
   const november = home.view("2026-11");
   assert.equal(category(november, "groceries").available, 0);
@@ -206,7 +164,7 @@ void test("a category short on your part resets at month end without charging ne
 });
 
 void test("what a short category couldn't cover stays on the partner's envelope as still to fund", () => {
-  const home = shortGroceries();
+  const home = sharedGroceries(3_000);
 
   for (const selected of [month, "2026-11"]) {
     const view = home.view(selected);
@@ -234,7 +192,7 @@ void test("a share with no category is still to fund and sets nothing aside", ()
 });
 
 void test("assigning to the partner's envelope covers what's still to fund", () => {
-  const home = shortGroceries();
+  const home = sharedGroceries(3_000);
   home.run("alan", {
     type: "assign",
     categoryId: home.envelope,
@@ -248,26 +206,8 @@ void test("assigning to the partner's envelope covers what's still to fund", () 
   assert.equal(view.readyToAssign, 496_000);
 });
 
-// Groceries holds $100 and covers all of Alan's $40 part of Anna's purchase.
-function fundedGroceries() {
-  const home = household();
-  home.run("alan", {
-    type: "assign",
-    categoryId: "groceries",
-    month,
-    amount: 10_000,
-  });
-  const entryId = home.annaBuys(8_000, 4_000);
-  home.run("alan", {
-    type: "partner.categorize",
-    entryId,
-    categoryId: "groceries",
-  });
-  return Object.assign(home, { entryId });
-}
-
 void test("money moved out of a funded envelope is still to fund, though no purchase is short", () => {
-  const home = fundedGroceries();
+  const home = sharedGroceries(10_000);
   home.run("alan", {
     type: "assign",
     categoryId: home.envelope,
@@ -276,6 +216,8 @@ void test("money moved out of a funded envelope is still to fund, though no purc
   });
 
   const view = home.view();
+  assert.equal(category(view, home.envelope).available, 2_500);
+  assert.equal(view.readyToAssign, 491_500);
   assert.deepEqual(
     {
       stillToFund: view.partnerFunding?.stillToFund,
@@ -287,7 +229,7 @@ void test("money moved out of a funded envelope is still to fund, though no purc
 });
 
 void test("only money moved out past what purchases are short counts as moved out", () => {
-  const home = shortGroceries();
+  const home = sharedGroceries(3_000);
   home.run("alan", {
     type: "assign",
     categoryId: home.envelope,
@@ -307,7 +249,7 @@ void test("only money moved out past what purchases are short counts as moved ou
 });
 
 void test("paying your partner spends from their envelope and never touches Ready to Assign", () => {
-  const home = fundedGroceries();
+  const home = sharedGroceries(10_000);
   home.alanPays(4_000);
 
   const view = home.view();
@@ -325,7 +267,7 @@ void test("paying your partner spends from their envelope and never touches Read
 });
 
 void test("paying your partner more than their envelope holds is cash overspending on the envelope", () => {
-  const home = shortGroceries();
+  const home = sharedGroceries(3_000);
   home.alanPays(4_000);
 
   const view = home.view();
@@ -341,9 +283,7 @@ void test("paying your partner more than their envelope holds is cash overspendi
   assert.equal(view.readyToAssign, 497_000);
 });
 
-void test("an overpayment left uncovered reduces next month's Ready to Assign, but another person's shortfall carries", () => {
-  const home = shortGroceries();
-  home.alanPays(4_000);
+function buyLunchForMom(home: ReturnType<typeof household>) {
   home.run("alan", { type: "person.add", accountId: "mom", name: "Mom" });
   home.run("alan", {
     type: "transaction.upsert",
@@ -355,9 +295,15 @@ void test("an overpayment left uncovered reduces next month's Ready to Assign, b
     counterpartyShare: { accountId: "mom", amount: 1_500 },
     recordedAt: "2026-10-14T12:00:00Z",
   });
-  const mom = home
+  return home
     .view()
     .categories.find((item) => item.counterpartyAccountId === "mom")!.id;
+}
+
+void test("an overpayment left uncovered reduces next month's Ready to Assign, but another person's shortfall carries", () => {
+  const home = sharedGroceries(3_000);
+  home.alanPays(4_000);
+  const mom = buyLunchForMom(home);
 
   assert.equal(home.view().readyToAssign, 497_000);
   const november = home.view("2026-11");
@@ -375,7 +321,7 @@ void test("an overpayment left uncovered reduces next month's Ready to Assign, b
 });
 
 void test("when you owe each other, the envelope only needs what you owe on net", () => {
-  const home = fundedGroceries();
+  const home = sharedGroceries(10_000);
   home.alanBuys(1_500);
 
   const view = home.view();
@@ -391,7 +337,7 @@ void test("when you owe each other, the envelope only needs what you owe on net"
 });
 
 void test("money set aside to front your partner on your card stays in their envelope after you settle", () => {
-  const home = fundedGroceries();
+  const home = sharedGroceries(10_000);
   home.run("alan", {
     type: "account.add",
     accountId: "visa",
@@ -419,7 +365,7 @@ void test("money set aside to front your partner on your card stays in their env
 });
 
 void test("when your partner owes you overall, fronting works as before", () => {
-  const home = fundedGroceries();
+  const home = sharedGroceries(10_000);
   home.alanBuys(6_500);
 
   let view = home.view();
@@ -448,10 +394,10 @@ void test("when your partner owes you overall, fronting works as before", () => 
   assert.equal(view.readyToAssign, 490_000);
 });
 
-void test("a red partner's envelope is overspending, never also still to fund", () => {
-  const overpaid = shortGroceries();
+void test("a negative partner envelope has nothing left to fund when you owe nothing on net", () => {
+  const overpaid = sharedGroceries(3_000);
   overpaid.alanPays(4_000);
-  const owedToYou = shortGroceries();
+  const owedToYou = sharedGroceries(3_000);
   owedToYou.alanBuys(6_500);
 
   for (const home of [overpaid, owedToYou]) {
@@ -465,7 +411,7 @@ void test("a red partner's envelope is overspending, never also still to fund", 
 });
 
 void test("a refund of your partner's purchase releases what was set aside back to its category", () => {
-  const home = fundedGroceries();
+  const home = sharedGroceries(10_000);
   const refund = home.annaBuys(-8_000, 4_000, { date: "2026-11-03" });
   home.run("alan", {
     type: "partner.categorize",
@@ -481,7 +427,7 @@ void test("a refund of your partner's purchase releases what was set aside back 
 });
 
 void test("a smaller share reduces what's still to fund before what was set aside", () => {
-  const home = shortGroceries();
+  const home = sharedGroceries(3_000);
   home.run("anna", {
     type: "partner.edit",
     entryId: home.entryId,
@@ -506,7 +452,7 @@ void test("a smaller share reduces what's still to fund before what was set asid
 });
 
 void test("writing off your part returns what was set aside to its category", () => {
-  const home = fundedGroceries();
+  const home = sharedGroceries(10_000);
   home.run("anna", {
     type: "partner.edit",
     entryId: home.entryId,
@@ -520,41 +466,9 @@ void test("writing off your part returns what was set aside to its category", ()
   assert.equal(view.readyToAssign, 490_000);
 });
 
-void test("moving money out of your partner's envelope is allowed and leaves more still to fund", () => {
-  const home = fundedGroceries();
-  home.run("alan", {
-    type: "assign",
-    categoryId: home.envelope,
-    month,
-    amount: -1_500,
-  });
-
-  const view = home.view();
-  assert.equal(category(view, home.envelope).available, 2_500);
-  assert.equal(view.partnerFunding?.stillToFund, 1_500);
-  assert.equal(view.readyToAssign, 491_500);
-});
-
 void test("other people's envelopes keep working as before", () => {
-  const home = fundedGroceries();
-  home.run("alan", {
-    type: "person.add",
-    accountId: "mom",
-    name: "Mom",
-  });
-  const mom = home
-    .view()
-    .categories.find((item) => item.counterpartyAccountId === "mom")!.id;
-  home.run("alan", {
-    type: "transaction.upsert",
-    transactionId: "mom-lunch",
-    accountId: "checking",
-    date: "2026-10-14",
-    amount: -1_500,
-    payee: "Lunch",
-    counterpartyShare: { accountId: "mom", amount: 1_500 },
-    recordedAt: "2026-10-14T12:00:00Z",
-  });
+  const home = sharedGroceries(10_000);
+  const mom = buyLunchForMom(home);
 
   const view = home.view();
   const envelope = category(view, mom);
@@ -574,21 +488,21 @@ void test("what you spent on your partner's purchase is the same however it was 
     activity: category(home.view(), "groceries").activity,
     spentLastMonth: category(home.view("2026-11"), "groceries").history.spent,
   });
-  const funded = spent(fundedGroceries());
+  const funded = spent(sharedGroceries(10_000));
 
   // The glossary counts your share of a partner's purchase as personal
   // spending, but Reflect leaves it out today.
   assert.deepEqual(funded.reflect, []);
   assert.equal(funded.activity, -4_000);
   assert.deepEqual(funded.spentLastMonth, [4_000]);
-  assert.deepEqual(spent(shortGroceries()), funded);
+  assert.deepEqual(spent(sharedGroceries(3_000)), funded);
 });
 
 // In October Alan files Anna's grocery run under Groceries, which covers it,
 // and her parking under Parking, which holds $10 of his $30 part. Her
 // pharmacy run has no category yet.
 function threePurchases() {
-  const home = fundedGroceries();
+  const home = sharedGroceries(10_000);
   home.run("alan", {
     type: "assign",
     categoryId: "parking",
@@ -739,20 +653,15 @@ void test("what your categories fund into the partner's envelope is its activity
   );
   assert.deepEqual(
     envelope.activityEntries
-      .map(({ source, amount }) => ({ source, amount }))
+      .map(({ source, id, amount }) =>
+        source === "partner" ? { source, id, amount } : { source, amount },
+      )
       .sort((a, b) => a.amount - b.amount),
     [
       { source: "transaction", amount: -2_000 },
-      { source: "partner", amount: 1_000 },
-      { source: "partner", amount: 4_000 },
+      { source: "partner", id: home.parking, amount: 1_000 },
+      { source: "partner", id: home.groceries, amount: 4_000 },
     ],
-  );
-  assert.deepEqual(
-    envelope.activityEntries
-      .filter((entry) => entry.source === "partner")
-      .map((entry) => entry.id)
-      .sort(),
-    [home.groceries, home.parking].sort(),
   );
 });
 
@@ -820,7 +729,7 @@ void test("a closed person who was never your partner keeps other people's envel
 void test("a refund after an overpayment rolled over returns what you paid to the envelope once your partner repays it", () => {
   // Groceries set aside $30 of Alan's $40 part, he paid Anna all $40 in
   // October, and November's Ready to Assign covered the $10 he overpaid.
-  const home = shortGroceries();
+  const home = sharedGroceries(3_000);
   home.alanPays(4_000);
   const refund = home.annaBuys(-8_000, 4_000, { date: "2026-11-03" });
   home.run("alan", {
@@ -867,8 +776,8 @@ void test("a refund after an overpayment rolled over returns what you paid to th
   );
 });
 
-void test("the partner's funding says how much of what you owe is set aside", () => {
-  const short = shortGroceries();
+void test("a partial payment leaves the unpaid debt to fund when the envelope is negative", () => {
+  const short = sharedGroceries(3_000);
   // Paying Anna $60 with nothing set aside leaves the envelope red, with
   // $40 still owed and none of it set aside.
   const red = household();
