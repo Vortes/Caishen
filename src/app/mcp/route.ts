@@ -1,10 +1,10 @@
 import { auth, clerkClient } from "@clerk/nextjs/server";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { type NextRequest } from "next/server";
 import { z } from "zod";
 import { db } from "~/server/db";
 import { createCaishenMcpServer } from "~/server/mcp/tools";
 import { resourceMetadataUrl } from "~/server/mcp/oauth";
+import { handleMcpRequest } from "~/server/mcp/transport";
 import { recordAssistantRequest } from "~/server/services/connected-assistants";
 import { ensureLocalUser } from "~/server/users";
 
@@ -97,14 +97,7 @@ async function handler(request: NextRequest) {
       "This assistant was disconnected. Allow it again in Caishen Settings.",
     );
   const server = createCaishenMcpServer({ userId, access, origin });
-  // Stateless: every request carries its token and stands alone, so any
-  // serverless instance can answer it.
-  const transport = new WebStandardStreamableHTTPServerTransport({
-    sessionIdGenerator: undefined,
-    enableJsonResponse: true,
-  });
-  await server.connect(transport);
-  return transport.handleRequest(request);
+  return handleMcpRequest(request, server);
 }
 
 export { handler as GET, handler as POST, handler as DELETE };

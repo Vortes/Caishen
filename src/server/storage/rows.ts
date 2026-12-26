@@ -581,6 +581,7 @@ export async function writeChangeSet(
         command: json(operation.command),
         changeSet: json(stamped),
       },
+      select: { operationId: true },
     });
     return { revision, changeSet: stamped };
   });

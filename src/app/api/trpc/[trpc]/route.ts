@@ -13,8 +13,14 @@ const handler = (req: NextRequest) =>
     endpoint: "/api/trpc",
     req,
     router: appRouter,
-    createContext: async ({ resHeaders }) => {
-      const ctx = await createTRPCContext({ headers: req.headers });
+    createContext: async ({ info, resHeaders }) => {
+      // tRPC sends a JSONL batch's headers before the procedures finish.
+      const streamingBatch =
+        info.isBatchCall && info.accept === "application/jsonl";
+      const ctx = await createTRPCContext({
+        headers: req.headers,
+        needsRevisionHeader: !streamingBatch,
+      });
       // A static document can start the first download before the browser
       // knows who's signed in. Bind each answer to its authenticated viewer.
       if (req.headers.get("x-trpc-source") === "caishen-start") {

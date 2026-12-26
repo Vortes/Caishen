@@ -208,9 +208,9 @@ export interface PlaidWebhookDependencies {
 }
 
 /**
- * Acknowledge actionable webhooks after recording the connection status.
- * Log and acknowledge verified webhooks for unknown Items or irrelevant
- * events so Plaid does not retry them.
+ * The route attempts to audit every delivery. It returns 401 for failed
+ * verification, 413 for oversized bodies and 503 for unreadable connection
+ * statuses. Unknown Items and unhandled codes get a 200 so Plaid won't retry.
  */
 export async function respondToPlaidWebhook(
   request: Request,
@@ -294,7 +294,15 @@ export async function respondToPlaidWebhook(
   }
   const decision = webhookChange(webhook, status.data, now());
   if (!decision) {
-    console.warn("Plaid webhook was not acted on", receipt);
+    // Plaid still sends these for /transactions/get compatibility.
+    // /transactions/sync uses SYNC_UPDATES_AVAILABLE.
+    const routineLegacyUpdate =
+      webhook.webhook_type === "TRANSACTIONS" &&
+      (webhook.webhook_code === "DEFAULT_UPDATE" ||
+        webhook.webhook_code === "TRANSACTIONS_REMOVED") &&
+      (webhook.error === null || webhook.error === undefined);
+    if (!routineLegacyUpdate)
+      console.warn("Plaid webhook was not acted on", receipt);
     return Response.json({ received: true, ignored: true });
   }
   if (Object.keys(decision.change).length)

@@ -1,4 +1,6 @@
 import type { createClerkClient } from "@clerk/backend";
+import { isClerkAPIResponseError } from "@clerk/backend/errors";
+import timers from "node:timers/promises";
 import type { Prisma, PrismaClient } from "../../src/generated/prisma/index.js";
 import type { CleanupServices } from "./cleanup";
 
@@ -40,9 +42,15 @@ export function cleanupServices(
 ): CleanupServices {
   return {
     findIdentity: async (email) => {
-      const users = await auth.users.getUserList({
-        emailAddress: [email],
-        limit: 2,
+      const lookup = () =>
+        auth.users.getUserList({ emailAddress: [email], limit: 2 });
+      const users = await lookup().catch(async (error: unknown) => {
+        if (!isClerkAPIResponseError(error) || error.status !== 429)
+          throw error;
+        const seconds = error.retryAfter ?? 1;
+        if (seconds < 0 || seconds > 10) throw error;
+        await timers.setTimeout(seconds * 1000);
+        return lookup();
       });
       return users.data.map((user) => ({
         id: user.id,

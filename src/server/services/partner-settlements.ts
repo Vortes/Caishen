@@ -88,10 +88,14 @@ async function settleOnce(db: Database, userId: string) {
         where: { clerkUserId: { in: memberIds } },
       }),
     ),
-    db.workspaceMember.findMany({
-      where: { workspaceId: household.workspaceId },
-      select: { clerkUserId: true, user: { select: { firstName: true } } },
-    }),
+    memberIds.length < 2
+      ? null
+      : db.user.findMany({
+          where: {
+            memberships: { some: { workspaceId: household.workspaceId } },
+          },
+          select: { clerkUserId: true, firstName: true },
+        }),
   ]);
   const importsByOwner = new Map<string, ReturnType<typeof readImportStates>>();
   const connections: Connections = stored.map((connection) => {
@@ -262,12 +266,12 @@ async function settleOnce(db: Database, userId: string) {
     recordPayment(candidate, other.id);
   }
 
-  if (!ledger.personal) {
+  if (profiles) {
     // A partner goes by their profile's first name, else their budget's.
     const name = (id: string) => {
       const first = profiles
         .find((profile) => profile.clerkUserId === id)
-        ?.user.firstName?.trim();
+        ?.firstName?.trim();
       if (first) return first;
       return ownBudget(book, id).name;
     };

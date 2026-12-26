@@ -131,8 +131,8 @@ export function readImportStates(
     const parts = rowKeyParts(row.id);
     if (parts[0] !== userId) continue;
     const connectionId = parts[1]!;
-    const group = byConnection.get(connectionId);
-    if (group) group.push(row);
+    const connectionRows = byConnection.get(connectionId);
+    if (connectionRows) connectionRows.push(row);
     else byConnection.set(connectionId, [row]);
   }
   const states = new Map<string, ImportRowState | "unreadable">();

@@ -123,18 +123,39 @@ function unchangedOpeningActivity(mapping: BankMapping, record: StoredImport) {
   return false;
 }
 
+// A retired feed and its successor can have different snapshots for the
+// same budget account. Index the ID lists themselves for one pass.
+export type OpeningIdIndex = Map<readonly string[], Set<string>>;
+
+function hasOpeningId(
+  ids: readonly string[] | undefined,
+  id: string,
+  index?: OpeningIdIndex,
+) {
+  if (!ids?.length) return false;
+  if (!index) return ids.includes(id);
+  let indexed = index.get(ids);
+  if (!indexed) {
+    indexed = new Set(ids);
+    index.set(ids, indexed);
+  }
+  return indexed.has(id);
+}
+
 export function bankImportEligibility(
   mapping: BankMapping | undefined,
   record: StoredImport,
+  index?: OpeningIdIndex,
 ):
   | "eligible"
   | "before_start"
   | "opening_snapshot"
   | "opening_snapshot_changed" {
   if (!mapping) return "eligible";
-  if (mapping.openingSnapshot?.reviewImportIds?.includes(record.id))
+  const snapshot = mapping.openingSnapshot;
+  if (hasOpeningId(snapshot?.reviewImportIds, record.id, index))
     return "opening_snapshot_changed";
-  if (mapping.openingSnapshot?.postedImportIds.includes(record.id))
+  if (hasOpeningId(snapshot?.postedImportIds, record.id, index))
     return unchangedOpeningActivity(mapping, record)
       ? "opening_snapshot"
       : "opening_snapshot_changed";

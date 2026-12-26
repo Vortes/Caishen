@@ -364,6 +364,9 @@ export class FakeServer {
     return {
       revision,
       rows,
+      ...(cursor && revision === this.revision
+        ? { atCurrentRevision: true }
+        : {}),
       nextCursor:
         rows.length < changed.length
           ? `${revision}\n${since ?? ""}\n${key(rows.at(-1)!)}`

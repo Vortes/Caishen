@@ -100,6 +100,26 @@ test.after(async () => {
   await db.$disconnect();
 });
 
+void test("callers without a revision header observe only revisions their procedures read", async () => {
+  const revision = new ObservedRevision();
+  const api = createCaller({
+    db,
+    userId: alexId,
+    headers: new Headers(),
+    revision,
+    needsRevisionHeader: false,
+  });
+  await api.assistants.list();
+  assert.equal(revision.value, undefined);
+
+  const page = await api.sync.pull({ since: null, clientBuild: build });
+  assert.equal(revision.value, page.revision);
+
+  const browser = caller(alexId);
+  await browser.api.assistants.list();
+  assert.equal(browser.revision.value, page.revision);
+});
+
 void test("a browser downloads its rows once, then only what changed, deleted rows included, and the revision comes with every answer", async () => {
   const initial = caller(alexId);
   const start = await pullAll(initial.api);

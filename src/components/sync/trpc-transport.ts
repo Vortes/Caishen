@@ -10,6 +10,9 @@ import { SyncError, type SyncTransport } from "./transport";
  */
 export const clientBuild = `${CLIENT_FORMAT}:${process.env.CAISHEN_BUILD ?? "development"}`;
 
+// The document's early request and the shell query must have identical URLs.
+export const browserOverviewInput = { omitOpeningSnapshots: true } as const;
+
 /** Said when the server couldn't read a request at all. */
 const UNREADABLE_MESSAGE =
   "Caishen couldn’t read this change, so it wasn’t saved.";

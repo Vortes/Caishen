@@ -99,6 +99,7 @@ export function createCaishenMcpServer(input: {
       db,
       userId,
       revision: new ObservedRevision(),
+      needsRevisionHeader: false,
       headers: new Headers({ [CLIENT_FORMAT_HEADER]: String(CLIENT_FORMAT) }),
     });
   const revision = async () =>

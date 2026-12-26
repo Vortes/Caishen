@@ -267,6 +267,7 @@ export async function sendPartnerInvitation(
         signature: input.signature,
         emails: 1,
       },
+      select: { id: true },
     });
   });
   return { email, expiresAt };
@@ -277,6 +278,7 @@ export async function readSentInvitation(db: Database, userId: string) {
   const invitation = await db.partnerInvite.findFirst({
     where: live(userId),
     orderBy: { createdAt: "desc" },
+    select: { email: true, expiresAt: true },
   });
   if (!invitation) return null;
   return {
@@ -296,6 +298,14 @@ export async function resendPartnerInvitation(
   const invitation = await db.partnerInvite.findFirst({
     where: { ...live(userId), expiresAt: { gt: new Date() } },
     orderBy: { createdAt: "desc" },
+    select: {
+      id: true,
+      email: true,
+      expiresAt: true,
+      senderName: true,
+      washi: true,
+      emails: true,
+    },
   });
   if (!invitation)
     throw new TRPCError({
