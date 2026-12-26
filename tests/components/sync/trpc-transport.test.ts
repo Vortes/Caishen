@@ -15,6 +15,7 @@ import { MINIMUM_CLIENT_FORMAT } from "~/domain/client-format";
 import type { AppRouter } from "~/server/api/root";
 import { appLinks, serverRevisions } from "~/trpc/links";
 import { componentFetch, type Handlers } from "../component-server";
+import { readyOverview } from "../ready-overview";
 import { FakeServer, household } from "./fake-server";
 
 function connect(handlers: Handlers = {}, fetch?: typeof globalThis.fetch) {
@@ -182,7 +183,11 @@ test("the first pull reports an early server refusal without repeating the reque
 
 test("the bank overview starts alongside the first pull and reaches the app without another request", async () => {
   const url = "http://component.invalid/api/trpc";
-  const fetch = vi.fn(identifiedFetch(new FakeServer(household()), "alex"));
+  const server = new FakeServer(household());
+  const overview = vi.fn(() => readyOverview());
+  const fetch = vi.fn(
+    identifiedFetch(server, "alex", { "budget.overview": overview }),
+  );
   const startup = startBudget({
     userId: "alex",
     clientBuild,
@@ -197,6 +202,7 @@ test("the bank overview starts alongside the first pull and reaches the app with
   await expect(
     client.budget.overview.query(browserOverviewInput),
   ).resolves.toMatchObject({ status: "ready" });
+  expect(overview).toHaveBeenCalledWith({ omitOpeningSnapshots: true }, server);
   const first = await trpcTransport(client).pull({ since: null, clientBuild });
   expect(first.rows.length).toBeGreaterThan(0);
   expect(fetch).toHaveBeenCalledTimes(2);

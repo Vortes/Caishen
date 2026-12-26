@@ -131,9 +131,9 @@ export function componentFetch(
         .mutation(
           answer("budget.execute", (input) => server.execute(viewerId, input)),
         ),
-      overview: procedure.query(
-        answer("budget.overview", () => readyOverview()),
-      ),
+      overview: procedure
+        .input(z.object({ omitOpeningSnapshots: z.boolean() }).optional())
+        .query(answer("budget.overview", () => readyOverview())),
       resolveImport: mutation("budget.resolveImport"),
       setupBankAccounts: mutation("budget.setupBankAccounts"),
       plaidLinkToken: mutation("budget.plaidLinkToken"),
