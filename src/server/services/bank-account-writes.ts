@@ -108,13 +108,15 @@ export async function writeBankLinks(
       !row.link.unlinkedAt &&
       mappings[row.providerAccountId]?.accountId !== row.link.accountId,
   );
-  await tx.bankAccountLink.updateMany({
-    where: {
-      bankAccountId: { in: ended.map((row) => row.id) },
-      unlinkedAt: null,
-    },
-    data: { unlinkedAt: new Date() },
-  });
+  if (ended.length) {
+    await tx.bankAccountLink.updateMany({
+      where: {
+        bankAccountId: { in: ended.map((row) => row.id) },
+        unlinkedAt: null,
+      },
+      data: { unlinkedAt: new Date() },
+    });
+  }
   for (const [providerId, mapping] of Object.entries(mappings)) {
     const row = rows.find((row) => row.providerAccountId === providerId);
     if (!row || row.status === "retired")
