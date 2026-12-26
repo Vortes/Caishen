@@ -1,5 +1,6 @@
 import {
   applyChangeSet,
+  applyRows,
   executeRevert,
   getRow,
   revertConflicts,
@@ -117,7 +118,8 @@ export type Commit = {
   source: "server" | "tab" | "storage";
 };
 
-type Step = { ledger: PersonalLedger; rows: RowSet; changeSet: ChangeSet };
+type SavedStep = { ledger: PersonalLedger; changeSet: ChangeSet };
+type Step = SavedStep & { rows: RowSet };
 
 export type PendingOperation = {
   readonly operationId: string;
@@ -167,7 +169,7 @@ export class BudgetStore {
   private pending: PendingOperation[] = [];
   private optimisticLedger: PersonalLedger | null = null;
   private optimisticRows: RowSet = noRows;
-  private steps = new Map<string, Step>();
+  private readonly steps = new Map<string, SavedStep>();
   private undoStack: HistoryEntry[] = [];
   private redoStack: HistoryEntry[] = [];
   private sync: SyncState = {
@@ -478,10 +480,15 @@ export class BudgetStore {
       failures: 0,
     });
     if (step) {
-      this.steps.set(operationId, step);
+      this.saveStep(operationId, step);
       this.optimisticLedger = step.ledger;
       this.optimisticRows = step.rows;
     }
+  }
+
+  // Only the latest optimistic rows are needed to preview the next command.
+  private saveStep(operationId: string, { ledger, changeSet }: Step) {
+    this.steps.set(operationId, { ledger, changeSet });
   }
 
   // Engine ------------------------------------------------------------------
@@ -545,7 +552,7 @@ export class BudgetStore {
   private replay() {
     let ledger = this.confirmedLedger;
     let rows = this.confirmedRows;
-    this.steps = new Map();
+    this.steps.clear();
     if (ledger)
       for (const op of this.pending) {
         if (!op.command && !op.preview) continue;
@@ -558,7 +565,7 @@ export class BudgetStore {
           const step: Step = op.command
             ? this.apply(ledger, rows, op.command, target)
             : this.previewStep(ledger, rows, op.preview!);
-          this.steps.set(op.operationId, step);
+          this.saveStep(op.operationId, step);
           ledger = step.ledger;
           rows = step.rows;
         } catch {
@@ -576,18 +583,14 @@ export class BudgetStore {
    */
   private keepSteps() {
     let ledger = this.confirmedLedger;
-    let rows = this.confirmedRows;
-    const steps = new Map<string, Step>();
-    for (const op of this.pending) {
-      const step = this.steps.get(op.operationId);
-      if (!step) continue;
-      rows = applyChangeSet(rows, step.changeSet);
+    const after: WireRow[] = [];
+    // Both push and replay save previews in queue order.
+    for (const step of this.steps.values()) {
+      for (const row of step.changeSet.after) after.push(row);
       ledger = step.ledger;
-      steps.set(op.operationId, { ...step, rows });
     }
-    this.steps = steps;
     this.optimisticLedger = ledger;
-    this.optimisticRows = rows;
+    this.optimisticRows = applyRows(this.confirmedRows, after);
   }
 
   // From the server ---------------------------------------------------------
@@ -729,12 +732,7 @@ export class BudgetStore {
     const replace = result.reset || base === null;
     const rows = replace
       ? toRowSet(result.rows)
-      : applyChangeSet(this.confirmedRows, {
-          operationId: "",
-          revision: result.revision,
-          after: result.rows,
-          before: [],
-        });
+      : applyRows(this.confirmedRows, result.rows);
     this.advance(rows, result.revision, {
       commit: {
         since: replace ? null : base,
@@ -889,6 +887,7 @@ export class BudgetStore {
 
   private remove(op: PendingOperation) {
     this.pending = this.pending.filter((item) => item !== op);
+    this.steps.delete(op.operationId);
   }
 
   private settle(op: PendingOperation, result: Settled) {

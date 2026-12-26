@@ -47,15 +47,20 @@ export function getRow(
   return set.get(table)?.get(id);
 }
 
-/**
- * The rows after a change set: each of its rows replaces the row with the
- * same table and id, and removed rows stay as deleted rows. Only the tables
- * it changes are copied; the given set is unchanged.
- */
 export function applyChangeSet(set: RowSet, changeSet: ChangeSet): RowSet {
+  return applyRows(set, changeSet.after);
+}
+
+/**
+ * Apply rows in order, including tombstones. The last write to each row
+ * supplies its revision even when the content is unchanged. Copy each
+ * affected table only once and leave the given set unchanged.
+ */
+export function applyRows(set: RowSet, rows: readonly WireRow[]): RowSet {
+  if (!rows.length) return set;
   const next = new Map(set);
   const copied = new Set<TableName>();
-  for (const row of changeSet.after) {
+  for (const row of rows) {
     if (!copied.has(row.table)) {
       next.set(row.table, new Map(set.get(row.table)));
       copied.add(row.table);
