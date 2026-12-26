@@ -1,4 +1,4 @@
-import { createClerkClient } from "@clerk/backend";
+import { createClerkClient, type User } from "@clerk/backend";
 import {
   clerk,
   clerkSetup,
@@ -128,8 +128,7 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
     const auth = createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY });
     const db = new PrismaClient();
     const journal = await RunJournal.create();
-    const syncProfile = async (userId: string) => {
-      const user = await auth.users.getUser(userId);
+    const deliverProfile = async (user: User) => {
       if (user.privateMetadata.caishenE2ERun !== journal.runId)
         throw new Error("Refusing to sync a profile outside this E2E run.");
       await deliverClerkProfile(journeyContext.request, user);
@@ -186,13 +185,10 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
         firstName,
         privateMetadata: { caishenE2ERun: journal.runId },
       });
+      if (user.primaryEmailAddress?.emailAddress !== email)
+        throw new Error("Created user does not match its E2E reservation.");
       await journal.recordIdentity(email, user.id);
-      if (
-        user.privateMetadata.caishenE2ERun !== journal.runId ||
-        user.primaryEmailAddress?.emailAddress !== email
-      )
-        throw new Error("Clerk returned an unexpected test identity.");
-      await deliverClerkProfile(journeyContext.request, user);
+      await deliverProfile(user);
       await setupClerkTestingToken({ page });
       await page.goto(shellPath);
       await authenticate(page, { email, userId: user.id });
@@ -338,7 +334,8 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
             await page.close();
           }
         },
-        syncProfile,
+        syncProfile: async (userId) =>
+          deliverProfile(await auth.users.getUser(userId)),
         newcomer: () => journal.reserveIdentity(),
         claim: async (page, email) => {
           if (

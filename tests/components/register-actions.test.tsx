@@ -522,6 +522,32 @@ test("pending imports offer Enter now instead of Approve and stay pending after 
   expect(entered.queryByRole("button", { name: /^Approve/ })).toBeNull();
 });
 
+test("approving an import, Undo and Redo each refresh the overview once, even with an earlier request in flight", async () => {
+  const revisions: number[] = [];
+  const firstRefresh = deferred<Overview>();
+  const shell = await renderShell({
+    overview: ({ revision }) => {
+      if (revision > 0) revisions.push(revision);
+      if (revision === 1) return firstRefresh.promise;
+      return readyOverview({ imports: [bankImport({ categoryId: "gifts" })] });
+    },
+  });
+  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
+  await shell.user.click(
+    screen.getByRole("checkbox", { name: "Select Coffee" }),
+  );
+  await shell.user.click(screen.getByRole("button", { name: "Approve (1)" }));
+  const toast = await findToast("Approved Coffee");
+  await waitForSaves();
+
+  await shell.user.click(within(toast).getByRole("button", { name: "Undo" }));
+  await waitForSaves();
+  await shell.user.keyboard("{Meta>}{Shift>}z{/Shift}{/Meta}");
+  await waitForSaves();
+  await act(async () => firstRefresh.resolve(readyOverview()));
+  expect(revisions).toEqual([1, 2, 3]);
+});
+
 test("Enter now supports immediate batch Undo and Redo before saves finish", async () => {
   const saving = deferred<void>();
   const imports = [

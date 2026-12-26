@@ -4,7 +4,24 @@ import { Prisma } from "~/generated/prisma";
 import type { BankAccount } from "~/server/integrations/plaid";
 import { lockBankConnections } from "./bank-account-rows";
 
-/** Persist the latest reported accounts; omission cannot undo a revocation. */
+/**
+ * Lock the owner’s connection before the conditional sync update. Use these
+ * writers only after the cursor and updatedAt checks pass in this transaction.
+ * PostgreSQL holds the parent lock through both writes.
+ */
+export async function lockBankConnectionForSync(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  connectionId: string,
+) {
+  const [locked] = await lockBankConnections(tx, userId, [connectionId]);
+  if (!locked) return null;
+  return {
+    writeProviderAccounts: saveLockedAccounts.bind(null, tx, locked.id),
+    writeBankLinks: saveLockedLinks.bind(null, tx, userId, locked.id),
+  };
+}
+
 export async function writeProviderAccounts(
   tx: Prisma.TransactionClient,
   userId: string,
@@ -14,6 +31,17 @@ export async function writeProviderAccounts(
   identities: { from: string; to: string }[] = [],
 ) {
   await lockBankConnections(tx, userId, [connectionId]);
+  await saveLockedAccounts(tx, connectionId, accounts, readyIds, identities);
+}
+
+/** Persist the latest reported accounts; omission cannot undo a revocation. */
+async function saveLockedAccounts(
+  tx: Prisma.TransactionClient,
+  connectionId: string,
+  accounts: BankAccount[],
+  readyIds: string[],
+  identities: { from: string; to: string }[],
+) {
   const previous = await tx.bankAccount.findMany({
     where: { connectionId },
     select: {
@@ -23,14 +51,20 @@ export async function writeProviderAccounts(
     },
   });
   const reported = new Set(accounts.map((account) => account.accountId));
-  await tx.bankAccount.updateMany({
-    where: {
-      connectionId,
-      status: "shared",
-      providerAccountId: { notIn: [...reported] },
-    },
-    data: { status: "unavailable", historyComplete: false },
-  });
+  if (
+    previous.some(
+      (row) => row.status === "shared" && !reported.has(row.providerAccountId),
+    )
+  ) {
+    await tx.bankAccount.updateMany({
+      where: {
+        connectionId,
+        status: "shared",
+        providerAccountId: { notIn: [...reported] },
+      },
+      data: { status: "unavailable", historyComplete: false },
+    });
+  }
   for (const account of accounts) {
     const old = previous.find(
       (row) => row.providerAccountId === account.accountId,
@@ -84,7 +118,6 @@ export async function writeProviderAccounts(
   }
 }
 
-/** Replace live feeds while keeping ended links as evidence for old imports. */
 export async function writeBankLinks(
   tx: Prisma.TransactionClient,
   userId: string,
@@ -93,6 +126,17 @@ export async function writeBankLinks(
   mappings: Record<string, BankMapping>,
 ) {
   await lockBankConnections(tx, userId, [connectionId]);
+  await saveLockedLinks(tx, userId, connectionId, workspaceId, mappings);
+}
+
+/** Replace live feeds while keeping ended links as evidence for old imports. */
+async function saveLockedLinks(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  connectionId: string,
+  workspaceId: string,
+  mappings: Record<string, BankMapping>,
+) {
   const rows = await tx.bankAccount.findMany({
     where: { connectionId },
     select: {
@@ -108,13 +152,15 @@ export async function writeBankLinks(
       !row.link.unlinkedAt &&
       mappings[row.providerAccountId]?.accountId !== row.link.accountId,
   );
-  await tx.bankAccountLink.updateMany({
-    where: {
-      bankAccountId: { in: ended.map((row) => row.id) },
-      unlinkedAt: null,
-    },
-    data: { unlinkedAt: new Date() },
-  });
+  if (ended.length) {
+    await tx.bankAccountLink.updateMany({
+      where: {
+        bankAccountId: { in: ended.map((row) => row.id) },
+        unlinkedAt: null,
+      },
+      data: { unlinkedAt: new Date() },
+    });
+  }
   for (const [providerId, mapping] of Object.entries(mappings)) {
     const row = rows.find((row) => row.providerAccountId === providerId);
     if (!row || row.status === "retired")

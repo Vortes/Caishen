@@ -158,10 +158,8 @@ async function limitInvitationEmails(db: Database, userId: string) {
     });
 }
 
-// Emails the invitation, keyed so a retried request doesn't send it twice,
-// and counts the email once Resend has it.
+// Emails the invitation, keyed so a retried request doesn't send it twice.
 async function emailInvitation(
-  db: Database,
   invitation: {
     id: string;
     email: string;
@@ -191,10 +189,6 @@ async function emailInvitation(
       message: "The invitation email didn’t send. Try again.",
     });
   }
-  await db.partnerInvite.updateMany({
-    where: { id: invitation.id, emails: invitation.emails },
-    data: { emails: { increment: 1 } },
-  });
 }
 
 const live = (userId: string) => ({
@@ -251,7 +245,6 @@ export async function sendPartnerInvitation(
   const expiresAt = new Date(Date.now() + INVITATION_DAYS * 86_400_000);
   // Nothing is saved yet, so the email's count is settled when it is.
   await emailInvitation(
-    db,
     { id, email, senderName, washi: input.washi, emails: 0 },
     fetcher,
   );
@@ -322,7 +315,6 @@ export async function resendPartnerInvitation(
     });
   await limitInvitationEmails(db, userId);
   await emailInvitation(
-    db,
     {
       id: invitation.id,
       email: invitation.email!,
@@ -332,6 +324,10 @@ export async function resendPartnerInvitation(
     },
     fetcher,
   );
+  await db.partnerInvite.updateMany({
+    where: { id: invitation.id, emails: invitation.emails },
+    data: { emails: { increment: 1 } },
+  });
   return { email: invitation.email!, expiresAt: invitation.expiresAt };
 }
 

@@ -103,12 +103,16 @@ async function settleOnce(db: Database, userId: string) {
           select: { clerkUserId: true, firstName: true },
         }),
   ]);
-  const connections: Connections = stored.map((connection) =>
-    readBankConnection(
-      connection,
-      readImportStates(household.rows, connection.clerkUserId),
-    ),
-  );
+  const importsByOwner = new Map<string, ReturnType<typeof readImportStates>>();
+  const connections: Connections = stored.map((connection) => {
+    const ownerId = connection.clerkUserId;
+    let imports = importsByOwner.get(ownerId);
+    if (!imports) {
+      imports = readImportStates(household.rows, ownerId);
+      importsByOwner.set(ownerId, imports);
+    }
+    return readBankConnection(connection, imports);
+  });
   const budgetOf = (state: AccountingState, id: string): Budget =>
     "budgets" in state ? state.budgets[id]! : state.budget;
   const candidates = connections.flatMap((read) =>

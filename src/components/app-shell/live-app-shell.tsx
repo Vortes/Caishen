@@ -254,13 +254,35 @@ function LiveBudget({
   // the rows; they follow the budget's revision.
   const utils = api.useUtils();
   const shown = useRef(snapshot.revision);
+  const refreshForRevision = useCallback(
+    (revision: number | null) => {
+      const previous = shown.current;
+      shown.current = revision;
+      // The first revision is what they were read at.
+      if (previous !== null && previous !== revision)
+        void utils.budget.invalidate();
+    },
+    [utils],
+  );
   useEffect(() => {
-    const previous = shown.current;
-    shown.current = snapshot.revision;
-    // The first revision is what they were read at.
-    if (previous !== null && previous !== snapshot.revision)
-      void utils.budget.invalidate();
-  }, [snapshot.revision, utils]);
+    refreshForRevision(snapshot.revision);
+  }, [snapshot.revision, refreshForRevision]);
+
+  const refreshAfterSave = (result: Settled) => {
+    if (!result.ok) return;
+    // The store settles a save just before applying its rows. Share the
+    // revision refresh when they arrive together, but still refresh the
+    // inbox for a late answer or one that needs a separate pull.
+    const before = client.store.confirmedRevision;
+    const advancing =
+      before !== null && before === shown.current && result.revision > before;
+    queueMicrotask(() => {
+      if (advancing && client.store.confirmedRevision === result.revision)
+        refreshForRevision(result.revision);
+      else void utils.budget.overview.invalidate();
+    });
+  };
+
   // A build the server refuses must not be the one this device opens next.
   useEffect(() => {
     if (snapshot.staleClient) void dropLaunchCache();
@@ -330,6 +352,7 @@ function LiveBudget({
     <LiveWorkspace
       client={client}
       snapshot={snapshot}
+      refreshAfterSave={refreshAfterSave}
       month={month}
       onMonthChange={onMonthChange}
       overview={overview}
@@ -359,12 +382,14 @@ const noServices: Overview["services"] = [];
 function LiveWorkspace({
   client,
   snapshot,
+  refreshAfterSave,
   month,
   onMonthChange,
   overview,
 }: {
   client: BudgetClient;
   snapshot: BudgetSnapshot;
+  refreshAfterSave: (result: Settled) => void;
   month: string;
   onMonthChange: (month: string) => void;
   overview?: Overview;
@@ -830,7 +855,7 @@ function LiveWorkspace({
         ),
       onSettled: (settled) => {
         onSettled(settled);
-        if (settled.ok) void utils.budget.overview.invalidate();
+        refreshAfterSave(settled);
       },
     });
     if (result.ok)
@@ -912,11 +937,7 @@ function LiveWorkspace({
   // confirmed like any other.
   const travel = (direction: "undo" | "redo") => {
     setNotice(null);
-    const result = client[direction]((settled) => {
-      if (settled.ok) {
-        void utils.budget.overview.invalidate();
-      }
-    });
+    const result = client[direction](refreshAfterSave);
     if (result && !result.ok) notify(result.message, "attention");
   };
   useHistoryShortcuts({
