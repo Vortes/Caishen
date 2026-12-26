@@ -105,8 +105,13 @@ export async function requireHousehold(
   userId: string,
   observe?: RevisionObserver,
 ): Promise<OpenLedger> {
-  const upgrade = await addCounterpartyAccounts(db, userId, observe);
-  const opened = await openHousehold(db, userId, observe);
+  let opened = await openHousehold(db, userId, observe);
+  let upgrade;
+  if (opened?.ledger.status === "maintenance" && opened.ledger.unconverted) {
+    upgrade = await addCounterpartyAccounts(db, userId, observe);
+    // Another request may have converted the household even if we wrote nothing.
+    opened = await openHousehold(db, userId, observe);
+  }
   if (!opened)
     throw new TRPCError({
       code: "PRECONDITION_FAILED",

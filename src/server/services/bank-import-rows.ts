@@ -130,12 +130,13 @@ export function readImportStates(
 ): Map<string, ImportRowState | "unreadable"> {
   const byConnection = new Map<string, WireRow[]>();
   for (const row of rows.get("bankImport")?.values() ?? []) {
-    if (row.deleted || rowKeyParts(row.id)[0] !== userId) continue;
-    const connectionId = rowKeyParts(row.id)[1]!;
-    byConnection.set(connectionId, [
-      ...(byConnection.get(connectionId) ?? []),
-      row,
-    ]);
+    if (row.deleted) continue;
+    const parts = rowKeyParts(row.id);
+    if (parts[0] !== userId) continue;
+    const connectionId = parts[1]!;
+    const connectionRows = byConnection.get(connectionId);
+    if (connectionRows) connectionRows.push(row);
+    else byConnection.set(connectionId, [row]);
   }
   const states = new Map<string, ImportRowState | "unreadable">();
   for (const [connectionId, connectionRows] of byConnection)

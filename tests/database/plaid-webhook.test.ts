@@ -290,6 +290,32 @@ void test("pending disconnect, pending expiration, revoked permission, and new a
   assert.deepEqual(h.scheduled, []);
 });
 
+void test("only error-free legacy transaction updates are ignored without a warning for a known Item", async (t) => {
+  const h = await harness();
+  const warn = t.mock.method(console, "warn", () => undefined);
+  const update = {
+    webhook_type: "TRANSACTIONS",
+    webhook_code: "DEFAULT_UPDATE",
+    item_id: h.connection.itemId,
+  };
+  const removed = { ...update, webhook_code: "TRANSACTIONS_REMOVED" };
+  for (const [webhook, warnings] of [
+    [update, 0],
+    [{ ...removed, error: null }, 0],
+    [{ ...update, error: { error_code: "ITEM_ERROR" } }, 1],
+    [{ ...removed, error: { error_code: null } }, 1],
+    [{ ...update, webhook_code: "UNKNOWN" }, 1],
+    [{ ...update, webhook_type: "ITEM" }, 1],
+  ] as const) {
+    warn.mock.resetCalls();
+    const response = await h.deliver(webhook);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { received: true, ignored: true });
+    assert.equal(warn.mock.callCount(), warnings, JSON.stringify(webhook));
+  }
+  assert.deepEqual(h.scheduled, []);
+});
+
 void test("SYNC_UPDATES_AVAILABLE records the request and runs the account update, which stores the Item's health from /item/get", async (t) => {
   const h = await harness();
   const requests = mockPlaid(t.mock, {

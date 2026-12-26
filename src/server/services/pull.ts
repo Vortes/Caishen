@@ -55,6 +55,7 @@ export type PullResult = {
   revision: number;
   rows: WireRow[];
   nextCursor?: string;
+  atCurrentRevision?: true;
   reset: boolean;
   confirmedOperationIds: string[];
 };
@@ -138,6 +139,9 @@ export async function pull(
   return {
     revision,
     rows,
+    ...(household.revision === cursor?.revision
+      ? { atCurrentRevision: true }
+      : {}),
     ...(read.next
       ? {
           nextCursor: encode({

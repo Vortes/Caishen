@@ -1,5 +1,8 @@
-import { describe, expect, test, vi } from "vitest";
-import { createBudgetClient } from "~/components/sync/budget-client";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
+import {
+  createBudgetClient,
+  openBudgetClient,
+} from "~/components/sync/budget-client";
 import type { BudgetStore, Notice } from "~/components/sync/budget-store";
 import { applyChangeSet, rowsIn, toRowSet } from "~/domain/change-sets";
 import { executeWithChanges, projectBook, type Command } from "~/domain/engine";
@@ -260,6 +263,45 @@ describe("BudgetStore", () => {
     expect(store.month(month)).toEqual(serverMonth(server));
   });
 
+  test("skips catch-up only when every cursor page confirms the revision", async () => {
+    async function pullsFrom(version: "old" | "mixed" | "current") {
+      const server = new FakeServer(household());
+      server.pageSize = 4;
+      const connection = new FakeConnection(server, "alex");
+      const client = createBudgetClient({
+        userId: "alex",
+        clientBuild,
+        transport: {
+          execute: connection.execute,
+          async pull(input) {
+            const page = await connection.pull(input);
+            // During a rollout only the first continuation hits an old server.
+            if (
+              version === "old" ||
+              (version === "mixed" && server.pulls.length === 2)
+            )
+              delete page.atCurrentRevision;
+            return page;
+          },
+        },
+      });
+      await client.ready;
+      expect(client.store.month(month)).toEqual(serverMonth(server));
+      client.dispose();
+      const requests = server.pulls.map(({ input }) => input);
+      expect(requests.filter((input) => input.cursor).length).toBeGreaterThan(
+        1,
+      );
+      return requests
+        .filter((input) => !input.cursor)
+        .map((input) => input.since);
+    }
+
+    expect(await pullsFrom("old")).toEqual([null, 0]);
+    expect(await pullsFrom("mixed")).toEqual([null, 0]);
+    expect(await pullsFrom("current")).toEqual([null]);
+  });
+
   test("pulls in pages and starts over when the server resets it", async () => {
     const { client, store, server } = setup();
     server.pageSize = 4;
@@ -404,6 +446,35 @@ describe("Outbox retries", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(server.executed).toHaveLength(1);
     expect(assigned(store, "food")).toBe(10_000);
+  });
+
+  test("coming online replaces the scheduled retry even when the new pull is slow", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout"],
+      now: new Date("2026-10-20T19:00:00Z"),
+    });
+    const server = new FakeServer(household());
+    const connection = new FakeConnection(server, "alex");
+    connection.failNext("pull", true);
+    const client = openBudgetClient({
+      userId: "alex",
+      transport: connection,
+      clientBuild,
+    });
+    onTestFinished(client.dispose);
+    await client.ready;
+
+    connection.holding = true;
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(server.pulls).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    connection.holding = false;
+    connection.releaseAll();
+    await client.idle();
+    expect(client.store.getSnapshot().status).toBe("ready");
+    expect(server.pulls).toHaveLength(2);
   });
 
   test("a failed refresh is retried and reported after three failures", async () => {
