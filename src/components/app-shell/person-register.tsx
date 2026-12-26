@@ -481,8 +481,9 @@ export function PersonRegister({
         .includes(search),
   );
   const checkable = (row: Row) => categorizable(row, you, closed);
+  const checkedIds = new Set(checked);
   const selected = rows.filter(
-    (row) => checkable(row) && checked.includes(row.id),
+    (row) => checkedIds.has(row.id) && checkable(row),
   );
   // The one selected entry you paid traces back to its transaction, in its
   // own account's register.

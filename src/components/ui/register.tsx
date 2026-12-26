@@ -158,7 +158,10 @@ export function Register<Row extends { id: string }>({
     ...ordinary,
   ];
   const selectable = checkable ? visible.filter(checkable) : [];
-  const selected = selectable.filter((row) => checked.includes(row.id));
+  const selection = useRowSelection(checked);
+  const selected = checked.length
+    ? selectable.filter((row) => selection.isChecked(row.id))
+    : [];
   const root = useRef<HTMLDivElement>(null);
   useImperativeHandle(ref, () => root.current!);
   const windowed = ordinary.length > WINDOWED_AFTER;
@@ -236,7 +239,6 @@ export function Register<Row extends { id: string }>({
     waitingFor.current = null;
     row.focus({ preventScroll: true });
   }, [selectedId, selectedInWindow]);
-  const selection = useRowSelection(checked);
   const anchor = useRef<string | null>(null);
   const checkTo = (id: string) => {
     const order = selectable.map((row) => row.id);
@@ -244,7 +246,7 @@ export function Register<Row extends { id: string }>({
     const to = order.indexOf(id);
     onCheck(
       from < 0 ? [id] : order.slice(Math.min(from, to), Math.max(from, to) + 1),
-      !checked.includes(id),
+      !selection.isChecked(id),
     );
     anchor.current = id;
   };
@@ -253,7 +255,7 @@ export function Register<Row extends { id: string }>({
       return <Fragment key={row.id}>{renderEditor?.(row)}</Fragment>;
     const cell = cells(row);
     const canCheck = checkable?.(row) ?? false;
-    const isChecked = canCheck && checked.includes(row.id);
+    const isChecked = canCheck && selection.isChecked(row.id);
     return (
       <div
         key={row.id}
@@ -418,7 +420,7 @@ export function Register<Row extends { id: string }>({
         if (event.key === "x" && id) {
           event.preventDefault();
           anchor.current = id;
-          onCheck([id], !checked.includes(id));
+          onCheck([id], !selection.isChecked(id));
           return;
         }
         if (

@@ -229,12 +229,13 @@ export function AppShell({
   );
   // Unchecking the selected row deselects it, as clicking it again does.
   const check = (ids: string[], value: boolean) => {
-    if (!value && selectedId && ids.includes(selectedId)) setSelectedId(null);
-    setChecked((current) =>
-      value
-        ? [...new Set([...current, ...ids])]
-        : current.filter((id) => !ids.includes(id)),
-    );
+    if (value) {
+      setChecked((current) => [...new Set([...current, ...ids])]);
+      return;
+    }
+    const removed = new Set(ids);
+    if (selectedId && removed.has(selectedId)) setSelectedId(null);
+    setChecked((current) => current.filter((id) => !removed.has(id)));
   };
   const reviewOnly = budgetAddress.searchParams.get("view") === "review";
   const routeQuery = budgetAddress.searchParams.get("q") ?? "";
