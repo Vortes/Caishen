@@ -20,6 +20,9 @@ export { CLIENT_FORMAT } from "~/domain/client-format";
 /** Sent on every pull as `${format}:${build}`. */
 export const clientBuild = `${CLIENT_FORMAT}:${process.env.CAISHEN_BUILD ?? "development"}`;
 
+// The document's early request and the shell query must have identical URLs.
+export const browserOverviewInput = { omitOpeningSnapshots: true } as const;
+
 // The refusals the server sends as data.caishen.
 const kinds = new Set<SyncErrorKind>([
   "rejected",
