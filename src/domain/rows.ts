@@ -564,13 +564,19 @@ export function sameJson(a: unknown, b: unknown): boolean {
       a.length === (b as unknown[]).length &&
       a.every((item, index) => sameJson(item, (b as unknown[])[index]))
     );
-  const left = Object.entries(a).filter(([, value]) => value !== undefined);
+  // Compare as we go. Materializing entries and filtered arrays for both
+  // objects is costly when comparing every row in a household.
+  const left = a as Record<string, unknown>;
   const right = b as Record<string, unknown>;
-  return (
-    left.length ===
-      Object.values(right).filter((value) => value !== undefined).length &&
-    left.every(([key, value]) => sameJson(value, right[key]))
-  );
+  let fields = 0;
+  for (const key of Object.keys(left)) {
+    const value = left[key];
+    if (value === undefined) continue;
+    if (!sameJson(value, right[key])) return false;
+    fields++;
+  }
+  for (const key of Object.keys(right)) if (right[key] !== undefined) fields--;
+  return fields === 0;
 }
 
 /** A row that does not exist: before its creation or after its removal. */
@@ -599,17 +605,19 @@ export function diffRows(
   const previous = new Map<string, WireRow>();
   for (const row of before) if (!row.deleted) previous.set(key(row), row);
   const changes = { before: [] as WireRow[], after: [] as WireRow[] };
-  const seen = new Set<string>();
+  const seen = new Set<WireRow>();
   for (const row of after) {
     if (row.deleted) continue;
-    seen.add(key(row));
     const old = previous.get(key(row));
-    if (old && sameJson(old.data, row.data)) continue;
+    if (old) {
+      seen.add(old);
+      if (sameJson(old.data, row.data)) continue;
+    }
     changes.before.push(old ?? tombstone(row));
     changes.after.push(row);
   }
-  for (const [id, row] of previous)
-    if (!seen.has(id)) {
+  for (const row of previous.values())
+    if (!seen.has(row)) {
       changes.before.push(row);
       changes.after.push(tombstone(row));
     }
