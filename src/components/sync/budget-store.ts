@@ -866,7 +866,8 @@ export class BudgetStore {
       )
         return true;
       let rows = this.confirmedRows;
-      for (const operation of [...entry.operations].reverse()) {
+      for (let i = entry.operations.length - 1; i >= 0; i--) {
+        const operation = entry.operations[i]!;
         if (revertConflicts(rows, operation.changeSet).length) {
           this.notify({
             kind: "historyExpired",
@@ -874,10 +875,12 @@ export class BudgetStore {
           });
           return false;
         }
-        rows = applyChangeSet(rows, {
-          ...operation.changeSet,
-          after: operation.changeSet.before,
-        });
+        // Only earlier operations in the same action need the restored rows.
+        if (i > 0)
+          rows = applyChangeSet(rows, {
+            ...operation.changeSet,
+            after: operation.changeSet.before,
+          });
       }
       return true;
     };
