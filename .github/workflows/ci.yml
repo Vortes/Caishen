@@ -57,10 +57,11 @@ jobs:
             args: --shard=3/3
           - suite: bank
             args: --config=playwright.bank-link.config.ts
-    # For the same reason, a run in progress finishes before the next starts.
+    # PRs and main share one Clerk development instance. Queue each suite
+    # across all refs so only one copy of it runs at a time.
     concurrency:
-      group: ci-e2e-${{ github.ref }}-${{ matrix.suite }}
-      cancel-in-progress: false
+      group: ci-e2e-${{ matrix.suite }}
+      queue: max
     env:
       SKIP_ENV_VALIDATION: "1"
       NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
