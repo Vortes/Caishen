@@ -96,7 +96,6 @@ export function Onboarding({
     runOnServer: async (_id, send) => {
       const current = await utils.client.budget.state.query({ month });
       await send(current.revision);
-      await refresh();
     },
   });
   const stageKey = stageKeyFor(userId);
