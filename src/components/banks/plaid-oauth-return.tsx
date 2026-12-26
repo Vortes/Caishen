@@ -45,7 +45,6 @@ export function PlaidOAuthReturn() {
     runOnServer: async (_id, send) => {
       const current = await utils.client.budget.state.query({ month });
       await send(current.revision);
-      await utils.budget.state.invalidate();
     },
   });
   const back =
