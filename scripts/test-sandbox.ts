@@ -1,5 +1,3 @@
-import { run, withTestPostgres } from "../src/server/dev/test-postgres";
-
 const usage = `Usage: npm run test:sandbox [-- <node --test arguments>]
 
 Runs the Plaid Sandbox smoke test: real Sandbox API calls, with the budget
@@ -15,6 +13,14 @@ async function main() {
     console.log(usage);
     return;
   }
+  const missing = ["PLAID_SANDBOX_CLIENT_ID", "PLAID_SANDBOX_SECRET"].filter(
+    (name) => !process.env[name],
+  );
+  if (missing.length)
+    throw new Error(`Configure repository secrets: ${missing.join(", ")}`);
+
+  const { run, withTestPostgres } =
+    await import("../src/server/dev/test-postgres");
   process.exitCode = await withTestPostgres((databaseUrl) =>
     run(
       process.execPath,
