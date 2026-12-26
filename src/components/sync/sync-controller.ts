@@ -99,8 +99,6 @@ export class SyncController {
 
   /** Try again: pulls now instead of waiting for the next retry. */
   retryNow() {
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = null;
     return this.request();
   }
 
@@ -111,6 +109,8 @@ export class SyncController {
 
   private async pullOnce() {
     if (this.stopped || this.store.halted) return;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     try {
       this.store.applyPull(await this.download());
       this.failures = 0;
@@ -131,7 +131,6 @@ export class SyncController {
       this.failures++;
       if (this.failures >= ATTENTION_AFTER_FAILURES)
         this.store.setSync({ refreshFailed: true });
-      if (this.retryTimer) clearTimeout(this.retryTimer);
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null;
         void this.request();
