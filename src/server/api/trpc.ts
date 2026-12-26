@@ -17,6 +17,7 @@ import type { InvitationOutbox } from "~/server/services/partner-invites";
 
 export const createTRPCContext = async (opts: {
   headers: Headers;
+  needsRevisionHeader?: boolean;
   // Stands in for Clerk and Resend when an invitation is sent; tests only.
   outbox?: Partial<InvitationOutbox>;
 }) => {
@@ -57,9 +58,9 @@ export const protectedProcedure = t.procedure.use(async ({ ctx, next }) => {
       message: "This Caishen account is inactive.",
     });
   const result = await next({ ctx: { ...ctx, userId: ctx.userId, localUser } });
-  // Every response carries the household's revision, even when the
-  // procedure didn't read the household.
-  if (ctx.revision.value === undefined) {
+  // Fill in the response header even on errors, unless this caller
+  // cannot send it or a procedure already observed the revision.
+  if (ctx.needsRevisionHeader !== false && ctx.revision.value === undefined) {
     const household = await readHouseholdRevision(ctx.db, ctx.userId).catch(
       () => null,
     );

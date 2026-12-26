@@ -158,10 +158,8 @@ async function limitInvitationEmails(db: Database, userId: string) {
     });
 }
 
-// Emails the invitation, keyed so a retried request doesn't send it twice,
-// and counts the email once Resend has it.
+// Emails the invitation, keyed so a retried request doesn't send it twice.
 async function emailInvitation(
-  db: Database,
   invitation: {
     id: string;
     email: string;
@@ -191,10 +189,6 @@ async function emailInvitation(
       message: "The invitation email didn’t send. Try again.",
     });
   }
-  await db.partnerInvite.updateMany({
-    where: { id: invitation.id, emails: invitation.emails },
-    data: { emails: { increment: 1 } },
-  });
 }
 
 const live = (userId: string) => ({
@@ -251,7 +245,6 @@ export async function sendPartnerInvitation(
   const expiresAt = new Date(Date.now() + INVITATION_DAYS * 86_400_000);
   // Nothing is saved yet, so the email's count is settled when it is.
   await emailInvitation(
-    db,
     { id, email, senderName, washi: input.washi, emails: 0 },
     fetcher,
   );
@@ -275,6 +268,7 @@ export async function sendPartnerInvitation(
         signature: input.signature.map((stroke) => ({ points: stroke.points })),
         emails: 1,
       },
+      select: { id: true },
     });
   });
   return { email, expiresAt };
@@ -285,6 +279,7 @@ export async function readSentInvitation(db: Database, userId: string) {
   const invitation = await db.partnerInvite.findFirst({
     where: live(userId),
     orderBy: { createdAt: "desc" },
+    select: { email: true, expiresAt: true },
   });
   if (!invitation) return null;
   return {
@@ -304,6 +299,14 @@ export async function resendPartnerInvitation(
   const invitation = await db.partnerInvite.findFirst({
     where: { ...live(userId), expiresAt: { gt: new Date() } },
     orderBy: { createdAt: "desc" },
+    select: {
+      id: true,
+      email: true,
+      expiresAt: true,
+      senderName: true,
+      washi: true,
+      emails: true,
+    },
   });
   if (!invitation)
     throw new TRPCError({
@@ -312,7 +315,6 @@ export async function resendPartnerInvitation(
     });
   await limitInvitationEmails(db, userId);
   await emailInvitation(
-    db,
     {
       id: invitation.id,
       email: invitation.email!,
@@ -322,6 +324,10 @@ export async function resendPartnerInvitation(
     },
     fetcher,
   );
+  await db.partnerInvite.updateMany({
+    where: { id: invitation.id, emails: invitation.emails },
+    data: { emails: { increment: 1 } },
+  });
   return { email: invitation.email!, expiresAt: invitation.expiresAt };
 }
 

@@ -22,11 +22,21 @@ async function budgetScript() {
   return outputFiles[0]?.text;
 }
 
-/** @param {string} phase @returns {Promise<import("next").NextConfig>} */
-export default async function config(phase) {
+/**
+ * @param {string} phase
+ * @param {{ defaultConfig: import("next").NextConfig }} options
+ * @returns {Promise<import("next").NextConfig>}
+ */
+export default async function config(phase, { defaultConfig }) {
+  // Build workers each load the app to collect page data and render pages.
+  // Keep the framework's lower defaults on small runners.
+  const pageWorkers = defaultConfig.experimental?.cpus ?? 1;
   return {
     devIndicators: false,
     distDir: process.env.NEXT_DIST_DIR ?? ".next",
+    ...(phase === PHASE_PRODUCTION_BUILD && pageWorkers > 3
+      ? { experimental: { cpus: 3 } }
+      : {}),
     env: {
       CAISHEN_BOOT:
         phase === PHASE_PRODUCTION_BUILD || phase === PHASE_DEVELOPMENT_SERVER

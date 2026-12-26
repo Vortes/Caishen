@@ -9,11 +9,28 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  checks:
+    name: ${{ matrix.suite }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: Lint and formatting
+            command: npm run lint && npm run format:check
+          - suite: Type check
+            command: npm run typecheck
+          - suite: Unit tests
+            command: npm run test:unit
+          - suite: Component tests 1/2
+            command: npm run test:components -- --shard=1/2
+          - suite: Component tests 2/2
+            command: npm run test:components -- --shard=2/2
+          - suite: Database tests
+            command: npm run test:db
     concurrency:
-      group: ci-check-${{ github.ref }}
+      group: ci-check-${{ github.ref }}-${{ matrix.suite }}
       cancel-in-progress: true
     env:
       SKIP_ENV_VALIDATION: "1"
@@ -27,20 +44,56 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx prisma generate
-      - name: Lint and type check
-        run: npm run check
-      - name: Check formatting
-        run: npm run format:check
-      - name: Unit and component tests
-        run: npm test
-      - name: Database tests
-        run: npm run test:db
+      - name: ${{ matrix.suite }}
+        run: ${{ matrix.command }}
 
-  e2e:
-    name: e2e (${{ matrix.suite }})
+  # Keep the original status name and fail it if any suite failed or was skipped.
+  check:
+    needs: checks
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.checks.result }}" = success
+
+  e2e-build:
     # The specs sign in through Clerk's development instance. A pull request
     # from a fork isn't given its secret key, so it runs without them.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: ci-e2e-build-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx prisma generate
+      - name: Build the app once for all four runners
+        env:
+          NEXT_DIST_DIR: .next/cache/e2e-build
+          SKIP_ENV_VALIDATION: "1"
+          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
+        run: |
+          npm run build -- --no-lint
+          tar --exclude="$NEXT_DIST_DIR/cache" -cf "$RUNNER_TEMP/e2e-build.tar" "$NEXT_DIST_DIR"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-build
+          path: ${{ runner.temp }}/e2e-build.tar
+          if-no-files-found: error
+          compression-level: 1
+          overwrite: true
+          retention-days: 7
+
+  e2e:
+    name: e2e (${{ matrix.suite }})
+    needs: e2e-build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -68,6 +121,12 @@ jobs:
       CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: e2e-build
+          path: ${{ runner.temp }}
+      - name: Restore the app built in this run
+        run: tar -xf "$RUNNER_TEMP/e2e-build.tar"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
@@ -76,10 +135,17 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx prisma generate
-      - name: Install Chrome
-        run: npx playwright install --with-deps chrome
+      - name: Use the runner's Chrome when Playwright can launch it
+        run: |
+          node --input-type=module -e '
+            import { chromium } from "@playwright/test";
+            const browser = await chromium.launch({ channel: "chrome" });
+            console.log("Using Chrome", browser.version());
+            await browser.close();
+          ' || npx playwright install --with-deps chrome
       - name: E2E tests
         env:
+          CAISHEN_E2E_PREBUILT: "1"
           SUITE: ${{ matrix.suite }}
           ARGS: ${{ matrix.args }}
         run: |

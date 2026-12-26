@@ -1,4 +1,4 @@
-import { createClerkClient } from "@clerk/backend";
+import { createClerkClient, type User } from "@clerk/backend";
 import {
   clerk,
   clerkSetup,
@@ -79,17 +79,35 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
     const auth = createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY });
     const db = new PrismaClient();
     const journal = await RunJournal.create();
-    const syncProfile = async (userId: string) => {
-      const user = await auth.users.getUser(userId);
+    const deliverProfile = async (user: User) => {
       if (user.privateMetadata.caishenE2ERun !== journal.runId)
         throw new Error("Refusing to sync a profile outside this E2E run.");
       await deliverClerkProfile(journeyContext.request, user);
     };
     const calendar = calendarAt(new Date());
     const { month } = calendar;
+    const signInOwner = async (page: Page, budget: TestBudget) => {
+      const userId = journal.identities.find(
+        ({ email }) => email === budget.email,
+      )?.userId;
+      if (!userId || userId !== budget.userId)
+        throw new Error("Budget owner does not match its E2E reservation.");
+
+      // Match Clerk's email helper without listing and counting users again.
+      await clerk.loaded({ page });
+      const { token } = await auth.signInTokens.createSignInToken({
+        userId,
+        expiresInSeconds: 300,
+      });
+      await clerk.signIn({
+        page,
+        signInParams: { strategy: "ticket", ticket: token },
+      });
+      await page.waitForFunction((id) => window.Clerk?.user?.id === id, userId);
+    };
     const signIn = async (page: Page, budget: TestBudget) => {
       await setupClerkTestingToken({ page });
-      await clerk.signIn({ page, emailAddress: budget.email });
+      await signInOwner(page, budget);
       await expect(
         page.getByRole("heading", { name: "Plan", exact: true }),
       ).toBeVisible();
@@ -102,7 +120,8 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
       await provide({
         signIn,
         signOut,
-        syncProfile,
+        syncProfile: async (userId) =>
+          deliverProfile(await auth.users.getUser(userId)),
         newcomer: () => journal.reserveIdentity(),
         claim: async (email) => {
           const [user] = (
@@ -123,8 +142,10 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
             firstName: "Caishen E2E",
             privateMetadata: { caishenE2ERun: journal.runId },
           });
+          if (user.primaryEmailAddress?.emailAddress !== email)
+            throw new Error("Created user does not match its E2E reservation.");
           await journal.recordIdentity(email, user.id);
-          await syncProfile(user.id);
+          await deliverProfile(user);
           const budget: TestBudget = {
             userId: user.id,
             email,
@@ -143,7 +164,7 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
             const page = await context.newPage();
             await setupClerkTestingToken({ page });
             await page.goto(shellPath);
-            await clerk.signIn({ page, emailAddress: email });
+            await signInOwner(page, budget);
             await expect(
               page.getByRole("heading", {
                 name: "Welcome. Let’s set up your budget.",
