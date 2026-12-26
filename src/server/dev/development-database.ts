@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 
 // Development data lives on the dev-caishen Neon branch and on per-worktree
 // branches created from it (`npm run db:worktree`). Production is never a
@@ -139,6 +140,40 @@ export function assertDevelopmentDatabase(
   return name;
 }
 
+function neonError(path: string, error: unknown) {
+  const detail =
+    error instanceof Error && "stderr" in error
+      ? String(error.stderr).trim()
+      : error instanceof Error
+        ? error.message
+        : String(error);
+  return new Error(
+    `Neon CLI request ${path} failed (is \`neon\` installed and logged in?): ${detail}`,
+  );
+}
+
+// Worktree setup can overlap independent reads. The endpoint guard below
+// must still finish synchronously before a caller may use the database.
+export async function neonGet<T>(
+  path: string,
+  query: Record<string, string> = {},
+) {
+  const args = Object.entries(query).flatMap(([key, value]) => [
+    "-Q",
+    `${key}=${value}`,
+  ]);
+  try {
+    const { stdout } = await promisify(execFile)("neon", [
+      "api",
+      path,
+      ...args,
+    ]);
+    return JSON.parse(stdout) as T;
+  } catch (error) {
+    throw neonError(path, error);
+  }
+}
+
 export function neonApi<T>(path: string, args: string[] = []): T {
   try {
     return JSON.parse(
@@ -148,15 +183,7 @@ export function neonApi<T>(path: string, args: string[] = []): T {
       }),
     ) as T;
   } catch (error) {
-    const detail =
-      error instanceof Error && "stderr" in error
-        ? String(error.stderr).trim()
-        : error instanceof Error
-          ? error.message
-          : String(error);
-    throw new Error(
-      `Neon CLI request ${path} failed (is \`neon\` installed and logged in?): ${detail}`,
-    );
+    throw neonError(path, error);
   }
 }
 
