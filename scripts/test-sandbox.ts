@@ -9,7 +9,11 @@ No other database is touched.
 It needs PLAID_SANDBOX_CLIENT_ID and PLAID_SANDBOX_SECRET, from the
 environment or from .env.local.`;
 
-await runNodeTests(usage, (args, databaseUrl) => ({
-  args: ["--test", ...args, "tests/sandbox/*.test.ts"],
-  env: { DATABASE_URL: databaseUrl, DATABASE_URL_UNPOOLED: databaseUrl },
-}));
+await runNodeTests(
+  usage,
+  (args, databaseUrl) => ({
+    args: ["--test", ...args, "tests/sandbox/*.test.ts"],
+    env: { DATABASE_URL: databaseUrl, DATABASE_URL_UNPOOLED: databaseUrl },
+  }),
+  ["PLAID_SANDBOX_CLIENT_ID", "PLAID_SANDBOX_SECRET"],
+);

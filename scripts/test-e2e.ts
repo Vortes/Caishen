@@ -1,4 +1,6 @@
-import { run, withTestPostgres } from "../src/server/dev/test-postgres";
+import nextEnv from "@next/env";
+import { fileURLToPath } from "node:url";
+import { assertE2EClerk } from "../tests/e2e/environment";
 
 const usage = `Usage: npm run test:e2e [-- <playwright test arguments>]
 
@@ -9,6 +11,7 @@ keys still come from .env.local, because the specs sign in for real.
 
 Arguments after -- go to \`playwright test\`:
 
+  npm run test:e2e -- --list           # discovery only, no database needed
   npm run test:e2e -- shell-assignment
   npm run test:e2e -- --config playwright.bank-link.config.ts
 
@@ -21,13 +24,28 @@ async function main() {
     console.log(usage);
     return;
   }
-  process.exitCode = await withTestPostgres((databaseUrl) =>
-    run("npx", ["playwright", "test", ...args], {
+  // Use Playwright's environment precedence for the preflight, but leave
+  // its .env.local values out of the Postgres and migration processes.
+  nextEnv.loadEnvConfig(process.cwd(), true);
+  assertE2EClerk(process.env);
+  nextEnv.resetEnv();
+
+  const { run, withTestPostgres } =
+    await import("../src/server/dev/test-postgres");
+  const playwright = fileURLToPath(import.meta.resolve("@playwright/test/cli"));
+  const runPlaywright = (databaseUrl: string) =>
+    run(process.execPath, [playwright, "test", ...args], {
       CAISHEN_E2E_TEMPORARY_POSTGRES: new URL(databaseUrl).host,
       DATABASE_URL: databaseUrl,
       DATABASE_URL_UNPOOLED: databaseUrl,
-    }),
-  );
+    });
+
+  // Only a leading --list is unambiguously a flag, never a filter value.
+  // Keep both URLs local and unusable even if .env.local names a real DB.
+  process.exitCode =
+    args[0] === "--list"
+      ? await runPlaywright("postgresql://127.0.0.1:1/discovery")
+      : await withTestPostgres(runPlaywright);
 }
 
 main().catch((failure: unknown) => {

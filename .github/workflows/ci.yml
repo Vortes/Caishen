@@ -74,7 +74,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx prisma generate
-      - name: Build the app once for all four runners
+      - name: Build the app once for all E2E runners
         env:
           NEXT_DIST_DIR: .next/cache/e2e-build
           SKIP_ENV_VALIDATION: "1"

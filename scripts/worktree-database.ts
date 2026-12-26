@@ -12,6 +12,7 @@ import {
   neonDevelopment,
   neonEndpoint,
   neonEndpointId,
+  neonGet,
   setEnvValues,
   worktreeBranchName,
   type NeonBranch,
@@ -74,7 +75,6 @@ async function main() {
   );
   const file = parseEnv(env);
   const neon = neonDevelopment({ ...file, ...process.env });
-  const branches = branchesOf(neon);
   const current = file.NEON_BRANCH === "" ? undefined : file.NEON_BRANCH;
   if (
     command === "delete" &&
@@ -83,26 +83,51 @@ async function main() {
       !/^dev-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(current))
   )
     throw new Error("Invalid NEON_BRANCH in .env.local; refusing to delete.");
-  const parent = developmentParent(neon);
+  const name =
+    command === "delete" && current ? current : branchForCheckout(current);
+  // Both calls are reads. Wait for the parent check before any mutation.
+  const [parent, existing] = await Promise.all([
+    developmentParent(neon),
+    findBranch(neon, name),
+  ]);
 
-  if (command === "create") {
-    const name = branchForCheckout(current);
-    const branch = await ensureBranch(neon, name);
-    await writeEnv(neon, envPath, env, branch);
-    console.log(
-      `${envPath} now uses Neon branch ${name} (${branch.id}), expiring ${branch.expires_at}.`,
-    );
-    return;
+  const target =
+    command === "create" ? await ensureBranch(neon, name, existing) : parent;
+  // Fetch both replacement URLs before removing the branch the file still names.
+  const [pooled, direct] = await Promise.all([
+    connectionUri(neon, target.id, true),
+    connectionUri(neon, target.id, false),
+  ]);
+  const addresses = [pooled, direct].map(neonEndpointId);
+  const { endpointId } = addresses[0]!;
+  const endpoint = neonEndpoint(endpointId, neon.projectId);
+  if (
+    endpoint.branchId !== target.id ||
+    addresses.some(
+      (url) =>
+        url.endpointId !== endpointId || !endpoint.hosts.includes(url.hostname),
+    )
+  )
+    throw new Error("Neon connection URLs do not match the requested branch.");
+  if (command === "delete") {
+    if (existing) {
+      neonApi(`${branchesOf(neon)}/${existing.id}`, ["-X", "DELETE"]);
+      console.log(`Deleted Neon branch ${name} (${existing.id}).`);
+    } else console.log(`Neon branch ${name} does not exist.`);
   }
-
-  const name = current ?? branchForCheckout();
-  const branch = findBranch(neon, name);
-  if (branch) {
-    neonApi(`${branches}/${branch.id}`, ["-X", "DELETE"]);
-    console.log(`Deleted Neon branch ${name} (${branch.id}).`);
-  } else console.log(`Neon branch ${name} does not exist.`);
-  await writeEnv(neon, envPath, env, parent);
-  console.log(`${envPath} now uses ${neon.developmentBranch.name}.`);
+  await writeEnv(
+    envPath,
+    setEnvValues(env, {
+      DATABASE_URL: pooled,
+      DATABASE_URL_UNPOOLED: direct,
+      NEON_BRANCH: target.name,
+    }),
+  );
+  console.log(
+    command === "create"
+      ? `${envPath} now uses Neon branch ${name} (${target.id}), expiring ${target.expires_at}.`
+      : `${envPath} now uses ${target.name}.`,
+  );
 }
 
 function branchForCheckout(current?: string) {
@@ -124,9 +149,13 @@ function git(...args: string[]) {
   return output;
 }
 
-function developmentParent(neon: NeonDevelopment) {
-  const branch = neonBranch(neon.projectId, neon.developmentBranch.id);
+async function developmentParent(neon: NeonDevelopment) {
+  const { branch } = z
+    .object({ branch: neonBranchSchema })
+    .parse(await neonGet(`${branchesOf(neon)}/${neon.developmentBranch.id}`));
   if (
+    branch.id !== neon.developmentBranch.id ||
+    branch.project_id !== neon.projectId ||
     branch.name !== neon.developmentBranch.name ||
     branch.default ||
     branch.id === neon.productionBranchId
@@ -156,10 +185,10 @@ function assertWorktreeBranch(
     );
 }
 
-function findBranch(neon: NeonDevelopment, name: string) {
+async function findBranch(neon: NeonDevelopment, name: string) {
   const { branches } = z
     .object({ branches: neonBranchSchema.array() })
-    .parse(neonApi(branchesOf(neon), ["-Q", `search=${name}`]));
+    .parse(await neonGet(branchesOf(neon), { search: name }));
   const matches = branches.filter((branch) => branch.name === name);
   if (matches.length > 1)
     throw new Error(
@@ -169,12 +198,15 @@ function findBranch(neon: NeonDevelopment, name: string) {
   return matches[0];
 }
 
-async function ensureBranch(neon: NeonDevelopment, name: string) {
+async function ensureBranch(
+  neon: NeonDevelopment,
+  name: string,
+  existing: NeonBranch | undefined,
+) {
   const branches = branchesOf(neon);
   const expiresAt = new Date(
     Date.now() + ttlDays * 24 * 60 * 60 * 1000,
   ).toISOString();
-  const existing = findBranch(neon, name);
   if (existing) {
     neonApi(`${branches}/${existing.id}`, [
       "-X",
@@ -214,48 +246,26 @@ async function waitUntilReady(neon: NeonDevelopment, { id, name }: NeonBranch) {
   throw new Error(`Neon branch ${id} did not become ready within 2 minutes.`);
 }
 
-function connectionUri(
+async function connectionUri(
   neon: NeonDevelopment,
   branchId: string,
   pooled: boolean,
 ) {
-  const response = neonApi(`/projects/${neon.projectId}/connection_uri`, [
-    "-Q",
-    `branch_id=${branchId}`,
-    "-Q",
-    `database_name=${database.name}`,
-    "-Q",
-    `role_name=${database.role}`,
-    "-Q",
-    `pooled=${pooled}`,
-  ]);
-  return z.object({ uri: z.string() }).parse(response).uri;
+  const response = await neonGet(`/projects/${neon.projectId}/connection_uri`, {
+    branch_id: branchId,
+    database_name: database.name,
+    role_name: database.role,
+    pooled: String(pooled),
+  });
+  const { uri } = z.object({ uri: z.string().nullish() }).parse(response);
+  if (!uri?.trim())
+    throw new Error(
+      `Missing ${pooled ? "pooled" : "direct"} connection URI from Neon.`,
+    );
+  return uri;
 }
 
-async function writeEnv(
-  neon: NeonDevelopment,
-  path: string,
-  original: string,
-  branch: NeonBranch,
-) {
-  const pooled = connectionUri(neon, branch.id, true);
-  const direct = connectionUri(neon, branch.id, false);
-  const addresses = [pooled, direct].map(neonEndpointId);
-  const { endpointId } = addresses[0]!;
-  const endpoint = neonEndpoint(endpointId, neon.projectId);
-  if (
-    endpoint.branchId !== branch.id ||
-    addresses.some(
-      (url) =>
-        url.endpointId !== endpointId || !endpoint.hosts.includes(url.hostname),
-    )
-  )
-    throw new Error("Neon connection URLs do not match the requested branch.");
-  const next = setEnvValues(original, {
-    DATABASE_URL: pooled,
-    DATABASE_URL_UNPOOLED: direct,
-    NEON_BRANCH: branch.name,
-  });
+async function writeEnv(path: string, next: string) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   const { mode } = await stat(path);
   const file = await open(temporary, "wx", mode);

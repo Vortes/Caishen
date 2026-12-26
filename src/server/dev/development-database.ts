@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { z } from "zod";
 
 // Development data lives on the dev-caishen Neon branch and on per-worktree
@@ -137,6 +138,42 @@ export function assertDevelopmentDatabase(
   return name;
 }
 
+function neonError(path: string, error: unknown) {
+  if (error instanceof SyntaxError)
+    return new Error(`Neon CLI returned invalid JSON for ${path}.`);
+  const detail =
+    error instanceof Error && "stderr" in error
+      ? String(error.stderr).trim()
+      : error instanceof Error
+        ? error.message
+        : String(error);
+  return new Error(
+    `Neon CLI request ${path} failed (is \`neon\` installed and logged in?): ${detail}`,
+  );
+}
+
+// Worktree setup can overlap independent reads. The endpoint guard below
+// must still finish synchronously before a caller may use the database.
+export async function neonGet(
+  path: string,
+  query: Record<string, string> = {},
+): Promise<unknown> {
+  const args = Object.entries(query).flatMap(([key, value]) => [
+    "-Q",
+    `${key}=${value}`,
+  ]);
+  try {
+    const { stdout } = await promisify(execFile)("neon", [
+      "api",
+      path,
+      ...args,
+    ]);
+    return JSON.parse(stdout);
+  } catch (error) {
+    throw neonError(path, error);
+  }
+}
+
 export function neonApi(path: string, args: string[] = []): unknown {
   try {
     return JSON.parse(
@@ -146,17 +183,7 @@ export function neonApi(path: string, args: string[] = []): unknown {
       }),
     );
   } catch (error) {
-    if (error instanceof SyntaxError)
-      throw new Error(`Neon CLI returned invalid JSON for ${path}.`);
-    const detail =
-      error instanceof Error && "stderr" in error
-        ? String(error.stderr).trim()
-        : error instanceof Error
-          ? error.message
-          : String(error);
-    throw new Error(
-      `Neon CLI request ${path} failed (is \`neon\` installed and logged in?): ${detail}`,
-    );
+    throw neonError(path, error);
   }
 }
 

@@ -93,7 +93,7 @@ console.log(process.argv[2] === "branch" ? "plan-storage" : process.env.PATH);
       [`${project}/endpoints/${endpoint.id}`]: { endpoint },
       ...overrides,
     });
-    const { status, stderr } = spawnSync(
+    const { status, stderr, stdout } = spawnSync(
       process.execPath,
       ["--import", "tsx", "scripts/worktree-database.ts", command],
       {
@@ -101,7 +101,7 @@ console.log(process.argv[2] === "branch" ? "plan-storage" : process.env.PATH);
         env: { ...neon, NODE_ENV: "test", PATH: root },
       },
     );
-    return { status, stderr, env: readFileSync(env, "utf8") };
+    return { status, stderr, stdout, env: readFileSync(env, "utf8") };
   };
 }
 
@@ -220,6 +220,17 @@ void test("worktree deletion requires Neon to confirm that the branch is not the
   });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /default/);
+  assert.equal(result.env, original);
+});
+
+void test("a missing direct URI stops teardown before deleting the branch or replacing the environment", (t) => {
+  const run = worktreeCli(t);
+  const result = run("delete", {
+    [`${project}/connection_uri?pooled=false`]: {},
+  });
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stdout, /Deleted Neon branch/);
+  assert.match(result.stderr, /missing direct connection URI/i);
   assert.equal(result.env, original);
 });
 
