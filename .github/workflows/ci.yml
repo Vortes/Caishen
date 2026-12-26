@@ -9,11 +9,28 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  checks:
+    name: ${{ matrix.suite }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: Lint and formatting
+            command: npm run lint && npm run format:check
+          - suite: Type check
+            command: npm run typecheck
+          - suite: Unit tests
+            command: npm run test:unit
+          - suite: Component tests 1/2
+            command: npm run test:components -- --shard=1/2
+          - suite: Component tests 2/2
+            command: npm run test:components -- --shard=2/2
+          - suite: Database tests
+            command: npm run test:db
     concurrency:
-      group: ci-check-${{ github.ref }}
+      group: ci-check-${{ github.ref }}-${{ matrix.suite }}
       cancel-in-progress: true
     env:
       SKIP_ENV_VALIDATION: "1"
@@ -27,14 +44,16 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx prisma generate
-      - name: Lint and type check
-        run: npm run check
-      - name: Check formatting
-        run: npm run format:check
-      - name: Unit and component tests
-        run: npm test
-      - name: Database tests
-        run: npm run test:db
+      - name: ${{ matrix.suite }}
+        run: ${{ matrix.command }}
+
+  # Keep the original status name and fail it if any suite failed or was skipped.
+  check:
+    needs: checks
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.checks.result }}" = success
 
   e2e:
     name: e2e (${{ matrix.suite }})
