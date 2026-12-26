@@ -30,6 +30,7 @@ import { pruneOperations } from "../../src/server/storage/rows";
 import { appLinks } from "../../src/trpc/links";
 import { componentFetch } from "../components/component-server";
 import { FakeServer } from "../components/sync/fake-server";
+import { syntheticBook } from "../domain/fixtures/synthetic-book";
 import { createHousehold, databaseClientBuild as build } from "./fixtures";
 
 // The component tests run the interface against a fake server
@@ -98,12 +99,15 @@ function fakeBrowsers(people: People): Servers {
   };
 }
 
-async function realBrowsers(people: People): Promise<Servers> {
+async function realBrowsers(
+  people: People,
+  book = household(people),
+): Promise<Servers> {
   users.push(...Object.values(people));
   await db.user.createMany({
     data: Object.values(people).map((clerkUserId) => ({ clerkUserId })),
   });
-  const workspaceId = await createHousehold(db, household(people));
+  const workspaceId = await createHousehold(db, book);
   workspaces.push(workspaceId);
   const browsers = {} as Browsers;
   for (const [name, userId] of Object.entries(people))
@@ -129,6 +133,48 @@ async function realBrowsers(people: People): Promise<Servers> {
     },
   };
 }
+
+void test("a cursor page confirms its pinned revision only while the household is unchanged", async () => {
+  const book = withPeople(
+    syntheticBook({
+      seed: 7,
+      startMonth: "2020-01",
+      months: 24,
+      transactionsPerMonth: 150,
+      assignmentsPerMonth: 30,
+    }),
+  );
+  const { browsers } = await realBrowsers(
+    { alex: "alex", jordan: "jordan", newcomer: "newcomer" },
+    book,
+  );
+  const { alex, jordan } = browsers;
+  const input = { since: null, clientBuild: build };
+  const first = await alex.pull(input);
+  assert.ok(first.nextCursor);
+  assert.equal("atCurrentRevision" in first, false);
+  const middle = await alex.pull({ ...input, cursor: first.nextCursor });
+  assert.ok(middle.nextCursor);
+  assert.equal(middle.atCurrentRevision, true);
+  const continuation = { ...input, cursor: middle.nextCursor };
+  const stable = await alex.pull(continuation);
+  assert.equal(stable.atCurrentRevision, true);
+
+  // Even an edit outside Alex's rows advances the household revision.
+  await jordan.execute({
+    baseRevision: first.revision,
+    clientId: "jordan",
+    command: {
+      type: "income.expect",
+      id: "pay",
+      month: "2020-02",
+      amount: 50_000,
+    },
+  });
+  const raced = await alex.pull(continuation);
+  assert.equal(raced.revision, first.revision);
+  assert.equal("atCurrentRevision" in raced, false);
+});
 
 /**
  * One conversation between two partners' browsers and a server, as a list

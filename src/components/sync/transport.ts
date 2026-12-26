@@ -38,6 +38,8 @@ export type PullResult = {
   rows: WireRow[];
   /** Another page at the same revision follows. */
   nextCursor?: string;
+  /** This cursor page saw the household still at the first page's revision. */
+  atCurrentRevision?: true;
   /** The rows replace everything the browser holds. */
   reset: boolean;
   /** This actor's operations written after `since`. */
