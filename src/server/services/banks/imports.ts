@@ -18,7 +18,6 @@ import {
 import {
   bankAccountRowsSelection,
   readBankAccountRows,
-  lockBankConnections,
 } from "../bank-account-rows";
 import { TRPCError } from "@trpc/server";
 import { readImportStates, importStateChange } from "../bank-import-rows";
@@ -54,7 +53,7 @@ import { isRejectedSettlementImport } from "~/domain/partner-settlements";
 import { randomUUID } from "node:crypto";
 import { composeChangeSets } from "~/domain/change-sets";
 import type { Prisma } from "~/generated/prisma";
-import { writeProviderAccounts, writeBankLinks } from "../bank-account-writes";
+import { lockBankConnectionForSync } from "../bank-account-writes";
 import {
   rememberedCategory,
   rememberedCounterpartyShare,
@@ -569,7 +568,8 @@ async function applyBankUpdate(
     importStateChange(opened.household.rows, userId, fresh.id, state),
   ]);
   const saveConnection = async (tx: Prisma.TransactionClient) => {
-    await lockBankConnections(tx, userId, [fresh.id]);
+    const writer = await lockBankConnectionForSync(tx, userId, fresh.id);
+    if (!writer) throw new SupersededBankUpdate();
     const saved = await tx.bankConnection.updateMany({
       where: {
         id: fresh.id,
@@ -586,23 +586,14 @@ async function applyBankUpdate(
       },
     });
     if (saved.count !== 1) throw new SupersededBankUpdate();
-    await writeProviderAccounts(
-      tx,
-      userId,
-      fresh.id,
+    await writer.writeProviderAccounts(
       state.accounts.filter((account) =>
         isBankAccountLive(accounts, account.accountId),
       ),
       state.synchronizedAccountIds,
       identity.decisions,
     );
-    await writeBankLinks(
-      tx,
-      userId,
-      opened.household.workspaceId,
-      fresh.id,
-      mappings,
-    );
+    await writer.writeBankLinks(opened.household.workspaceId, mappings);
   };
   if (changeSet.after.length || identity.decisions.length)
     await writeServerOperation(db, opened, {

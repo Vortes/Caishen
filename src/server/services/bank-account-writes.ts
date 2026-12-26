@@ -4,7 +4,24 @@ import { Prisma } from "~/generated/prisma";
 import type { BankAccount } from "~/server/integrations/plaid";
 import { lockBankConnections } from "./bank-account-rows";
 
-/** Persist the latest reported accounts; omission cannot undo a revocation. */
+/**
+ * Lock the owner’s connection before the conditional sync update. Use these
+ * writers only after the cursor and updatedAt checks pass in this transaction.
+ * PostgreSQL holds the parent lock through both writes.
+ */
+export async function lockBankConnectionForSync(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  connectionId: string,
+) {
+  const [locked] = await lockBankConnections(tx, userId, [connectionId]);
+  if (!locked) return null;
+  return {
+    writeProviderAccounts: saveLockedAccounts.bind(null, tx, locked.id),
+    writeBankLinks: saveLockedLinks.bind(null, tx, userId, locked.id),
+  };
+}
+
 export async function writeProviderAccounts(
   tx: Prisma.TransactionClient,
   userId: string,
@@ -14,6 +31,17 @@ export async function writeProviderAccounts(
   identities: { from: string; to: string }[] = [],
 ) {
   await lockBankConnections(tx, userId, [connectionId]);
+  await saveLockedAccounts(tx, connectionId, accounts, readyIds, identities);
+}
+
+/** Persist the latest reported accounts; omission cannot undo a revocation. */
+async function saveLockedAccounts(
+  tx: Prisma.TransactionClient,
+  connectionId: string,
+  accounts: BankAccount[],
+  readyIds: string[],
+  identities: { from: string; to: string }[],
+) {
   const previous = await tx.bankAccount.findMany({
     where: { connectionId },
     select: {
@@ -90,7 +118,6 @@ export async function writeProviderAccounts(
   }
 }
 
-/** Replace live feeds while keeping ended links as evidence for old imports. */
 export async function writeBankLinks(
   tx: Prisma.TransactionClient,
   userId: string,
@@ -99,6 +126,17 @@ export async function writeBankLinks(
   mappings: Record<string, BankMapping>,
 ) {
   await lockBankConnections(tx, userId, [connectionId]);
+  await saveLockedLinks(tx, userId, connectionId, workspaceId, mappings);
+}
+
+/** Replace live feeds while keeping ended links as evidence for old imports. */
+async function saveLockedLinks(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  connectionId: string,
+  workspaceId: string,
+  mappings: Record<string, BankMapping>,
+) {
   const rows = await tx.bankAccount.findMany({
     where: { connectionId },
     select: {
