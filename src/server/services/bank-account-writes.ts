@@ -14,7 +14,14 @@ export async function writeProviderAccounts(
   identities: { from: string; to: string }[] = [],
 ) {
   await lockBankConnections(tx, userId, [connectionId]);
-  const previous = await tx.bankAccount.findMany({ where: { connectionId } });
+  const previous = await tx.bankAccount.findMany({
+    where: { connectionId },
+    select: {
+      providerAccountId: true,
+      status: true,
+      persistentAccountId: true,
+    },
+  });
   const reported = new Set(accounts.map((account) => account.accountId));
   await tx.bankAccount.updateMany({
     where: {
@@ -48,6 +55,7 @@ export async function writeProviderAccounts(
       },
       create: { connectionId, providerAccountId: accountId, ...data },
       update: data,
+      select: { id: true },
     });
   }
   for (const identity of identities) {
@@ -59,6 +67,7 @@ export async function writeProviderAccounts(
           providerAccountId: identity.to,
         },
       },
+      select: { id: true },
     });
     await tx.bankAccount.updateMany({
       where: {
@@ -86,7 +95,12 @@ export async function writeBankLinks(
   await lockBankConnections(tx, userId, [connectionId]);
   const rows = await tx.bankAccount.findMany({
     where: { connectionId },
-    include: { link: true },
+    select: {
+      id: true,
+      providerAccountId: true,
+      status: true,
+      link: { select: { accountId: true, unlinkedAt: true } },
+    },
   });
   const ended = rows.filter(
     (row) =>
@@ -119,6 +133,7 @@ export async function writeBankLinks(
       where: { bankAccountId: row.id },
       create: { bankAccountId: row.id, ...data },
       update: data,
+      select: { id: true },
     });
   }
   for (const row of ended) {
@@ -136,6 +151,7 @@ export async function writeBankLinks(
           historyComplete: false,
           supersededById: successor.id,
         },
+        select: { id: true },
       });
   }
 }
