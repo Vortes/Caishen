@@ -5,7 +5,6 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useRef,
   useState,
   type ReactElement,
@@ -15,7 +14,8 @@ import type { Command } from "~/domain/engine";
 import { Button } from "~/components/ui/button";
 import { Field, FormError } from "~/components/ui/field";
 import { IconButton } from "~/components/ui/icon-button";
-import { Tooltip } from "~/components/ui/tooltip";
+import type { Category, ShellData } from "./model";
+import { useHoldOpen } from "./use-hold-open";
 import { useShellData } from "./shell-data";
 import { Popover } from "~/components/ui/popover";
 import { SearchList } from "~/components/ui/search-list";
@@ -54,12 +54,39 @@ export function useAddCategory() {
 }
 
 // The engine's limit for names.
-const MAX_LENGTH = 120;
+export const MAX_NAME_LENGTH = 120;
 
-// A group of card or loan payment categories, which Caishen makes with their
-// card or loan. Everyday categories don't go there.
-// A group the system keeps, like card payments or People, which takes no
-// categories of the user's own.
+export function groupNameError(
+  groups: ShellData["groups"],
+  name: string,
+  current?: string,
+) {
+  if (!name) return "Enter a name for the group.";
+  const key = name.toLowerCase();
+  const taken = groups.find(
+    (item) => item.name !== current && item.name.toLowerCase() === key,
+  );
+  if (taken) return `You already have a group called ${taken.name}.`;
+}
+
+export function categoryNameError(
+  groups: ShellData["groups"],
+  group: string,
+  name: string,
+  current?: Category,
+) {
+  if (!name) return "Enter a name for the category.";
+  const key = name.toLowerCase();
+  const taken = groups
+    .find((item) => item.name === group)
+    ?.categories.find(
+      (item) => item !== current && item.name.toLowerCase() === key,
+    );
+  if (taken) return `${group} already has ${taken.name}.`;
+}
+
+// Only nonempty groups made up entirely of payment or People categories
+// exclude categories of the user's own.
 export function isSystemGroup(group: {
   categories: { pays?: unknown; pairs?: unknown }[];
 }) {
@@ -77,36 +104,23 @@ function AddPopover({
   open,
   onOpenChange,
   align = "center",
-  tooltip,
   children,
 }: {
   group?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   align?: "start" | "center" | "end";
-  tooltip?: { label: string; shortcut?: string };
   children: ReactElement;
 }) {
   const { holdOpen, reveal } = useAddCategory();
   // Where focus goes once the form closes: what it added, after an add,
   // otherwise back to the button that opened it.
   const added = useRef<Added | null>(null);
-  useEffect(() => (open ? holdOpen() : undefined), [open, holdOpen]);
+  useHoldOpen(open, holdOpen);
   return (
     <Popover
       label={group ? `Add a category to ${group}` : "Add a category group"}
-      trigger={
-        tooltip && !open ? (
-          <Tooltip label={tooltip.label} shortcut={tooltip.shortcut}>
-            {children}
-          </Tooltip>
-        ) : (
-          // While the form is open its trigger has no tooltip, which, left
-          // open under the pointer that clicked it, would take the form's
-          // Escape.
-          children
-        )
-      }
+      trigger={children}
       open={open}
       onOpenChange={onOpenChange}
       align={align}
@@ -135,33 +149,37 @@ function AddPopover({
 // Category field, with the name and group it was given.
 export type NewCategory = { id: string; name: string; group: string };
 
-// Names a new category group, or a category in one. With a group the
-// category goes there; with a choice, the form asks which group, starting
-// from the one given, and a new group can be named there, made with the
-// category.
-function NameForm({
-  group,
-  choice,
-  onAdded,
-  onSettled,
-  onCancel,
-}: {
+type NameFormProps = {
   group?: string;
-  choice?: { name: string; group: string };
-  onAdded: (added: Added, category?: NewCategory) => void;
   onCancel: () => void;
-  // Whether the new category saved, once the server answers.
-  onSettled?: (category: NewCategory, saved: boolean) => void;
-}) {
+} & (
+  | { chooseGroup?: false; onAdded: (added: Added) => void }
+  | {
+      chooseGroup: true;
+      name: string;
+      onAdded: (category: NewCategory) => void;
+      onSettled: (category: NewCategory, saved: boolean) => void;
+    }
+);
+
+function NameForm(props: NameFormProps) {
+  const { group, chooseGroup, onCancel } = props;
   const { groups } = useShellData();
   const { send } = useAddCategory();
-  const choices = groups.filter((item) => !isSystemGroup(item));
-  const [name, setName] = useState(choice?.name ?? "");
-  const [chosen, setChosen] = useState(choice?.group ?? "");
+  const choices = chooseGroup
+    ? groups.filter((item) => !isSystemGroup(item))
+    : [];
+  const [name, setName] = useState(chooseGroup ? props.name : "");
+  const [chosen, setChosen] = useState(
+    () =>
+      choices.find((item) => item.name === group)?.name ??
+      choices[0]?.name ??
+      "",
+  );
   // The new group's name while one is named in place of a choice. With no
   // groups to choose from, the form starts there.
   const [newGroup, setNewGroup] = useState<string | null>(
-    choice && choices.length === 0 ? "" : null,
+    chooseGroup && choices.length === 0 ? "" : null,
   );
   const [error, setError] = useState<{
     field: "name" | "group" | "form";
@@ -172,19 +190,20 @@ function NameForm({
   // Focus follows the switch between the group list and a new group's
   // name, but stays on the category's name as the form opens.
   const switching = useRef(false);
-  const listRef = useCallback((input: HTMLInputElement | null) => {
+  const focusOnSwitch = useCallback((input: HTMLInputElement | null) => {
     if (!input || !switching.current) return;
     switching.current = false;
     input.focus();
   }, []);
-  const newGroupRef = useCallback((input: HTMLInputElement | null) => {
-    groupRef.current = input;
-    if (!input || !switching.current) return;
-    switching.current = false;
-    input.focus();
-  }, []);
+  const newGroupRef = useCallback(
+    (input: HTMLInputElement | null) => {
+      groupRef.current = input;
+      focusOnSwitch(input);
+    },
+    [focusOnSwitch],
+  );
   // Where the category goes; empty for a form that adds a group.
-  const target = choice ? (newGroup?.trim() ?? chosen) : (group ?? "");
+  const target = chooseGroup ? (newGroup?.trim() ?? chosen) : (group ?? "");
 
   const fail = (field: "name" | "group", message: string) => {
     setError({ field, message });
@@ -193,62 +212,44 @@ function NameForm({
 
   const submit = () => {
     const trimmed = name.trim();
-    const same = (one: string, other: string) =>
-      one.toLowerCase() === other.toLowerCase();
-    let command: Command;
-    let summary: string;
-    let added: Added;
-    let category: NewCategory | undefined;
-    if (choice ?? group) {
-      if (newGroup !== null) {
-        if (!target) return fail("group", "Enter a name for the group.");
-        const duplicate = groups.find((item) => same(item.name, target));
-        if (duplicate)
-          return fail(
-            "group",
-            `You already have a group called ${duplicate.name}.`,
-          );
-      }
-      if (!trimmed) return fail("name", "Enter a name for the category.");
-      const duplicate = groups
-        .find((item) => item.name === target)
-        ?.categories.find((item) => same(item.name, trimmed));
-      if (duplicate)
-        return fail("name", `${target} already has ${duplicate.name}.`);
-      const categoryId = newId();
-      // A group the plan doesn't have yet is made with its first category.
-      command = {
+    if (!props.chooseGroup && !group) {
+      const problem = groupNameError(groups, trimmed);
+      if (problem) return fail("name", problem);
+      const blocked = send(
+        { type: "group.add", id: newId(), name: trimmed },
+        `Added the ${trimmed} group`,
+      );
+      if (blocked) setError({ field: "form", message: blocked });
+      else props.onAdded({ type: "group", name: trimmed });
+      return;
+    }
+
+    if (newGroup !== null) {
+      const problem = groupNameError(groups, target);
+      if (problem) return fail("group", problem);
+    }
+    const problem = categoryNameError(groups, target, trimmed);
+    if (problem) return fail("name", problem);
+    const category = { id: newId(), name: trimmed, group: target };
+    // A group the plan doesn't have yet is made with its first category.
+    const blocked = send(
+      {
         type: "category.add",
         id: newId(),
-        categoryId,
+        categoryId: category.id,
         name: trimmed,
         group: target,
-      };
-      summary =
-        newGroup !== null
-          ? `Added the ${target} group with ${trimmed}`
-          : `Added ${trimmed} to ${target}`;
-      added = { type: "category", id: categoryId };
-      category = { id: categoryId, name: trimmed, group: target };
-    } else {
-      if (!trimmed) return fail("name", "Enter a name for the group.");
-      const duplicate = groups.find((item) => same(item.name, trimmed));
-      if (duplicate)
-        return fail(
-          "name",
-          `You already have a group called ${duplicate.name}.`,
-        );
-      command = { type: "group.add", id: newId(), name: trimmed };
-      summary = `Added the ${trimmed} group`;
-      added = { type: "group", name: trimmed };
-    }
-    const blocked = send(
-      command,
-      summary,
-      category && onSettled && ((saved) => onSettled(category, saved)),
+      },
+      newGroup !== null
+        ? `Added the ${target} group with ${trimmed}`
+        : `Added ${trimmed} to ${target}`,
+      props.chooseGroup
+        ? (saved) => props.onSettled(category, saved)
+        : undefined,
     );
     if (blocked) setError({ field: "form", message: blocked });
-    else onAdded(added, category);
+    else if (props.chooseGroup) props.onAdded(category);
+    else props.onAdded({ type: "category", id: category.id });
   };
 
   return (
@@ -265,13 +266,13 @@ function NameForm({
     >
       <div className={styles.fieldSlot}>
         <Field
-          label={(choice ?? group) ? "Category name" : "Group name"}
+          label={chooseGroup || group ? "Category name" : "Group name"}
           error={error?.field === "name" ? error.message : undefined}
         >
           <TextInput
             inputRef={inputRef}
-            maxLength={MAX_LENGTH}
-            placeholder={(choice ?? group) ? "Groceries" : "Bills"}
+            maxLength={MAX_NAME_LENGTH}
+            placeholder={chooseGroup || group ? "Groceries" : "Bills"}
             value={name}
             onChange={(next) => {
               setName(next);
@@ -280,12 +281,12 @@ function NameForm({
           />
         </Field>
       </div>
-      {choice && (
+      {chooseGroup && (
         <div className={styles.fieldSlot}>
           {newGroup === null ? (
             <Field label="Category group">
               <SearchList
-                inputRef={listRef}
+                inputRef={focusOnSwitch}
                 value={chosen}
                 onChange={(next) => {
                   setChosen(next);
@@ -312,7 +313,7 @@ function NameForm({
             >
               <TextInput
                 inputRef={newGroupRef}
-                maxLength={MAX_LENGTH}
+                maxLength={MAX_NAME_LENGTH}
                 placeholder="Bills"
                 value={newGroup}
                 onChange={(next) => {
@@ -346,7 +347,7 @@ function NameForm({
           Cancel
         </Button>
         <Button variant="primary" size="sm" type="submit">
-          {!(choice ?? group)
+          {!(chooseGroup || group)
             ? "Add category group"
             : newGroup !== null
               ? "Add group and category"
@@ -381,10 +382,6 @@ export function NewCategoryPopover({
   children: ReactElement;
 }) {
   const added = useRef<NewCategory | null>(null);
-  const { groups } = useShellData();
-  const choices = groups.filter((item) => !isSystemGroup(item));
-  const start =
-    choices.find((item) => item.name === group)?.name ?? choices[0]?.name;
   return (
     <Popover
       label="Add a category"
@@ -407,9 +404,10 @@ export function NewCategoryPopover({
       >
         {/* With no group yet, the form starts on naming one. */}
         <NameForm
-          choice={{ name, group: start ?? "" }}
-          onAdded={(_, category) => {
-            if (!category) return;
+          chooseGroup
+          name={name}
+          group={group}
+          onAdded={(category) => {
             added.current = category;
             onAdded(category);
             onOpenChange(false);

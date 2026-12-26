@@ -2,7 +2,6 @@ import { z } from "zod";
 import {
   budgetShape,
   payeeMemorySchema,
-  storedIdentifier,
   targetSchema,
   transactionHistorySchema,
   transactionSchema,
@@ -17,6 +16,7 @@ import {
   partnerRequestSchema,
   partnerSettlementSchema,
 } from "./partner-settlements";
+import { storedIdentifier } from "./shared-ledger";
 import type { TableName, WireRow } from "./rows";
 
 // What each row table's data holds, read as strictly as the engine reads
@@ -25,28 +25,27 @@ import type { TableName, WireRow } from "./rows";
 // owner's personal budget, or the household for shared rows.
 
 const budget = budgetShape.shape;
-const element = <T extends z.ZodTypeAny>(array: z.ZodArray<T>) => array.element;
 const owned = { userId: storedIdentifier };
 const sort = { sort: z.number().int() };
 const sequence = z.number().int().nonnegative();
 const cents = z.number().int().safe();
 
-const loan = element(budget.loans);
+const loan = budget.loans.element;
 export const rowDataSchemas = {
   member: z.object({ ...owned, ...sort, name: z.string() }),
   budgetSettings: budget.settings.extend({
     ...owned,
     startMonth: budget.startMonth,
   }),
-  account: element(budget.accounts).extend({ ...owned, ...sort }),
+  account: budget.accounts.element.extend({ ...owned, ...sort }),
   categoryGroup: z.object({ ...owned, ...sort, name: z.string() }),
-  category: element(budget.categories)
+  category: budget.categories.element
     .omit({ target: true })
     .extend({ ...owned, ...sort }),
   target: z
     .object({ ...owned, categoryId: storedIdentifier })
     .and(targetSchema),
-  assignment: element(budget.assignments).extend({ ...owned, ...sort }),
+  assignment: budget.assignments.element.extend({ ...owned, ...sort }),
   expectedIncome: z.object({
     ...owned,
     month: budget.startMonth,
@@ -55,7 +54,7 @@ export const rowDataSchemas = {
   transaction: transactionSchema
     .omit({ history: true, lines: true })
     .extend({ ...owned, ...sort }),
-  transactionLine: element(transactionSchema.shape.lines.unwrap()).extend({
+  transactionLine: transactionSchema.shape.lines.unwrap().element.extend({
     ...owned,
     ...sort,
     transactionId: storedIdentifier,
@@ -68,12 +67,12 @@ export const rowDataSchemas = {
   loan: loan
     .omit({ rates: true, payments: true })
     .extend({ ...owned, ...sort }),
-  loanRate: element(loan.shape.rates).extend({
+  loanRate: loan.shape.rates.element.extend({
     ...owned,
     loanId: storedIdentifier,
     sequence,
   }),
-  loanPayment: element(loan.shape.payments).extend({
+  loanPayment: loan.shape.payments.element.extend({
     ...owned,
     ...sort,
     loanId: storedIdentifier,

@@ -150,10 +150,11 @@ void test("opening snapshot excludes posted baseline, retains same-day new activ
   )!;
   assert.equal(successor.id, initialRecord("pending-before").id);
   assert.equal(bankImportEligibility(mapping, successor), "eligible");
-  assert.equal(
-    bankImportEligibility(mapping, next.records.at(-1)!),
-    "eligible",
+  const later = next.records.find(
+    (record) => record.current.providerTransactionId === "later-today",
   );
+  assert.ok(later);
+  assert.equal(bankImportEligibility(mapping, later), "eligible");
   assert.equal(
     applyTransactionSync(
       next.records,
@@ -293,15 +294,18 @@ void test("opening snapshots quarantine uncertain pending matches while normal p
     },
     "connection",
   );
-  const ambiguousSuccessor = next.records.find(
-    (item) => item.id === uncertain.id,
-  )!;
-  const normalSuccessor = next.records.find((item) => item.id === normal.id)!;
-  assert.equal(
-    bankImportEligibility(mapping, ambiguousSuccessor),
-    "opening_snapshot_changed",
-  );
-  assert.equal(bankImportEligibility(mapping, normalSuccessor), "eligible");
+  for (const [prior, id, eligibility] of [
+    [uncertain, "ambiguous-successor", "opening_snapshot_changed"],
+    [normal, "normal-successor", "eligible"],
+  ] as const) {
+    const successor = next.records.find(
+      (item) => item.current.providerTransactionId === id,
+    );
+    assert.ok(successor);
+    assert.equal(successor.id, prior.id);
+    assert.equal(successor.current.pending, false);
+    assert.equal(bankImportEligibility(mapping, successor), eligibility);
+  }
 });
 
 void test("a pending record with conflicting identity is quarantined even when saved review evidence is unavailable", () => {

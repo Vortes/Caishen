@@ -110,25 +110,23 @@ void test("a failed cancellation retries only the email that still needs cancell
   const h = await fixture(t);
   await h.store("first");
   await h.store("second");
-  const accepted = new Set<string>();
-  let fail = true;
+  const attempts: string[] = [];
   const cancel = async (id: string) => {
-    if (id === "email_second" && fail)
-      throw new Error("private provider failure");
-    assert.ok(
-      !accepted.has(id),
-      "an acknowledged cancellation is not repeated",
-    );
-    accepted.add(id);
+    attempts.push(id);
+    if (attempts.length === 2) throw new Error("private provider failure");
     return { id };
   };
   await assert.rejects(
     cancelScheduledDailyReviews(db, h.userId, now, cancel, h.send),
     { message: "Queued daily email could not be canceled. Retry the request." },
   );
-  fail = false;
-  await cancelScheduledDailyReviews(db, h.userId, now, cancel, h.send);
-  assert.deepEqual([...accepted].sort(), ["email_first", "email_second"]);
+  assert.deepEqual([...attempts].sort(), ["email_first", "email_second"]);
+  const failed = attempts[1]!;
+  assert.deepEqual(
+    await cancelScheduledDailyReviews(db, h.userId, now, cancel, h.send),
+    { canceled: 1 },
+  );
+  assert.deepEqual(attempts.slice(2), [failed]);
   assert.deepEqual(
     await cancelScheduledDailyReviews(db, h.userId, now, cancel, h.send),
     { canceled: 0 },

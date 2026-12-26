@@ -1,6 +1,3 @@
-/* Reflect spending reports. Surface, text, and series tokens come from the
-   shell root (shell.module.css), so both themes apply here unchanged. */
-
 /* ---------- Filter bar ---------- */
 
 .filters {
@@ -9,7 +6,6 @@
   gap: 6px;
   min-width: 0;
 }
-/* A narrowed filter reads as on, like a pressed control. */
 /* ‹ date › as one control, like YNAB's month stepper. */
 .stepper {
   display: flex;
@@ -162,6 +158,7 @@
   min-width: 0;
 }
 .crumbs button {
+  position: relative;
   height: var(--size-control-xs);
   padding: 0 6px;
   margin: 0 -6px;
@@ -169,6 +166,11 @@
   border-radius: 6px;
   background: transparent;
   color: var(--text-tertiary);
+}
+.crumbs button::before {
+  content: "";
+  position: absolute;
+  inset: -8px 0;
 }
 .crumbs button:hover {
   background: var(--surface-hover);
@@ -218,13 +220,6 @@
   padding: 0 52px;
   text-align: center;
   pointer-events: none;
-}
-.donutCenter strong {
-  color: var(--text-primary);
-  font-size: var(--type-figure);
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
 }
 /* The skeleton's ring, under the chart while its slices sweep in. */
 .ringUnder {
@@ -442,7 +437,8 @@ button.sliceColumns:hover {
   font-weight: 500;
 }
 /* The same figure step as the inspector cards. */
-.headline strong {
+.headline strong,
+.donutCenter strong {
   color: var(--text-primary);
   font-size: var(--type-figure);
   font-weight: 600;
@@ -485,7 +481,7 @@ button.sliceColumns:hover {
 .listName {
   display: flex;
   align-items: center;
-  gap: 6px;
+  padding-inline-end: 19px;
   min-width: 0;
   color: var(--text-primary);
 }
@@ -548,13 +544,6 @@ button.sliceColumns:hover {
     grid-template-columns: 64px minmax(0, 1fr) 104px;
   }
 }
-.drillIcon {
-  flex: none;
-  margin-left: auto;
-  color: var(--text-tertiary);
-  opacity: 0;
-  transition: opacity 150ms;
-}
 /* Space between the report's tables, so each header reads as its own. */
 .section {
   margin-top: 24px;
@@ -580,14 +569,5 @@ button.sliceColumns:hover {
   .check,
   .preset {
     min-height: 44px;
-  }
-  .textAction {
-    min-height: 44px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .drillIcon {
-    transition: none;
   }
 }

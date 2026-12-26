@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeftIcon, CheckIcon, ChevronRightIcon } from "lucide-react";
+import { formatMoney } from "~/components/budget/format";
 import { Button } from "~/components/ui/button";
 import { Card } from "~/components/ui/card";
 import { Field } from "~/components/ui/field";
@@ -28,9 +29,13 @@ export type BudgetBasics = {
   timezone: string;
   emailEnabled: boolean;
 };
-export type SetupStage = "basics" | "categories" | "accounts" | "ready";
-const steps = ["Your budget", "Categories", "Accounts", "Ready"];
-const stages: SetupStage[] = ["basics", "categories", "accounts", "ready"];
+export const setupSteps = [
+  { key: "basics", label: "Your budget" },
+  { key: "categories", label: "Categories" },
+  { key: "accounts", label: "Accounts" },
+  { key: "ready", label: "Ready" },
+] as const;
+export type SetupStage = (typeof setupSteps)[number]["key"];
 
 export function GuidedOnboarding({
   onCreate,
@@ -45,12 +50,12 @@ export function GuidedOnboarding({
   email,
   initialName = "",
   onSignOut,
+  signOutError,
   initialDraft = initialCategories,
   onDraftChange,
 }: {
   onCreate: (input: BudgetBasics) => Promise<void>;
   onCategories: (groups: Group[]) => Promise<void>;
-  // Who sent the invitation this setup accepts.
   invitedBy?: string;
   accounts: ReactNode;
   readyToAssign: number;
@@ -61,6 +66,7 @@ export function GuidedOnboarding({
   email?: string;
   initialName?: string;
   onSignOut?: () => void;
+  signOutError?: string;
   initialDraft?: CategoryDraft;
   onDraftChange?: (draft: CategoryDraft) => void;
 }) {
@@ -105,27 +111,31 @@ export function GuidedOnboarding({
       setBusy(false);
     }
   };
-  const groups = categoriesFor(draft.answers).map((group) => ({
-    ...group,
-    categories: group.categories.filter(
-      (category) => !draft.unchecked.includes(category),
-    ),
-  }));
+  const updateDraft = (change: Partial<CategoryDraft>) => {
+    const next = { ...draft, ...change };
+    setDraft(next);
+    onDraftChange?.(next);
+  };
+  const groups = categoriesFor(draft.answers);
   if (draft.custom.length)
-    groups.push({
-      name: "Your own",
-      categories: draft.custom.filter(
-        (category) => !draft.unchecked.includes(category),
-      ),
-    });
-  const step = stages.indexOf(stage);
+    groups.push({ name: "Your own", categories: draft.custom });
+  const saveCategories = () =>
+    onCategories(
+      groups.map((group) => ({
+        ...group,
+        categories: group.categories.filter(
+          (category) => !draft.unchecked.includes(category),
+        ),
+      })),
+    );
+  const step = setupSteps.findIndex(({ key }) => key === stage);
   return (
     <EntryPage>
       <div className={styles.frame}>
         <header className={styles.header}>
           <Brand />
           <span className={styles.account}>
-            {email}
+            {signOutError ? <span role="alert">{signOutError}</span> : email}
             {onSignOut && (
               <Button size="sm" variant="quiet" onClick={onSignOut}>
                 Sign out
@@ -135,9 +145,9 @@ export function GuidedOnboarding({
         </header>
         <main className={styles.main}>
           <ol className={styles.stepper} aria-label="Budget setup">
-            {steps.map((label, index) => (
+            {setupSteps.map(({ key, label }, index) => (
               <li
-                key={label}
+                key={key}
                 data-state={
                   index === step ? "current" : index < step ? "done" : undefined
                 }
@@ -247,11 +257,7 @@ export function GuidedOnboarding({
             {stage === "categories" && !reviewing && (
               <CategoryQuestions
                 flow={draft}
-                update={(change) => {
-                  const next = { ...draft, ...change };
-                  setDraft(next);
-                  onDraftChange?.(next);
-                }}
+                update={updateDraft}
                 answered={answered}
                 onAnswered={setAnswered}
                 onDone={() => review(true)}
@@ -262,11 +268,8 @@ export function GuidedOnboarding({
               <div className={styles.reveal}>
                 <CategoryReview
                   flow={draft}
-                  update={(change) => {
-                    const next = { ...draft, ...change };
-                    setDraft(next);
-                    onDraftChange?.(next);
-                  }}
+                  groups={groups}
+                  update={updateDraft}
                 />
                 {error && (
                   <p className={batch.error} role="alert">
@@ -287,9 +290,7 @@ export function GuidedOnboarding({
                   <Button
                     variant="primary"
                     disabled={busy}
-                    onClick={() =>
-                      void submit(() => onCategories(groups), "accounts")
-                    }
+                    onClick={() => void submit(saveCategories, "accounts")}
                   >
                     {busy ? "Saving categories…" : "Continue"}
                   </Button>
@@ -328,10 +329,7 @@ export function GuidedOnboarding({
                   <div className={styles.figure}>
                     <span className={batch.fieldLabel}>Ready to Assign</span>
                     <strong data-empty={readyToAssign === 0 || undefined}>
-                      {new Intl.NumberFormat("en-US", {
-                        style: "currency",
-                        currency: "USD",
-                      }).format(readyToAssign / 100)}
+                      {formatMoney(readyToAssign)}
                     </strong>
                   </div>
                 </Card>

@@ -112,8 +112,9 @@ export default function PrivacyPage() {
         <p>
           When you invite someone by email, the invitation holds the address you
           typed, your name, and your handwritten signature. It lasts seven days.
-          We delete it as soon as it is accepted, cancelled, replaced, or
-          expired.
+          Once an invitation is accepted, cancelled, replaced, or expired, it
+          can no longer be used to join. Our daily cleanup deletes those
+          invitations, including the email addresses and signatures.
         </p>
       </section>
       <section>

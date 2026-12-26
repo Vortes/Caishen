@@ -11,6 +11,7 @@ import { Popover } from "~/components/ui/popover";
 import type { Command } from "~/domain/engine";
 import { reviewImportsBeforeReconciliation } from "~/domain/bank-import-balances";
 import { money, type Account } from "./model";
+import { useHoldOpen } from "./use-hold-open";
 import { useShellData } from "./shell-data";
 import styles from "./reconcile.module.css";
 import { PopoverSteps } from "./popover-steps";
@@ -50,7 +51,7 @@ export function ReconcilePopover({
 }) {
   const [open, setOpen] = useState(false);
   const { holdOpen } = reconciling;
-  useEffect(() => (open ? holdOpen() : undefined), [open, holdOpen]);
+  useHoldOpen(open, holdOpen);
   return (
     <Popover
       label={`Reconcile ${account.name}`}
@@ -173,7 +174,6 @@ function ReconcileForm({
   );
 }
 
-// The simple form, like YNAB's: one field for the bank's figure.
 function EnterBalance({
   text,
   onChange,
@@ -198,7 +198,6 @@ function EnterBalance({
   );
 }
 
-// The bank's cleared balance over Caishen's, joined by whether they agree.
 function Comparison({
   account,
   bank,
@@ -229,7 +228,6 @@ function Comparison({
             <span>Bank’s cleared balance</span>
           </div>
         </div>
-        {/* Where the rows meet: whether the two balances agree. */}
         <span className={styles.join} aria-hidden>
           {state === "matched" ? (
             <CheckIcon size={13} strokeWidth={3} />
@@ -300,7 +298,6 @@ function Actions({
         </Button>
       </div>
     );
-  // Asking, Yes is the expected answer.
   return (
     <div className={styles.actions}>
       <Button variant="primary" type="submit" autoFocus={step === "ask"}>

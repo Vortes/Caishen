@@ -1,6 +1,6 @@
 import type { Budget } from "./engine";
 import {
-  importEligibilityIssue,
+  isWaitingImport,
   matchesManualImport,
   type ImportEligibility,
 } from "./register-entry";
@@ -33,31 +33,22 @@ export function balanceImports(
   cutoff: string,
 ) {
   return imports.filter((item) => {
+    if (item.pending || item.date > cutoff || !isWaitingImport(item))
+      return false;
     const account = budget.accounts.find(({ id }) => id === item.accountId);
+    if (account?.kind !== "cash" && account?.kind !== "credit") return false;
     const providerIds = new Set(
       item.history.flatMap((entry) => [
         entry.before?.providerTransactionId,
         entry.after?.providerTransactionId,
       ]),
     );
-    const recorded = budget.transactions.some(
+    return !budget.transactions.some(
       (transaction) =>
         transaction.accountId === item.accountId &&
         ((transaction.providerId !== undefined &&
           providerIds.has(transaction.providerId)) ||
           matchesManualImport(transaction, item)),
-    );
-    return (
-      (account?.kind === "cash" || account?.kind === "credit") &&
-      !importEligibilityIssue(item.eligibility) &&
-      !item.transactionId &&
-      !item.removed &&
-      !item.pending &&
-      !item.needsMatchReview &&
-      !item.quarantined &&
-      !item.error &&
-      !recorded &&
-      item.date <= cutoff
     );
   });
 }

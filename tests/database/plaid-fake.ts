@@ -92,6 +92,20 @@ export function transactionsSyncResponse(page: Body = {}) {
   };
 }
 
+function plaidItem() {
+  return {
+    item_id: "fake-item",
+    institution_id: "ins_fake",
+    webhook: null,
+    error: null,
+    available_products: [],
+    billed_products: ["transactions"],
+    products: ["transactions"],
+    consent_expiration_time: null,
+    update_type: "background",
+  };
+}
+
 /** /accounts/get for an Item at one institution. */
 export function accountsGetResponse(
   accounts: ReturnType<typeof plaidAccount>[] = [],
@@ -103,16 +117,8 @@ export function accountsGetResponse(
   return {
     accounts,
     item: {
-      item_id: "fake-item",
-      institution_id: "ins_fake",
+      ...plaidItem(),
       institution_name: "Fake Bank",
-      webhook: null,
-      error: null,
-      available_products: [],
-      billed_products: ["transactions"],
-      products: ["transactions"],
-      consent_expiration_time: null,
-      update_type: "background",
       ...item,
     },
   };
@@ -129,15 +135,9 @@ export function itemGetResponse(
 ) {
   return {
     item: {
-      item_id: "fake-item",
-      institution_id: "ins_fake",
-      webhook: null,
+      ...plaidItem(),
       error: health.error ?? null,
-      available_products: [],
-      billed_products: ["transactions"],
-      products: ["transactions"],
       consent_expiration_time: health.consent_expiration_time ?? null,
-      update_type: "background",
     },
     status: {
       transactions: {
@@ -197,14 +197,14 @@ export function mockPlaid(
         path: url.pathname,
         body: JSON.parse(init?.body as string) as Body,
       };
-      requests.push(request);
+      const sequence = requests.push(request);
       const handler = handlers[request.path];
       if (!handler)
         throw new Error(`Unexpected Plaid request: ${request.path}`);
       const answer = await handler(request);
       if (answer instanceof Response) return answer;
       return Response.json({
-        request_id: `fake-${request.path.slice(1).replaceAll("/", "-")}-${requests.length}`,
+        request_id: `fake-${request.path.slice(1).replaceAll("/", "-")}-${sequence}`,
         ...answer,
       });
     },
@@ -213,5 +213,9 @@ export function mockPlaid(
 }
 
 /** The access token a request to Plaid names. */
-export const accessToken = (request: PlaidRequest) =>
-  request.body.access_token as string;
+export function accessToken(request: PlaidRequest) {
+  const token = request.body.access_token;
+  if (typeof token !== "string" || !token)
+    throw new Error(`Missing access_token for ${request.path}`);
+  return token;
+}

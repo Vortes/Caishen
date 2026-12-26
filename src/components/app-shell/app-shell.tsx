@@ -17,7 +17,7 @@ import {
   type ReactNode,
 } from "react";
 import { useMediaQuery } from "~/components/shared/use-media-query";
-import { AccountSummary, SearchField } from "./account";
+import { AccountSummary, isTyping, SearchField } from "./account";
 import type { Reconciling } from "./reconcile";
 import {
   AddCategoryProvider,
@@ -30,7 +30,9 @@ import { ProfileSettings } from "~/components/settings/profile";
 import { Inspector } from "./inspector";
 import { MonthNav } from "./month-picker";
 import { findPalette, paletteVars } from "./palettes";
-import { isCounterparty, type Category, type ShellData } from "./model";
+import { isCounterparty } from "~/domain/engine";
+import { isPartnerLedger } from "~/domain/partner-ledger";
+import type { Category, ShellData } from "./model";
 import { MoveMoneyProvider, type MoveMoney } from "./move-money";
 import { TargetEditingProvider, type TargetEditing } from "./target-editor";
 import { PlanViews } from "./plan-views";
@@ -51,7 +53,6 @@ import { usePanelLimits } from "./panel-widths";
 import { usePanel, type PanelState } from "./use-panel";
 import { LoansView, PlanView, RegisterView } from "./views";
 import type { Way } from "~/components/ui/action-bar";
-import { owesBothWays } from "./people";
 import {
   PersonFilters,
   PersonRegister,
@@ -98,6 +99,20 @@ export const settingsTitles: Record<SettingsPage, string> = {
   people: "People",
 };
 
+export function SettingsHeading({ page }: { page: SettingsPage }) {
+  return (
+    <div className={styles.titleGroup}>
+      <span className={styles.crumb}>Settings</span>
+      <ChevronRightIcon
+        size={12}
+        className={styles.crumbSeparator}
+        aria-hidden
+      />
+      <h1 className={styles.headerTitle}>{settingsTitles[page]}</h1>
+    </div>
+  );
+}
+
 // A panel nobody has resized fills the window's cap; a resized one keeps its
 // width up to the cap. Resetting a panel saves the default width, which reads
 // as never resized.
@@ -117,14 +132,6 @@ function keepSavedWidth(
     width: next.width === shown ? saved.width : next.width,
     collapsed: next.collapsed,
   };
-}
-
-function isTyping(target: EventTarget | null) {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable ||
-      ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
-  );
 }
 
 export function AppShell({
@@ -147,18 +154,13 @@ export function AppShell({
   targetEditing: TargetEditing;
   // Returns why the rename can't run yet, or null once it's sent.
   renameBudget: (name: string) => string | null;
-  updatePreferences?: UpdatePreferences;
+  updatePreferences: UpdatePreferences;
   reconciling: Reconciling;
   // Dialogs and the ToastRegion, rendered inside the themed root.
   overlays: ReactNode;
 }) {
   const { accounts } = data;
-  const rootRef = useRef<HTMLDivElement | null>(null);
   const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null);
-  const attachRoot = useCallback((element: HTMLDivElement | null) => {
-    rootRef.current = element;
-    setRootElement(element);
-  }, []);
   // The shell mounts on the client once the budget arrives, so it starts
   // from the saved layout the loading skeleton already showed.
   const [settings, setSettings] = useState<Settings>(readSettings);
@@ -250,7 +252,7 @@ export function AppShell({
     side: PersonSide;
   } | null>(null);
   const personSide =
-    account && owesBothWays(account) && narrowed?.accountId === account.id
+    account && isPartnerLedger(account) && narrowed?.accountId === account.id
       ? narrowed.side
       : null;
   // Transient selections and filters belong to the address they were opened on.
@@ -337,10 +339,16 @@ export function AppShell({
     const show = (list: HTMLElement, hideAfter: number | null) => {
       list.dataset.scrolling = "";
       window.clearTimeout(timers.get(list));
-      if (hideAfter === null) return;
+      if (hideAfter === null) {
+        timers.delete(list);
+        return;
+      }
       timers.set(
         list,
-        window.setTimeout(() => delete list.dataset.scrolling, hideAfter),
+        window.setTimeout(() => {
+          timers.delete(list);
+          delete list.dataset.scrolling;
+        }, hideAfter),
       );
     };
     const onScroll = (event: Event) => {
@@ -372,7 +380,12 @@ export function AppShell({
   }, [rootElement]);
 
   useEffect(() => {
-    if (ready) localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    if (!ready) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // With storage blocked, layout changes still apply to this tab.
+    }
   }, [settings, ready]);
 
   // The window width caps the panels. A saved width above the cap shows at
@@ -505,7 +518,6 @@ export function AppShell({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    sidebar,
     toggleSidebar,
     dismissPeek,
     inspector,
@@ -517,13 +529,12 @@ export function AppShell({
     recordable,
     path,
     entry,
-    selectedId,
     settingsOpen,
     closeSettings,
   ]);
 
   const navigateTo = (href: string) => {
-    if (entry.holdForDraft()) return;
+    if (entry.holdForDraft()) return false;
     setCameFrom(null);
     if (`${window.location.pathname}${window.location.search}` !== href)
       window.history.pushState(null, "", href);
@@ -534,6 +545,7 @@ export function AppShell({
         inspector: next?.type === "loans" && Boolean(next.loanId),
       });
     dismissPeek();
+    return true;
   };
 
   const hrefFor = (next: Screen) => {
@@ -545,7 +557,7 @@ export function AppShell({
     const address = new URL(hrefFor(next), window.location.origin);
     if (id) address.searchParams.set("transaction", id);
     if (month) address.searchParams.set("month", month);
-    navigateTo(`${address.pathname}${address.search}`);
+    return navigateTo(`${address.pathname}${address.search}`);
   };
 
   const setRegisterFilter = (
@@ -569,14 +581,13 @@ export function AppShell({
     transaction: { id: string; accountId: string; date: string },
     from?: Category,
   ) => {
-    if (entry.holdForDraft()) return;
     const plan = `${window.location.pathname}${window.location.search}`;
-    navigate(
+    const opened = navigate(
       { type: "register", accountId: transaction.accountId },
       transaction.id,
       transaction.date.slice(0, 7),
     );
-    if (from)
+    if (opened && from)
       setCameFrom({
         href: plan,
         accountId: transaction.accountId,
@@ -595,8 +606,7 @@ export function AppShell({
           name: cameFrom.name,
           label: `Back to ${cameFrom.name} in the plan`,
           onGo: () => {
-            if (entry.holdForDraft()) return;
-            navigateTo(cameFrom.href);
+            if (!navigateTo(cameFrom.href)) return;
             setRevealed({ type: "category", id: cameFrom.categoryId });
             returnTo.current = cameFrom.categoryId;
           },
@@ -644,7 +654,11 @@ export function AppShell({
 
   // Run from settings, so they stay open over the restored shell.
   const reset = () => {
-    localStorage.removeItem(STORAGE_KEY);
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Reset this tab even when the saved settings are inaccessible.
+    }
     switchColors(defaults);
     setSelectedId(null);
     setChecked([]);
@@ -658,12 +672,11 @@ export function AppShell({
   // Flip colors in one frame instead of letting each control run its own
   // color transition.
   const switchColors = (change: Partial<Settings>) => {
-    const root = rootRef.current;
-    if (root) root.dataset.switching = "";
+    if (rootElement) rootElement.dataset.switching = "";
     setSettings((value) => ({ ...value, ...change }));
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
-        if (root) delete root.dataset.switching;
+        if (rootElement) delete rootElement.dataset.switching;
       }),
     );
   };
@@ -713,14 +726,13 @@ export function AppShell({
         targetEditing={targetEditing}
       >
         <div
-          ref={attachRoot}
+          ref={setRootElement}
           className={styles.root}
           data-theme={settings.theme}
           data-palette={palette?.name}
           style={palette ? paletteVars(palette) : undefined}
           data-ready={ready || undefined}
           data-narrow={narrow || undefined}
-          data-has-selection={(register && checked.length > 0) || undefined}
           data-dragging={sidebar.dragging || inspector.dragging || undefined}
           data-peekable={peekable || undefined}
         >
@@ -779,7 +791,6 @@ export function AppShell({
               <div
                 className={styles.scrim}
                 data-scrim
-                data-testid="drawer-backdrop"
                 aria-hidden
                 onClick={() => setDrawer({ sidebar: false, inspector: false })}
               />
@@ -822,17 +833,7 @@ export function AppShell({
                     </div>
                   </div>
                   {settingsOpen ? (
-                    <div className={styles.titleGroup}>
-                      <span className={styles.crumb}>Settings</span>
-                      <ChevronRightIcon
-                        size={12}
-                        className={styles.crumbSeparator}
-                        aria-hidden
-                      />
-                      <h1 className={styles.headerTitle}>
-                        {settingsTitles[settingsPage]}
-                      </h1>
-                    </div>
+                    <SettingsHeading page={settingsPage} />
                   ) : (
                     <HeaderTitle screen={screen} accountName={account?.name} />
                   )}
@@ -898,7 +899,7 @@ export function AppShell({
                           }}
                         />
                       )}
-                      {account && owesBothWays(account) && (
+                      {account && isPartnerLedger(account) && (
                         <PersonFilters
                           value={personSide}
                           onChange={(next) => {
@@ -1160,8 +1161,6 @@ function AddTransactionTooltip({
 // What the shell needs to add a category; it shows the category itself.
 export type CategoryAdder = Omit<AddCategory, "reveal">;
 
-// The shell's real actions: moving money, adding category groups and
-// categories, entering transactions, and editing targets.
 function ActionProviders({
   moveMoney,
   addCategory,

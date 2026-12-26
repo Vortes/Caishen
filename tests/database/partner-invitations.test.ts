@@ -2,13 +2,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { after } from "node:test";
 import { PrismaClient } from "../../src/generated/prisma";
-import { createCaller } from "../../src/server/api/root";
-import { ObservedRevision } from "../../src/server/api/trpc";
 import {
-  CLIENT_FORMAT,
-  CLIENT_FORMAT_HEADER,
-} from "../../src/domain/client-format";
-import { invitationFrom } from "./fixtures";
+  createDatabaseCaller as createCaller,
+  invitationFrom,
+} from "./fixtures";
+import { commandHash } from "../../src/server/services/safety";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
 
 assertDevelopmentDatabase(process.env);
@@ -77,8 +75,6 @@ async function member(name: string, emails: string[]) {
   const api = createCaller({
     db,
     userId: id,
-    headers: new Headers({ [CLIENT_FORMAT_HEADER]: String(CLIENT_FORMAT) }),
-    revision: new ObservedRevision(),
     outbox: { fetch: fetcher, sender: async () => ({ name, emails }) },
   });
   await api.budget.onboard({
@@ -90,7 +86,7 @@ async function member(name: string, emails: string[]) {
     where: { clerkUserId: id },
   });
   workspaces.add(membership.workspaceId);
-  return { id, api, sent };
+  return { id, api, sent, workspaceId: membership.workspaceId };
 }
 
 const signature = [
@@ -143,7 +139,13 @@ void test("an invitation is emailed, resent with the same link, replaced by a ne
   assert.deepEqual(email!.to, ["Alex@Example.com"]);
   assert.match(email!.subject, /Jordan Lee/);
   assert.match(email!.html, /Jordan Lee/);
-  assert.ok(email!.html.includes(email!.link), "one button to the link");
+  assert.deepEqual(
+    Array.from(
+      email!.html.matchAll(/<a\b[^>]*\bhref=["']([^"']+)["']/gi),
+      (match) => match[1],
+    ),
+    [email!.link],
+  );
   assert.ok(
     email!.html.includes("https://caishen.example/invite/washi/vermilion.png"),
     "a static picture of the chosen washi",
@@ -159,6 +161,7 @@ void test("an invitation is emailed, resent with the same link, replaced by a ne
   await sender.api.budget.resendInvitation();
   const resent = sender.sent[1]!;
   assert.equal(resent.link, email!.link, "Resend sends the same link");
+  assert.ok(resent.idempotencyKey);
   assert.notEqual(resent.idempotencyKey, email!.idempotencyKey);
 
   const second = await sender.api.budget.sendInvitation({
@@ -237,13 +240,24 @@ void test("one person can send only so many invitation emails a day", async () =
 });
 
 const tokenOf = (link: string) => link.slice(link.lastIndexOf("/") + 1);
-const visitor = (userId: string | null = null) =>
-  createCaller({
-    db,
-    userId,
-    headers: new Headers({ [CLIENT_FORMAT_HEADER]: String(CLIENT_FORMAT) }),
-    revision: new ObservedRevision(),
+const visitor = (userId: string | null = null) => createCaller({ db, userId });
+
+void test("an invitation stored with a partner code and no signature cannot open as an email invitation", async () => {
+  const sender = await member("Jordan Lee", ["jordan@example.com"]);
+  const token = "CODE2026";
+  await db.partnerInvite.create({
+    data: {
+      workspaceId: sender.workspaceId,
+      createdBy: sender.id,
+      tokenHash: commandHash(token),
+      expiresAt: new Date(Date.now() + 86_400_000),
+    },
   });
+  assert.deepEqual(await visitor().budget.openInvitation({ token }), {
+    status: "invalid",
+    from: null,
+  });
+});
 
 void test("an opened link shows its invitation, or says it expired, was used, cancelled, or replaced", async () => {
   const sender = await member("Jordan Lee", ["jordan@example.com"]);
@@ -401,22 +415,19 @@ void test("signing the card joins the sender's household, and is refused when ei
     "live",
     "someone signed out still sees the card",
   );
-  await assert.rejects(
-    () => sam.api.budget.joinInvitation({ id: fullInvitation.id }),
-    { code: "BAD_REQUEST", message: /Morgan already shares a budget/ },
-  );
-  await assert.rejects(
-    () => sam.api.budget.joinInvitation({ id: goneInvitation.id }),
-    { code: "BAD_REQUEST", message: /Taylor isn’t using that budget/ },
-  );
-  assert.notEqual(
-    (
-      await db.workspaceMember.findUniqueOrThrow({
-        where: { clerkUserId: sam.id },
-      })
-    ).workspaceId,
-    household.workspaceId,
-  );
+  for (const [invitation, message] of [
+    [fullInvitation, /Morgan already shares a budget/],
+    [goneInvitation, /Taylor isn’t using that budget/],
+  ] as const) {
+    await assert.rejects(
+      () => sam.api.budget.joinInvitation({ id: invitation.id }),
+      { code: "BAD_REQUEST", message },
+    );
+    const membership = await db.workspaceMember.findUniqueOrThrow({
+      where: { clerkUserId: sam.id },
+    });
+    assert.equal(membership.workspaceId, sam.workspaceId);
+  }
 });
 
 void test("someone new accepts the invitation in the step that creates their budget", async () => {

@@ -1,40 +1,10 @@
-import type { Page } from "@playwright/test";
-import { connectPartner } from "./partner-household";
+import {
+  addJordanChecking,
+  connectPartner,
+  sharePurchase,
+} from "./partner-household";
 import { expect, shellPath, test } from "./shell-fixture";
-import { editAssigned, openRegister, saved } from "./shell-controls";
-
-// Your partner pays for something that's all yours and shares it with you,
-// so none of it needs a category in their budget.
-async function sharePurchase(
-  partner: Page,
-  date: string,
-  payee: string,
-  outflow: string,
-) {
-  await partner
-    .getByRole("button", { name: "Add transaction", exact: true })
-    .click();
-  const form = partner.getByRole("form", {
-    name: "New transaction",
-    exact: true,
-  });
-  await partner
-    .getByRole("dialog", { name: "Date calendar", exact: true })
-    .press("Escape");
-  await form.getByRole("combobox", { name: "Date", exact: true }).fill(date);
-  await form.getByLabel("Payee", { exact: true }).fill(payee);
-  await form.getByLabel("Outflow", { exact: true }).fill(outflow);
-  await form.getByRole("button", { name: /^Share/ }).click();
-  await partner
-    .getByRole("dialog", { name: "Who this is for", exact: true })
-    .getByRole("button", {
-      name: "Share all of it with Caishen E2E",
-      exact: true,
-    })
-    .click();
-  await form.getByRole("button", { name: "Save", exact: true }).click();
-  await saved(partner);
-}
+import { editAssigned, saved } from "./shell-controls";
 
 test("what's still to fund for your partner is set aside by categorizing their purchases and assigning the rest", async ({
   page,
@@ -46,20 +16,11 @@ test("what's still to fund for your partner is set aside by categorizing their p
   const identity = await connectPartner({
     page,
     budgets,
-    partnerName: "Jordan",
+    partnerFirstName: "Jordan",
   });
 
   await budgets.asPartner(identity, async (partner) => {
-    await partner
-      .getByRole("button", { name: "Add account", exact: true })
-      .click();
-    const account = partner.getByRole("form", { name: "Add account" });
-    await account.getByLabel("Account name").fill("Jordan checking");
-    await account.getByLabel("Opening balance").fill("500");
-    await account
-      .getByRole("button", { name: "Add account", exact: true })
-      .click();
-    await openRegister(partner, "Jordan checking");
+    await addJordanChecking(partner);
     await sharePurchase(partner, budget.date, "Platinum Parking", "71");
     await sharePurchase(partner, budget.date, "Trader Joe’s", "33.42");
   });

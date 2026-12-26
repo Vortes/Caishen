@@ -22,8 +22,8 @@ function BalanceAsOf({
         <DateField
           value={value}
           onChange={setValue}
-          min="2026-01-01"
-          max="2026-10-30"
+          min="2025-01-01"
+          max="2026-10-28"
           today="2026-10-30"
           compact={compact}
         />
@@ -78,11 +78,11 @@ test("a two-digit year is filled out to the full year", async () => {
   render(<BalanceAsOf />);
 
   const date = screen.getByRole("combobox", { name: "Balance as of" });
-  await user.type(date, "3/7/26");
+  await user.type(date, "3/7/25");
   await user.tab();
 
-  expect((date as HTMLInputElement).value).toBe("03/07/2026");
-  expect(screen.getByRole("status").textContent).toBe("2026-03-07");
+  expect((date as HTMLInputElement).value).toBe("03/07/2025");
+  expect(screen.getByRole("status").textContent).toBe("2025-03-07");
 });
 
 test("a day picked from the calendar becomes the date", async () => {
@@ -131,11 +131,15 @@ test("days after the latest day can't be picked", async () => {
   render(<BalanceAsOf initial="2026-10-03" />);
 
   await user.click(screen.getByRole("combobox", { name: "Balance as of" }));
-  const tomorrow = screen.getByRole("button", {
-    name: "Saturday, October 31, 2026",
+  const tooLate = screen.getByRole("button", {
+    name: "Thursday, October 29, 2026",
   });
-  await user.click(tomorrow);
+  await user.click(tooLate);
 
-  expect((tomorrow as HTMLButtonElement).disabled).toBe(true);
+  expect(tooLate).toHaveProperty("disabled", true);
   expect(screen.getByRole("status").textContent).toBe("2026-10-03");
+  await user.click(
+    screen.getByRole("button", { name: "Wednesday, October 28, 2026" }),
+  );
+  expect(screen.getByRole("status").textContent).toBe("2026-10-28");
 });

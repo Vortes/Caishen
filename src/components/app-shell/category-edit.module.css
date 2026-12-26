@@ -14,11 +14,7 @@
    hidden but for the name's button. The row keeps drawing the name; the
    button's text is clear, so nothing moves under the pointer. */
 .overlay {
-  position: absolute;
-  z-index: 1;
-  inset: 0;
   visibility: hidden;
-  pointer-events: none;
 }
 /* Reads as the name; a dotted underline on hover says it can be edited.
    Its padding hangs past the text, so the text keeps its place and the

@@ -57,12 +57,17 @@ export const protectedProcedure = t.procedure.use(async ({ ctx, next }) => {
       code: "FORBIDDEN",
       message: "This Caishen account is inactive.",
     });
-  const result = await next({ ctx: { ...ctx, userId: ctx.userId, localUser } });
+  const result = await next({ ctx: { userId: ctx.userId } });
   // Fill in the response header even on errors, unless this caller
   // cannot send it or a procedure already observed the revision.
   if (ctx.needsRevisionHeader !== false && ctx.revision.value === undefined) {
     const household = await readHouseholdRevision(ctx.db, ctx.userId).catch(
-      () => null,
+      () => {
+        console.error(
+          "Could not read the household revision for the response header.",
+        );
+        return null;
+      },
     );
     if (household) ctx.revision.observe(household.revision);
   }

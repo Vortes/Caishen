@@ -2,18 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { e2eEnvironment } from "../e2e/environment";
 
-const neon = {
-  NEON_PROJECT_ID: "calm-meadow-12345678",
-  NEON_DEVELOPMENT_BRANCH_ID: "br-still-pond-a1b2c3d4",
-  NEON_DEVELOPMENT_ENDPOINT_ID: "ep-still-pond-a1b2c3d4",
-  NEON_PRODUCTION_BRANCH_ID: "br-tall-pine-a1b2c3d4",
-};
+import {
+  neon,
+  developmentHost,
+  host,
+  pooledHost,
+  child as branch,
+} from "./neon-fixture";
 const isolated = {
   ...neon,
-  DATABASE_URL:
-    "postgresql://user:pass@ep-still-pond-a1b2c3d4-pooler.c-6.us-east-2.aws.neon.tech/neondb",
-  DATABASE_URL_UNPOOLED:
-    "postgresql://user:pass@ep-still-pond-a1b2c3d4.c-6.us-east-2.aws.neon.tech/neondb",
+  DATABASE_URL: `postgresql://user:pass@${developmentHost.replace(".c-6", "-pooler.c-6")}/neondb`,
+  DATABASE_URL_UNPOOLED: `postgresql://user:pass@${developmentHost}/neondb`,
   CLERK_SECRET_KEY: "sk_test_fixture",
   NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "pk_test_fixture",
 };
@@ -68,20 +67,11 @@ void test("E2E setup refuses live or missing Clerk keys and production environme
 });
 
 void test("E2E setup accepts a worktree branch only when Neon confirms its dev-caishen parent", () => {
-  const host = "ep-quiet-lake-a1b2c3d4.c-6.us-east-2.aws.neon.tech";
-  const pooledHost = host.replace(".c-6", "-pooler.c-6");
   const worktree = {
     ...isolated,
     DATABASE_URL: `postgresql://user:pass@${pooledHost}/neondb`,
     DATABASE_URL_UNPOOLED: `postgresql://user:pass@${host}/neondb`,
     NEON_BRANCH: "dev-worktree-db",
-  };
-  const branch = {
-    projectId: neon.NEON_PROJECT_ID,
-    hosts: [host, pooledHost],
-    branchId: "br-child-a1b2c3d4",
-    branchName: "dev-worktree-db",
-    parentId: neon.NEON_DEVELOPMENT_BRANCH_ID,
   };
   assert.equal(e2eEnvironment(worktree, () => branch).port, "3100");
   assert.throws(() =>
@@ -90,13 +80,16 @@ void test("E2E setup accepts a worktree branch only when Neon confirms its dev-c
       parentId: neon.NEON_PRODUCTION_BRANCH_ID,
     })),
   );
-  assert.throws(() =>
-    e2eEnvironment({ ...worktree, NEON_BRANCH: "production" }, () => branch),
-  );
-  assert.throws(() =>
-    e2eEnvironment(
-      { ...worktree, DATABASE_URL_UNPOOLED: undefined },
-      () => branch,
-    ),
-  );
+  let lookups = 0;
+  for (const patch of [
+    { NEON_BRANCH: "production" },
+    { DATABASE_URL_UNPOOLED: undefined },
+  ])
+    assert.throws(() =>
+      e2eEnvironment({ ...worktree, ...patch }, () => {
+        lookups++;
+        return branch;
+      }),
+    );
+  assert.equal(lookups, 0);
 });

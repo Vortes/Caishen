@@ -1,0 +1,11 @@
+{
+  "payee": "Amazon",
+  "kind": "share",
+  "userId": "jordan",
+  "payeeKey": "amazon",
+  "counterpartyShare": {
+    "accountId": "counterparty:person:mom",
+    "amount": 5000,
+    "of": 5000
+  }
+}

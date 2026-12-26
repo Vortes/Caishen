@@ -179,7 +179,7 @@ export function createSound() {
     frequency: number,
     q: number,
     smoothing = 0.03,
-  ): Voice & { band: BiquadFilterNode; panner: StereoPannerNode } => {
+  ): Voice & { band: BiquadFilterNode } => {
     const source = context.createBufferSource();
     source.buffer = white;
     source.loop = true;
@@ -195,7 +195,6 @@ export function createSound() {
     return {
       band,
       amp,
-      panner,
       set: (level, to, pan, hold) => {
         const at = now();
         amp.gain.cancelScheduledValues(at);
@@ -248,7 +247,7 @@ export function createSound() {
     depth.gain.value = 0;
     beat.connect(depth).connect(edges.amp.gain);
     beat.start();
-    return { beat, depth };
+    return { beat, depth, rate };
   });
 
   // Paper against paper or a table: the skid, the slide, the pen, the peel.
@@ -264,7 +263,7 @@ export function createSound() {
   const slide = voice("bandpass", 1300, 0.5);
   const shaped = (
     target: ReturnType<typeof voice>,
-    curve: number[],
+    curve: readonly number[],
     seconds: number,
     level: number,
     [low, high]: [number, number],
@@ -282,7 +281,6 @@ export function createSound() {
       at,
       seconds,
     );
-    return at;
   };
 
   // Crackles at a rate (per second) over the last frame, landing just
@@ -297,25 +295,20 @@ export function createSound() {
     if (count > 0) crackle(count, dt, { ...options, at: now() + 0.01 });
   };
 
-  let on = false;
+  let suspend: ReturnType<typeof setTimeout> | undefined;
 
   return {
-    get on() {
-      return on;
-    },
     // Starting has to happen inside a click or tap.
     start() {
-      on = true;
+      clearTimeout(suspend);
       void context.resume();
       master.gain.setTargetAtTime(0.9, now(), 0.05);
       settleSky();
     },
     stop() {
-      on = false;
+      clearTimeout(suspend);
       master.gain.setTargetAtTime(0, now(), 0.05);
-      setTimeout(() => {
-        if (!on) void context.suspend();
-      }, 300);
+      suspend = setTimeout(() => void context.suspend(), 300);
     },
     // Everything that runs continuously, silenced: a held frame, or a
     // scene starting over.
@@ -367,9 +360,9 @@ export function createSound() {
       // Knocked about by the cloud, the paper flaps harder and faster.
       const flap = 0.022 * near * (0.5 + 0.5 * fast) * (1 + 3 * jolt);
       edges.set(flap, (1500 + 900 * fast) * bend, pan * 0.8);
-      flaps.forEach(({ beat, depth }, index) => {
+      flaps.forEach(({ beat, depth, rate }) => {
         beat.frequency.setTargetAtTime(
-          (index ? 17.3 : 13) * (0.8 + 0.5 * fast + 0.6 * jolt),
+          rate * (0.8 + 0.5 * fast + 0.6 * jolt),
           now(),
           0.05,
         );
@@ -409,10 +402,9 @@ export function createSound() {
     },
     // A fold opening: crisp crackle, and a soft whump of air from the
     // sheet as it swings, bigger for the bigger folds.
-    unfold(size: number, pan = 0) {
+    unfold(size: number) {
       crackle(Math.round(6 + 14 * size), 0.09 + 0.12 * size, {
         gain: 0.16 + 0.12 * size,
-        pan,
       });
       burst({
         length: 0.18 + 0.2 * size,
@@ -422,7 +414,6 @@ export function createSound() {
         q: 0.7,
         gain: 0.2 + 0.25 * size,
         attack: 0.04,
-        pan,
       });
     },
     // The sheet lying down flat.
@@ -467,7 +458,7 @@ export function createSound() {
     // out sample by sample, then given the sheet's ring: paper rips in
     // runs of fibers snapping in quick succession, and the runs crowd
     // together as the tip speeds up.
-    tear(curve: number[], seconds: number) {
+    tear(curve: readonly number[], seconds: number) {
       const at = now() + 0.01;
       const source = context.createBufferSource();
       source.buffer = ripBuffer(context, curve, seconds);
@@ -490,7 +481,7 @@ export function createSound() {
       source.start(at);
     },
     // The flap sliding over the other half, as fast as it moves.
-    slide(curve: number[], seconds: number) {
+    slide(curve: readonly number[], seconds: number) {
       shaped(slide, curve, seconds, 0.2, [900, 1800]);
     },
     // The hanko: a dull, heavy press, the paper giving under it.
@@ -711,6 +702,7 @@ export function createSound() {
     },
 
     close() {
+      clearTimeout(suspend);
       void context.close();
     },
   };
@@ -722,7 +714,7 @@ export type Cue = { at: number; play: (sound: Sound) => void };
 // continuously, steered each frame from the timeline's time.
 export type Track = {
   cues: Cue[];
-  tick?: (sound: Sound, t: number, dt: number) => void;
+  tick?: (sound: Sound, t: number) => void;
 };
 
 function envelope(
@@ -769,7 +761,11 @@ const clampPan = (pan: number) => Math.min(1, Math.max(-1, pan));
 // apart, the gaps between runs shrinking as the tip (`curve`, 0 to 1)
 // speeds up, now and then a stronger snap, and a faint rasp of fibers
 // dragging between them. It opens on a nick at the top edge.
-function ripBuffer(context: AudioContext, curve: number[], seconds: number) {
+function ripBuffer(
+  context: AudioContext,
+  curve: readonly number[],
+  seconds: number,
+) {
   const rate = context.sampleRate;
   const data = new Float32Array(Math.ceil((seconds + 0.05) * rate));
   const paceAt = (t: number) =>

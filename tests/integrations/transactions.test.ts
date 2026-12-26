@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Transaction } from "../../src/domain/engine";
+import { matchesManualImport } from "../../src/domain/register-entry";
 
 import {
   applyTransactionSync,
@@ -87,6 +89,17 @@ void test("restaurant $30 authorization becomes one $36 purchase and retains cat
   assert.equal(next.changes[0]!.after.current.amountCents, 3600);
 });
 
+function assertReplay(
+  records: ReturnType<typeof applyTransactionSync>["records"],
+  delta: TransactionSyncDelta,
+) {
+  const saved = structuredClone(records);
+  const replay = applyTransactionSync(records, delta, "item-1");
+  assert.deepEqual(replay.changes, []);
+  assert.deepEqual(replay.reviewItems, []);
+  assert.deepEqual(replay.records, saved);
+}
+
 void test("replaying additions, modifications, pending aliases and removals has no additional effects", () => {
   const pending = normalizePlaidTransaction(raw());
   const posted = normalizePlaidTransaction(
@@ -105,9 +118,8 @@ void test("replaying additions, modifications, pending aliases and removals has 
     ],
   };
   const first = applyTransactionSync([], delta, "item-1");
-  const replay = applyTransactionSync(first.records, delta, "item-1");
-  assert.deepEqual(replay.changes, []);
-  assert.equal(replay.records.length, 1);
+  assert.equal(first.records.length, 1);
+  assertReplay(first.records, delta);
   const removed = {
     ...empty(),
     added: [posted],
@@ -117,10 +129,7 @@ void test("replaying additions, modifications, pending aliases and removals has 
   };
   const deleted = applyTransactionSync(first.records, removed, "item-1");
   assert.equal(deleted.records[0]!.removed, true);
-  assert.deepEqual(
-    applyTransactionSync(deleted.records, removed, "item-1").changes,
-    [],
-  );
+  assertReplay(deleted.records, removed);
 });
 
 void test("posted modifications and removals update the existing logical record only", () => {
@@ -140,14 +149,7 @@ void test("posted modifications and removals update the existing logical record 
   );
   assert.equal(modified.records[0]!.current.amountCents, 3500);
   assert.equal(modified.records[0]!.history.at(-1)!.kind, "modified");
-  assert.deepEqual(
-    applyTransactionSync(
-      modified.records,
-      { ...empty(), modified: [changed] },
-      "item-1",
-    ).changes,
-    [],
-  );
+  assertReplay(modified.records, { ...empty(), modified: [changed] });
   const removed = applyTransactionSync(
     modified.records,
     {
@@ -175,6 +177,7 @@ void test("explicit posting evidence works after the pending record was removed 
     },
     "item-1",
   );
+  assert.equal(first.records[0]!.removed, true);
   first.records[0]!.categoryId = "dining";
   const next = applyTransactionSync(
     first.records,
@@ -194,6 +197,10 @@ void test("explicit posting evidence works after the pending record was removed 
     "item-1",
   );
   assert.equal(next.records.length, 1);
+  assert.equal(next.records[0]!.id, first.records[0]!.id);
+  assert.equal(next.records[0]!.current.providerTransactionId, "posted-1");
+  assert.equal(next.records[0]!.current.amountCents, 3600);
+  assert.equal(next.records[0]!.current.pending, false);
   assert.equal(next.records[0]!.removed, false);
   assert.equal(next.records[0]!.categoryId, "dining");
 });
@@ -238,6 +245,33 @@ void test("merchant/date similarities require review and equal amounts alone nev
   );
   assert.equal(other.records.length, 2);
   assert.equal(other.reviewItems.length, 0);
+});
+
+void test("manual matches require the same account and amount within ten days", () => {
+  const manual: Transaction = {
+    id: "manual",
+    accountId: "card-1",
+    date: "2026-10-10",
+    payee: "Other store",
+    amount: -3000,
+    status: "posted",
+    kind: "purchase",
+    expenseMonth: "2026-10",
+    reviewed: true,
+    revision: 1,
+    history: [],
+  };
+  const imported = { accountId: "card-1", date: "2026-10-20", amount: -3000 };
+  assert.equal(matchesManualImport(manual, imported), true);
+  for (const change of [
+    { accountId: "card-2" },
+    { amount: -3001 },
+    { date: "2026-10-21" },
+  ])
+    assert.equal(
+      matchesManualImport(manual, { ...imported, ...change }),
+      false,
+    );
 });
 
 void test("cross-account identity evidence is quarantined and does not alter bank facts", () => {

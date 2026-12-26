@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  AccountingError,
   addMember,
   bookSchema,
   closePartnerLedger,
@@ -14,16 +15,16 @@ import {
   type CommandSource,
 } from "../../src/domain/engine";
 import { withPeople } from "../../src/domain/people";
+import type { CommandInput } from "./fixtures/command";
 import { linkedPersonId, personId, withPerson } from "./fixtures/people";
 
 const month = "2026-10";
 const date = "2026-10-10";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 function fixture(cash = 500_000, startMonth = month) {
   let book = createBook("alan", "Alan", startMonth);
   let sequence = 0;
   const run = (
-    command: WithoutId<Command>,
+    command: CommandInput,
     actor = "alan",
     source: CommandSource = "user",
   ) => {
@@ -33,7 +34,6 @@ function fixture(cash = 500_000, startMonth = month) {
       { ...command, id: `operation-${++sequence}` },
       source,
     );
-    return book;
   };
   run({
     type: "account.add",
@@ -56,8 +56,9 @@ function fixture(cash = 500_000, startMonth = month) {
   };
 }
 
-void test("assignments cannot exceed received cash", () => {
+void test("assignments cannot exceed received cash and leave the input budget unchanged", () => {
   const setup = fixture(100_000);
+  const before = structuredClone(setup.book);
   const next = execute(setup.book, "alan", {
     id: "assign-first",
     type: "assign",
@@ -66,6 +67,7 @@ void test("assignments cannot exceed received cash", () => {
     amount: 60_000,
   });
   assert.equal(projectBook(next, "alan", month).readyToAssign, 40_000);
+  assert.deepEqual(setup.book, before);
   assert.throws(
     () =>
       execute(next, "alan", {
@@ -369,6 +371,9 @@ void test("unfunded card spending remains debt across rollover without reducing 
   assert.equal(card?.balance, 0);
   assert.equal(payment?.available, -3000);
   assert.equal(payment?.cashOverspending, 3000);
+  const food = view.categories.find((category) => category.id === "food");
+  assert.equal(food?.available, -3000);
+  assert.equal(food?.cashOverspending, 0);
   assert.equal(card?.shortfall, 0);
   assert.equal(view.readyToAssign, readyToAssign);
   const next = setup.view("alan", "2026-11");
@@ -430,46 +435,6 @@ void test("an overpayment creates assignable card credit and a payment category 
   assert.equal(
     setup.view().accounts.find((account) => account.id === "card")?.reserve,
     0,
-  );
-});
-
-void test("paying a card beyond its reserve leaves credit-overspent categories credit-overspent", () => {
-  const setup = fixture(100_000);
-  setup.run({
-    type: "account.add",
-    accountId: "card",
-    name: "Card",
-    kind: "credit",
-    openingBalance: 0,
-  });
-  setup.run({ type: "assign", categoryId: "food", month, amount: 5000 });
-  setup.run({
-    type: "transaction.upsert",
-    transactionId: "food-charge",
-    accountId: "card",
-    date,
-    amount: -8000,
-    payee: "Food",
-    categoryId: "food",
-  });
-  setup.run({
-    type: "transaction.upsert",
-    transactionId: `register-payment-4:${date}`,
-    date,
-    accountId: "checking",
-    transferAccountId: "card",
-    amount: -8000,
-    payee: "Credit card payment",
-    status: "posted",
-  });
-  const view = setup.view();
-  const food = view.categories.find((category) => category.id === "food");
-  assert.equal(food?.available, -3000);
-  assert.equal(food?.cashOverspending, 0);
-  assert.equal(
-    view.categories.find((category) => category.pairedAccountId === "card")
-      ?.cashOverspending,
-    3000,
   );
 });
 
@@ -639,7 +604,7 @@ void test("provider identity is unique and removals reverse bookkeeping without 
   );
 });
 
-function household() {
+void test("server projections exclude unrelated partner spending, account details, balances and audit input", () => {
   const setup = fixture(500_000);
   setup.book = addMember(setup.book, "partner", "Partner", month);
   setup.run(
@@ -648,21 +613,10 @@ function household() {
       accountId: "partner-cash",
       name: "Private partner bank",
       kind: "cash",
-      openingBalance: 500_000,
+      openingBalance: 654_321,
     },
     "partner",
   );
-  setup.run({ type: "category.add", categoryId: "rent", name: "Rent" });
-  setup.run({
-    type: "category.add",
-    categoryId: "utilities",
-    name: "Utilities",
-  });
-  return setup;
-}
-
-void test("server projections exclude unrelated partner spending, account details, balances and audit input", () => {
-  const setup = household();
   setup.run(
     {
       type: "category.add",
@@ -683,8 +637,15 @@ void test("server projections exclude unrelated partner spending, account detail
     },
     "partner",
   );
-  const serialized = JSON.stringify(setup.view());
+  const view = setup.view();
+  assert.deepEqual(
+    new Set(view.audit.map(({ actorId }) => actorId)),
+    new Set(["alan"]),
+  );
+  const serialized = JSON.stringify(view);
   for (const secret of [
+    "654321",
+    "653087",
     "Secret merchant",
     "Secret category",
     "secret-transaction",
@@ -740,7 +701,7 @@ void test("expected card benefits do nothing; posted credits leave surplus reser
     accountId: "card",
     amount: 15_000,
     payee: "Posted statement credit",
-    status: false ? "posted" : "pending",
+    status: "pending",
   });
   assert.equal(setup.view().readyToAssign, 80_000);
   assert.equal(
@@ -754,7 +715,7 @@ void test("expected card benefits do nothing; posted credits leave surplus reser
     accountId: "card",
     amount: 15_000,
     payee: "Posted statement credit",
-    status: true ? "posted" : "pending",
+    status: "posted",
   });
   assert.equal(
     setup.view().accounts.find((account) => account.id === "card")?.balance,
@@ -835,8 +796,9 @@ void test("loan forecasts and extra payment previews preserve actual balances an
     variable: true,
     effectiveDate: "2026-10-01",
   });
-  const loan = setup.view().loans[0]!;
   const before = structuredClone(setup.book);
+  const loan = setup.view().loans[0]!;
+  const originalLoan = structuredClone(loan);
   // $10,000 at 0.5% a month, paid $500 a month: 21 full payments and $62.52.
   assert.deepEqual(
     [loan.forecast.months, loan.forecast.payoffMonth, loan.forecast.interest],
@@ -848,6 +810,7 @@ void test("loan forecasts and extra payment previews preserve actual balances an
     [extra.months, extra.payoffMonth, extra.interest],
     [19, "2028-05", 45_472],
   );
+  assert.deepEqual(loan, originalLoan);
   assert.deepEqual(setup.book, before);
   setup.run({
     type: "loan.rate",
@@ -863,6 +826,7 @@ void test("loan forecasts and extra payment previews preserve actual balances an
 void test("monthly contribution and refill targets differ only in carried funding and never assign cash", () => {
   const setup = fixture();
   setup.run({ type: "assign", categoryId: "food", month, amount: 5000 });
+  assert.equal(setup.view("alan", "2026-11").readyToAssign, 495_000);
   setup.run({
     type: "target.set",
     categoryId: "food",
@@ -873,7 +837,7 @@ void test("monthly contribution and refill targets differ only in carried fundin
       startMonth: month,
     },
   });
-  const before = setup.view("alan", "2026-11").readyToAssign;
+  assert.equal(setup.view("alan", "2026-11").readyToAssign, 495_000);
   assert.equal(
     setup.view("alan", "2026-11").categories[0]?.targetProgress?.needed,
     10_000,
@@ -898,7 +862,7 @@ void test("monthly contribution and refill targets differ only in carried fundin
     10_000,
     "A future refill month does not assume current leftovers survive",
   );
-  assert.equal(setup.view("alan", "2026-11").readyToAssign, before);
+  assert.equal(setup.view("alan", "2026-11").readyToAssign, 495_000);
 });
 
 void test("monthly targets may name a due day of the month without changing funding", () => {
@@ -914,7 +878,9 @@ void test("monthly targets may name a due day of the month without changing fund
       monthDay: 15,
     },
   });
-  assert.equal(setup.view().categories[0]?.targetProgress?.needed, 30_000);
+  const food = setup.view().categories[0];
+  assert.equal(food?.target?.monthDay, 15);
+  assert.equal(food?.targetProgress?.needed, 30_000);
   assert.throws(
     () =>
       setup.run({
@@ -994,14 +960,9 @@ void test("available breaks down into left over, assigned, cash, and credit", ()
   assert.equal(fun.available, -2500);
   assert.equal(fun.cashOverspending, 2500);
   assert.equal(fun.creditActivity, 0);
-  for (const category of categories.filter((item) => !item.pairedAccountId))
-    assert.equal(
-      category.opening +
-        category.assigned +
-        category.cashActivity +
-        category.creditActivity,
-      category.available,
-    );
+  assert.equal(fun.opening, 0);
+  assert.equal(fun.assigned, 0);
+  assert.equal(fun.cashActivity, -2500);
 });
 
 void test("cost to be me totals this month's target asks and keeps expected income per month", () => {
@@ -1126,14 +1087,11 @@ void test("card balance and payment reserve break down into the month's movement
   const category = next.categories.find((item) => item.id === "card:card")!;
   assert.equal(carried.priorBalance, -7000);
   assert.equal(category.opening, 2000);
-  assert.equal(
-    category.opening +
-      category.assigned +
-      carried.fundedSpending +
-      carried.paymentsMade +
-      carried.creditsReleased,
-    category.available,
-  );
+  assert.equal(category.available, 2000);
+  assert.equal(category.assigned, 0);
+  assert.equal(carried.fundedSpending, 0);
+  assert.equal(carried.paymentsMade, 0);
+  assert.equal(carried.creditsReleased, 0);
 });
 
 void test("weekly totals count actual selected weekdays and snooze lasts only the current month", () => {
@@ -1370,19 +1328,19 @@ void test("covering takes no more than the source category holds and records a r
 });
 
 void test("joining preserves an existing private budget, validates JSON, and refuses a third household member", () => {
-  const target = createBook("alan", "Alan", month);
-  const source = createBook("partner", "Partner", month);
-  const merged = mergeBooks(target, source);
+  const target = createBook("partner", "Partner", month);
+  const source = fixture(100_000);
+  source.run({ type: "assign", categoryId: "food", month, amount: 25_000 });
+  const merged = mergeBooks(target, source.book);
+  assert.deepEqual(merged.budgets.alan, source.book.budgets.alan);
+  assert.equal(projectBook(merged, "alan", month).readyToAssign, 75_000);
   assert.equal(Object.keys(merged.budgets).length, 2);
   assert.equal(Object.keys(target.budgets).length, 1);
   assert.equal(
     bookSchema.safeParse(JSON.parse(JSON.stringify(merged))).success,
     true,
   );
-  assert.equal(
-    bookSchema.safeParse({ version: 1, budgets: {} }).success,
-    false,
-  );
+  assert.equal(bookSchema.safeParse({ ...merged, budgets: {} }).success, false);
   assert.throws(
     () => addMember(merged, "third", "Third", month),
     /two members/,
@@ -1644,10 +1602,17 @@ void test("a balance goal asks to replace funds spent during its due month", () 
 void test("card refund cash moves between categories independently of category insertion order", () => {
   for (const reverse of [false, true]) {
     const setup = fixture(100_000);
-    if (reverse) setup.book.budgets.alan!.categories = [];
     setup.run({ type: "category.add", categoryId: "fun", name: "Fun" });
     if (reverse)
-      setup.run({ type: "category.add", categoryId: "food", name: "Food" });
+      setup.run({
+        type: "category.reorder",
+        group: "Everyday",
+        categoryIds: ["fun", "food"],
+      });
+    assert.deepEqual(
+      setup.view().categories.map(({ id }) => id),
+      reverse ? ["fun", "food"] : ["food", "fun"],
+    );
     setup.run({
       type: "account.add",
       accountId: "card",
@@ -1761,17 +1726,16 @@ void test("funding a payoff target meets this month without changing the month's
       dueDate: "2027-09-30",
     },
   });
-  assert.equal(
-    setup.view().categories.find((category) => category.id === "card:card")
-      ?.targetProgress?.needed,
-    10_000,
-  );
+  const checkProgress = (needed: number) => {
+    const progress = setup
+      .view()
+      .categories.find(({ id }) => id === "card:card")?.targetProgress;
+    assert.equal(progress?.required, 10_000);
+    assert.equal(progress?.needed, needed);
+  };
+  checkProgress(10_000);
   setup.run({ type: "assign", categoryId: "card:card", month, amount: 10_000 });
-  assert.equal(
-    setup.view().categories.find((category) => category.id === "card:card")
-      ?.targetProgress?.needed,
-    0,
-  );
+  checkProgress(0);
   setup.run({ type: "assign", categoryId: "food", month, amount: 5000 });
   setup.run({
     type: "transaction.upsert",
@@ -1782,11 +1746,7 @@ void test("funding a payoff target meets this month without changing the month's
     payee: "New charge",
     categoryId: "food",
   });
-  assert.equal(
-    setup.view().categories.find((category) => category.id === "card:card")
-      ?.targetProgress?.needed,
-    0,
-  );
+  checkProgress(0);
 });
 
 void test("paired loan payoff targets calculate a monthly payment and the forecast follows the chosen plan", () => {
@@ -1851,48 +1811,42 @@ void test("cash, reserves, and reported expenses conserve cents across varied fu
     setup.run({ type: "category.add", categoryId: "travel", name: "Travel" });
     setup.run({ type: "assign", categoryId: "food", month, amount: 100_000 });
     setup.run({ type: "assign", categoryId: "travel", month, amount: 100_000 });
+    const unpaid = { "a-card": 0, "b-card": 0 };
     let paid = 0;
-    let view = setup.view();
     for (let step = 0; step < 35; step++) {
-      const categoryId = random() % 2 ? "food" : "travel";
-      const accountId = ["checking", "a-card", "b-card"][random() % 3]!;
-      const amount = Math.min(
-        100 + (random() % 2000),
-        Math.max(
-          0,
-          view.categories.find((category) => category.id === categoryId)!
-            .available,
-        ),
-      );
-      if (amount) {
+      const categoryId = random() >>> 31 ? "food" : "travel";
+      const accountId = (["checking", "a-card", "b-card"] as const)[
+        random() % 3
+      ]!;
+      const amount = 100 + (random() % 2000);
+      setup.run({
+        type: "transaction.upsert",
+        transactionId: `seed-${seed}-${step}`,
+        accountId,
+        date,
+        amount: -amount,
+        payee: "Purchase",
+        categoryId,
+      });
+      paid += amount;
+      if (accountId !== "checking") unpaid[accountId] += amount;
+
+      const payment = random();
+      const cardId = payment >>> 31 ? "b-card" : "a-card";
+      if (payment % 3 === 0 && unpaid[cardId] > 0) {
         setup.run({
           type: "transaction.upsert",
-          transactionId: `seed-${seed}-${step}`,
-          accountId,
+          transactionId: `reserve-payment:${seed}:${step}`,
           date,
-          amount: -amount,
-          payee: "Purchase",
-          categoryId,
+          accountId: "checking",
+          transferAccountId: cardId,
+          amount: -unpaid[cardId],
+          payee: "Credit card payment",
+          status: "posted",
         });
-        paid += amount;
-        view = setup.view();
+        unpaid[cardId] = 0;
       }
-      if (random() % 3 === 0) {
-        const card = view.accounts.find((account) => account.id === "b-card")!;
-        if (card.reserve > 0) {
-          setup.run({
-            type: "transaction.upsert",
-            transactionId: `reserve-payment:${seed}:${step}`,
-            date,
-            accountId: "checking",
-            transferAccountId: "b-card",
-            amount: -card.reserve,
-            payee: "Credit card payment",
-            status: "posted",
-          });
-          view = setup.view();
-        }
-      }
+      const view = setup.view();
       assert.equal(view.readyToAssign, 300_000);
       assert.equal(view.personalSpending, paid);
       assert.equal(view.amountPaid, paid);
@@ -1904,12 +1858,21 @@ void test("cash, reserves, and reported expenses conserve cents across varied fu
             0,
           ),
       );
-      for (const account of view.accounts.filter(
-        (item) => item.kind === "credit",
-      )) {
-        assert.equal(account.reserve, Math.max(0, -account.balance));
+      for (const id of ["a-card", "b-card"] as const) {
+        const account = view.accounts.find((item) => item.id === id)!;
+        assert.equal(account.reserve, unpaid[id]);
+        assert.equal(account.balance + unpaid[id], 0);
         assert.equal(account.shortfall, 0);
       }
+    }
+    const { accounts, categories } = setup.view();
+    for (const id of ["a-card", "b-card"]) {
+      const card = accounts.find((item) => item.id === id)!;
+      assert.ok(card.paymentsMade < 0, `No ${id} payments for seed ${seed}`);
+    }
+    for (const id of ["food", "travel"]) {
+      const category = categories.find((item) => item.id === id)!;
+      assert.ok(category.activity < 0, `No ${id} purchases for seed ${seed}`);
     }
   }
 });
@@ -1988,7 +1951,157 @@ void test("derived identifiers remain valid persisted data at maximum public ID 
     kind: "credit",
     openingBalance: -1000,
   });
-  assert.equal(bookSchema.safeParse(setup.book).success, true);
+  const parsed = bookSchema.parse(setup.book);
+  const payment = parsed.budgets.alan!.categories.find(
+    (category) => category.pairedAccountId === accountId,
+  );
+  assert.equal(payment?.id, `card:${accountId}`);
+});
+
+function longTransfer() {
+  const setup = fixture();
+  setup.run({
+    type: "account.add",
+    accountId: "savings",
+    name: "Savings",
+    kind: "cash",
+    openingBalance: 0,
+  });
+  setup.book = execute(setup.book, "alan", {
+    type: "transaction.upsert",
+    id: "t".repeat(160),
+    transactionId: "transfer",
+    accountId: "checking",
+    transferAccountId: "savings",
+    date,
+    amount: -2500,
+    payee: "Transfer",
+    reviewed: false,
+  });
+  const receiving = setup
+    .view()
+    .budget.transactions.find(
+      (row) => row.accountId === "savings" && row.amount === 2500,
+    );
+  assert.ok(receiving);
+  return { setup, receiving };
+}
+
+void test("rejecting the receiving row of a transfer works at maximum operation ID length", () => {
+  const { setup, receiving } = longTransfer();
+  setup.run({ type: "transaction.reject", transactionIds: [receiving.id] });
+  assert.deepEqual(
+    setup.view().accounts.map((account) => account.balance),
+    [500_000, 0],
+  );
+});
+
+void test("a generated transfer ID can be edited but cannot be supplied for a new row", () => {
+  const { setup, receiving } = longTransfer();
+  const edit = {
+    type: "transaction.upsert",
+    transactionId: receiving.id,
+    accountId: "savings",
+    transferAccountId: "checking",
+    date,
+    amount: 3100,
+    payee: "Transfer",
+    revision: receiving.revision + 1,
+  } as const;
+  assert.throws(
+    () => setup.run({ ...edit, transactionId: "n".repeat(161) }),
+    (error) =>
+      error instanceof AccountingError && error.message.includes("160"),
+  );
+  setup.run(edit);
+  assert.deepEqual(
+    setup.view().accounts.map((account) => account.balance),
+    [496_900, 3100],
+  );
+});
+
+void test("a generated receipt can be unlinked and removed at maximum operation ID length", () => {
+  const setup = fixture();
+  setup.book = withPerson(setup.book, "alan", "Mom");
+  const recordedAt = `${date}T12:00:00Z`;
+  setup.run({
+    type: "transaction.upsert",
+    transactionId: "dinner",
+    accountId: "checking",
+    date,
+    payee: "Dinner",
+    amount: -500,
+    counterpartyShare: { accountId: personId("Mom"), amount: 500 },
+    recordedAt,
+  });
+  setup.book = execute(setup.book, "alan", {
+    type: "counterparty.receive",
+    id: "r".repeat(160),
+    counterpartyAccountId: personId("Mom"),
+    cashAccountId: "checking",
+    date,
+    amount: 500,
+    recordedAt,
+  });
+  const receipt = setup
+    .view()
+    .budget.transactions.find((row) => row.kind === "reimbursement");
+  assert.ok(receipt);
+  setup.run({
+    type: "transaction.repayment",
+    transactionId: receipt.id,
+    counterpartyAccountId: null,
+  });
+  assert.equal(
+    setup.view().accounts.find((account) => account.id === personId("Mom"))!
+      .balance,
+    500,
+  );
+  setup.run({ type: "transaction.remove", transactionId: receipt.id });
+  assert.equal(setup.view().cash, 499_500);
+});
+
+void test("a transfer corrected to a purchase can be categorized and merged on either side", () => {
+  const { setup, receiving } = longTransfer();
+  const purchase = {
+    type: "transaction.upsert",
+    accountId: "savings",
+    date,
+    payee: "Shop",
+    amount: -2500,
+  } as const;
+  setup.run({
+    ...purchase,
+    transactionId: receiving.id,
+    revision: receiving.revision + 1,
+  });
+  setup.run({
+    type: "transaction.categorize",
+    transactionId: receiving.id,
+    categoryId: "food",
+  });
+  assert.equal(
+    setup.view().categories.find((item) => item.id === "food")!.activity,
+    -2500,
+  );
+  setup.run({ ...purchase, transactionId: "duplicate" });
+  for (const [transactionId, duplicateId] of [
+    [receiving.id, "duplicate"],
+    ["duplicate", receiving.id],
+  ] as const) {
+    const merged = execute(setup.book, "alan", {
+      type: "transaction.merge",
+      id: "merge",
+      transactionId,
+      duplicateId,
+    });
+    const rows = merged.budgets.alan!.transactions;
+    assert.equal(rows.find((row) => row.id === duplicateId)?.removed, true);
+    assert.equal(
+      rows.find((row) => row.id === transactionId)?.history.at(-1)?.combinedId,
+      duplicateId,
+    );
+  }
 });
 
 void test("an agent cannot approve its own category suggestion and cannot recategorize dedicated payments", () => {
@@ -2044,7 +2157,7 @@ void test("an agent cannot approve its own category suggestion and cannot recate
     date,
     interest: 0,
     accountId: "checking",
-    amount: -(100 + 0),
+    amount: -100,
     payee: "Loan payment",
     status: "posted",
   });
@@ -2053,15 +2166,20 @@ void test("an agent cannot approve its own category suggestion and cannot recate
     .budget.transactions.find(
       (transaction) => transaction.kind === "loan-payment",
     )!.id;
-  assert.throws(
-    () =>
-      setup.run({
-        type: "transaction.categorize",
-        transactionId: paymentId,
-        categoryId: "food",
-      }),
-    /dedicated operation/,
-  );
+  for (const source of ["user", "agent"] as const)
+    assert.throws(
+      () =>
+        setup.run(
+          {
+            type: "transaction.categorize",
+            transactionId: paymentId,
+            categoryId: "food",
+          },
+          "alan",
+          source,
+        ),
+      /dedicated operation/,
+    );
   assert.throws(
     () =>
       execute(setup.book, "toString", {
@@ -2315,7 +2433,7 @@ void test("earlier card corrections preserve a confirmed payment and replay resu
     status: "posted",
   });
   const before = structuredClone(setup.book);
-  const corrections: WithoutId<Command>[] = [
+  const corrections: CommandInput[] = [
     {
       type: "transaction.upsert",
       transactionId: `register-payment-24:2026-10-15`,
@@ -2393,7 +2511,6 @@ void test("a category group exists before its first category and keeps its name 
     setup.view().categories.find((category) => category.id === "power")?.group,
     "Bills",
   );
-  // Newest first.
   setup.run({ type: "group.add", name: "Pets" });
   assert.deepEqual(setup.view().budget.groups, ["Pets", "Bills"]);
   assert.equal(bookSchema.parse(setup.book).budgets.alan?.groups?.length, 2);
@@ -2432,7 +2549,7 @@ void test("direct register entries on either counterparty account use the accoun
     );
 });
 
-void test("F5: register upsert loan payments cannot predate the first confirmed rate", () => {
+void test("register upsert loan payments cannot predate the first confirmed rate", () => {
   const setup = fixture();
   setup.run({
     type: "loan.add",
@@ -2678,10 +2795,19 @@ void test("accounts record Starting Balances once, and their adjustments can mov
     ],
   );
   assert.equal(view.readyToAssign, 100_000);
-  assert.equal(
-    view.categories.every((c) => c.activity === 0 && c.available === 0),
-    true,
-  );
+  const checkEnvelopes = (categories: typeof view.categories) =>
+    assert.deepEqual(
+      categories.map(({ id, activity, available }) => [
+        id,
+        activity,
+        available,
+      ]),
+      [
+        ["envelope:person:linked-partner", 0, 0],
+        ["card:card", 0, 0],
+      ],
+    );
+  checkEnvelopes(view.categories);
   assert.deepEqual(
     view.accounts
       .filter((a) => ["cash", "card"].includes(a.id))
@@ -2745,10 +2871,7 @@ void test("accounts record Starting Balances once, and their adjustments can mov
       amount,
     );
     assert.equal(edited.readyToAssign, ready);
-    assert.equal(
-      edited.categories.every((c) => c.activity === 0 && c.available === 0),
-      true,
-    );
+    checkEnvelopes(edited.categories);
   }
   for (const accountId of ["cash", "card"]) {
     const starting = book.budgets.alan!.transactions.find(

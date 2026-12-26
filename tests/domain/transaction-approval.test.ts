@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ZodError } from "zod";
 import {
   createBook,
   execute,
@@ -96,24 +97,42 @@ void test("approval refuses the entire batch when a purchase still needs a categ
 });
 
 void test("approval rejects more than 500 recorded transactions before changing review status", () => {
-  const book = recordedPurchases();
+  const book = structuredClone(recordedPurchases());
+  const { transactions } = book.budgets.owner!;
+  const purchase = transactions.find(({ id }) => id === "categorized")!;
+  const batch = Array.from({ length: 501 }, (_, index) => ({
+    ...structuredClone(purchase),
+    id: `purchase-${index}`,
+  }));
+  transactions.push(...batch);
+  const ids = batch.map(({ id }) => id);
+  const approve = (transactionIds: string[]) =>
+    execute(book, "owner", {
+      type: "transaction.approve",
+      id: "approve",
+      transactionIds,
+    });
   assert.throws(
-    () =>
-      execute(book, "owner", {
-        type: "transaction.approve",
-        id: "oversized",
-        transactionIds: Array.from(
-          { length: 501 },
-          (_, index) => `transaction-${index}`,
-        ),
-      }),
-    /500/,
+    () => approve(ids),
+    (error) => {
+      assert.ok(error instanceof ZodError);
+      const [issue] = error.issues;
+      assert.equal(issue?.code, "too_big");
+      assert.deepEqual(issue.path, ["transactionIds"]);
+      assert.equal(issue.maximum, 500);
+      return true;
+    },
   );
+  assert.ok(batch.every((item) => !item.reviewed));
+  const selected = ids.slice(0, 500);
+  const approved = approve(selected);
   assert.deepEqual(
-    book.budgets
-      .owner!.transactions.filter(({ kind }) => kind === "purchase")
-      .map(({ reviewed }) => reviewed),
-    [false, false],
+    approved.budgets
+      .owner!.transactions.filter(
+        (item) => item.kind === "purchase" && item.reviewed,
+      )
+      .map(({ id }) => id),
+    selected,
   );
 });
 

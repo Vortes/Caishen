@@ -1,16 +1,10 @@
+import type { CommandInput } from "../domain/fixtures/command";
 import { screen, within } from "@testing-library/react";
-import { expect, test } from "vitest";
-import {
-  execute,
-  personEnvelopeId,
-  type Book,
-  type Command,
-} from "~/domain/engine";
+import { expect, test, vi } from "vitest";
+import { execute, personEnvelopeId, type Book } from "~/domain/engine";
 import { partnerAccountOf, partnerEntryId } from "~/domain/partner-ledger";
 import { buildDevelopmentSeed } from "~/server/dev/seed-scenarios";
 import { findToast, readyOverview, renderShell, sent } from "./shell-harness";
-
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
 // The simple preset (#265), with you as Alex and Jordan as your partner:
 // you owe Jordan $1,488.58 for five purchases, Parking is $20.00 short of
@@ -24,7 +18,7 @@ function simple() {
     scenario: "simple",
   }).book;
   let sequence = 0;
-  const run = (actorId: string, command: WithoutId<Command>) => {
+  const run = (actorId: string, command: CommandInput) => {
     book = execute(book, actorId, { ...command, id: `test-${++sequence}` });
   };
   return {
@@ -83,7 +77,6 @@ test("the partner's details list your part of each purchase and whether it's set
   home.jordanBuys("Walgreens", "2026-10-06", 4_000);
   const { user } = await showJordan(home.book);
 
-  // The newest six, then the rest on request.
   expect(
     purchases()
       .getAllByRole("listitem")
@@ -190,8 +183,12 @@ test("Assign on a red partner's envelope covers its overspending and what's stil
 
   await user.click(details().getByRole("button", { name: "Assign $53.42" }));
 
+  await findToast("Assigned $53.42 to Jordan");
   expect(sent(execute).at(-1)).toMatchObject({
     type: "assign",
+    categoryId: personEnvelopeId(
+      partnerAccountOf(home.book.budgets.owner!)!.id,
+    ),
     month: "2026-10",
     amount: 5_342,
   });
@@ -244,5 +241,41 @@ test("money moved out of the partner's envelope is listed above the purchases it
 
   const movedOut = details().getByText("Moved out of Jordan’s envelope");
   expect(movedOut.closest("p")?.textContent).toContain("$30.00 short");
-  expect(purchases().queryByText(/short$/)).toBeNull();
+  const list = details().getByRole("list", {
+    name: "Your part of Jordan’s purchases",
+  });
+  expect(
+    movedOut.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(within(list).queryByText(/short$/)).toBeNull();
+});
+
+test("Pay shows the actual reserve and only confirms a successful copy", async () => {
+  const { user } = await renderShell({
+    book: simple().book,
+    overview: () => readyOverview({ partnerFirstName: "Jordan" }),
+  });
+  await user.click(screen.getByRole("link", { name: /^Jordan/ }));
+  await user.click(await screen.findByRole("button", { name: "Pay Jordan" }));
+  const payment = within(
+    await screen.findByRole("dialog", { name: "Pay Jordan" }),
+  );
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockRejectedValueOnce(new Error("Denied"));
+  try {
+    const copy = payment.getByRole("button", { name: "Copy amount" });
+    await user.click(copy);
+    expect((await payment.findByRole("alert")).textContent).toMatch(/copy/i);
+    expect(payment.queryByText("Copied")).toBeNull();
+    await user.click(copy);
+    expect(await navigator.clipboard.readText()).toBe("1488.58");
+    expect(await payment.findByText("Copied")).toBeTruthy();
+    expect(payment.queryByRole("alert")).toBeNull();
+    expect(
+      payment.getByText(/\$1,435\.16 set aside.*\$53\.42 still to fund/),
+    ).toBeTruthy();
+  } finally {
+    write.mockRestore();
+  }
 });

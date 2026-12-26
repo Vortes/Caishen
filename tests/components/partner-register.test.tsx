@@ -12,6 +12,7 @@ import {
   findToast,
   readyOverview,
   renderShell,
+  sent,
   transactionRow,
 } from "./shell-harness";
 
@@ -78,9 +79,9 @@ const ledger = () => within(screen.getByRole("group", { name: "Anna ledger" }));
 const entryRow = (payee: string) =>
   ledger().getByRole("button", { name: new RegExp(payee) });
 
-async function showLedger() {
+async function showLedger(book = sharedBook()) {
   const shell = await renderShell({
-    book: sharedBook(),
+    book,
     overview: () => readyOverview({ partnerFirstName: "Anna" }),
   });
   await shell.user.click(
@@ -236,15 +237,7 @@ test("an entry you paid opens its transaction from the action bar", async () => 
       amount: 4_000,
     },
   });
-  const shell = await renderShell({
-    book,
-    overview: () => readyOverview({ partnerFirstName: "Anna" }),
-  });
-  await shell.user.click(
-    await within(
-      screen.getByRole("navigation", { name: "Budget navigation" }),
-    ).findByRole("link", { name: /^Anna/ }),
-  );
+  const shell = await showLedger(book);
   await shell.user.click(entryRow("Dinner"));
   await shell.user.click(
     screen.getByRole("button", { name: "Open in Checking" }),
@@ -279,7 +272,7 @@ test("a filter chosen for one person doesn't narrow the next person's ledger", a
   expect(entryRow("Groceries")).toBeTruthy();
 });
 
-test("a memo on Anna's purchase saves for you both and shows in the ledger", async () => {
+test("saving a memo on Anna's purchase shows it in the ledger", async () => {
   const shell = await openLedger();
   const form = within(screen.getByRole("form", { name: "Edit shared entry" }));
   await shell.user.type(
@@ -288,6 +281,10 @@ test("a memo on Anna's purchase saves for you both and shows in the ledger", asy
   );
   await shell.user.click(form.getByRole("button", { name: "Save" }));
   await findToast("Saved the memo on Groceries. Anna sees it too.");
+  expect(sent(shell.execute).at(-1)).toMatchObject({
+    type: "partner.edit",
+    memo: "Sam’s farewell dinner",
+  });
   expect(
     within(entryRow("Groceries")).getByText("Sam’s farewell dinner"),
   ).toBeTruthy();

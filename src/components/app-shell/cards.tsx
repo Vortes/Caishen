@@ -1,16 +1,10 @@
 "use client";
 
 import { type LucideIcon } from "lucide-react";
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useId,
-  useState,
-  type ReactNode,
-} from "react";
+import { createContext, useContext, useId, type ReactNode } from "react";
 import { Card } from "~/components/ui/card";
 import { Caret } from "./sidebar";
+import { useFolds } from "./use-folds";
 import styles from "./shell.module.css";
 
 type Folds = { closed: string[]; toggle: (id: string) => void };
@@ -20,16 +14,7 @@ const FoldContext = createContext<Folds | null>(null);
 // Which inspector cards are folded. Like the sidebar's sections, they stay
 // folded as the selection changes, until the page reloads.
 export function FoldProvider({ children }: { children: ReactNode }) {
-  const [closed, setClosed] = useState<string[]>([]);
-  const toggle = useCallback(
-    (id: string) =>
-      setClosed((values) =>
-        values.includes(id)
-          ? values.filter((value) => value !== id)
-          : [...values, id],
-      ),
-    [],
-  );
+  const { closed, toggle } = useFolds();
   return (
     <FoldContext.Provider value={{ closed, toggle }}>
       {children}

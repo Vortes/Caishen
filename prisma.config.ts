@@ -1,10 +1,11 @@
 import nextEnv from "@next/env";
 import { defineConfig } from "prisma/config";
 
-nextEnv.loadEnvConfig(
-  import.meta.dirname,
-  process.env.NODE_ENV !== "production",
-);
+if (process.env.CAISHEN_TEST_POSTGRES !== "1")
+  nextEnv.loadEnvConfig(
+    import.meta.dirname,
+    process.env.NODE_ENV !== "production",
+  );
 
 export default defineConfig({
   schema: "prisma/schema.prisma",

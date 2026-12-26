@@ -33,12 +33,9 @@ export const base64url = (value: Buffer | string) =>
 export function verificationHeader(
   body: string,
   privateKey: KeyObject,
-  {
-    keyId,
-    issuedAt,
-    hash = createHash("sha256").update(body).digest("hex"),
-  }: { keyId: string; issuedAt: number; hash?: string },
+  { keyId, issuedAt }: { keyId: string; issuedAt: number },
 ) {
+  const hash = createHash("sha256").update(body).digest("hex");
   const header = base64url(
     JSON.stringify({ alg: "ES256", kid: keyId, typ: "JWT" }),
   );
@@ -55,13 +52,17 @@ export function verificationHeader(
 export function signedRequest(
   body: string,
   privateKey: KeyObject,
-  options: { keyId: string; issuedAt: number; hash?: string },
+  options: { keyId: string; issuedAt: number },
 ) {
+  return webhookRequest(verificationHeader(body, privateKey, options), body);
+}
+
+export function webhookRequest(header: string, body: string) {
   return new Request("https://caishen.example/api/webhooks/plaid", {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "plaid-verification": verificationHeader(body, privateKey, options),
+      "plaid-verification": header,
     },
     body,
   });

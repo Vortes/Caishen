@@ -1,24 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  createBook,
-  execute,
-  projectBook,
-  type Command,
-} from "../../src/domain/engine";
+import type { CommandInput } from "./fixtures/command";
+import { createBook, execute, projectBook } from "../../src/domain/engine";
 
 const month = "2026-10";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
 // Checking opens with $1,000.00, then a cleared $40.00 grocery run and a
 // $25.00 dinner still pending at the bank: a $960.00 cleared balance.
 function checking() {
   let book = createBook("alan", "Alan", month);
   let sequence = 0;
-  const run = (
-    command: WithoutId<Command>,
-    source: "user" | "agent" = "user",
-  ) => {
+  const run = (command: CommandInput, source: "user" | "agent" = "user") => {
     book = execute(
       book,
       "alan",
@@ -150,7 +142,12 @@ void test("a reconciled transaction keeps its amount and cleared status but can 
     date: "2026-10-10",
     balance: 96_000,
   });
-  const edit = (changes: Partial<WithoutId<Command>>) =>
+  type Upsert = Extract<CommandInput, { type: "transaction.upsert" }>;
+  const edit = (
+    changes: Partial<
+      Pick<Upsert, "amount" | "status" | "payee" | "categoryId">
+    >,
+  ) =>
     setup.run({
       type: "transaction.upsert",
       transactionId: "groceries",
@@ -162,12 +159,13 @@ void test("a reconciled transaction keeps its amount and cleared status but can 
       status: "posted",
       revision: setup.transaction("groceries").revision + 1,
       ...changes,
-    } as WithoutId<Command>);
+    });
 
   assert.throws(() => edit({ amount: -4_500 }), /reconciled/);
   assert.throws(() => edit({ status: "pending" }), /reconciled/);
   edit({ payee: "Corner Grocer", categoryId: "home" });
   assert.equal(setup.transaction("groceries").payee, "Corner Grocer");
+  assert.equal(setup.transaction("groceries").categoryId, "home");
   assert.equal(setup.transaction("groceries").reconciled, true);
 
   setup.run({ type: "transaction.remove", transactionId: "groceries" });
@@ -185,6 +183,16 @@ void test("an adjustment can be deleted to reconcile again", () => {
   });
   setup.run({ type: "transaction.remove", transactionId: "adjustment" });
   assert.equal(setup.account("checking").cleared, 96_000);
+  setup.run({
+    type: "account.reconcile",
+    accountId: "checking",
+    date: "2026-10-11",
+    balance: 96_000,
+  });
+  assert.deepEqual(setup.account("checking").reconciled, {
+    date: "2026-10-11",
+    balance: 96_000,
+  });
 });
 
 void test("only the user can confirm a reconciliation", () => {

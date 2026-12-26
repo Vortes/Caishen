@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, test } from "vitest";
-import { Field, FormError } from "~/components/ui/field";
+import { Field, FieldError, FormError } from "~/components/ui/field";
 import { TextInput } from "~/components/ui/text-input";
 
 function PayeeField({ hint, error }: { hint?: string; error?: string }) {
@@ -43,7 +43,10 @@ test("the hint and the error describe the input, and the error marks it invalid"
 test("a field's error waits to be read at the field; it is not announced", () => {
   render(<PayeeField error="Keep it under 200 letters." />);
 
-  expect(screen.getByText("Keep it under 200 letters.")).toBeTruthy();
+  const error = screen.getByText("Keep it under 200 letters.");
+  expect(
+    error.closest('[aria-live="polite"], [aria-live="assertive"]'),
+  ).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByRole("status")).toBeNull();
 });
@@ -101,7 +104,7 @@ test("one error shown for two fields marks both invalid and describes both", () 
       <Field label="Inflow" sharedErrorId="amount-error">
         <TextInput value="" onChange={() => undefined} />
       </Field>
-      <p id="amount-error">Enter an outflow or an inflow.</p>
+      <FieldError id="amount-error">Enter an outflow or an inflow.</FieldError>
     </>,
   );
 

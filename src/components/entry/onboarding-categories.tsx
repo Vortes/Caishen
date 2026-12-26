@@ -10,19 +10,8 @@ import { TextInput } from "~/components/ui/text-input";
 import { z } from "zod";
 import batch from "./entry.module.css";
 import styles from "./onboarding.module.css";
-type Answers = {
-  home: "rent" | "own" | "neither";
-  travel: string[];
-  family: string[];
-  debt: string[];
-  goals: string[];
-};
-export type CategoryDraft = {
-  answers: Answers;
-  unchecked: string[];
-  custom: string[];
-};
-export const categoryDraftSchema: z.ZodType<CategoryDraft> = z.object({
+
+export const categoryDraftSchema = z.object({
   answers: z.object({
     home: z.enum(["rent", "own", "neither"]),
     travel: z.array(z.string()),
@@ -33,6 +22,9 @@ export const categoryDraftSchema: z.ZodType<CategoryDraft> = z.object({
   unchecked: z.array(z.string()),
   custom: z.array(z.string().max(80)),
 });
+export type CategoryDraft = z.infer<typeof categoryDraftSchema>;
+type Answers = CategoryDraft["answers"];
+
 export const initialCategories: CategoryDraft = {
   answers: {
     home: "rent",
@@ -287,20 +279,17 @@ const homes = [
   ["neither", "Neither"],
 ] as const;
 
-// The groups the answers produce, laid out like the plan: a header per group
-// and a row per category, each with a box to keep or drop it.
 export function CategoryReview({
   flow,
+  groups,
   update,
 }: {
   flow: CategoryDraft;
+  groups: Group[];
   update: Update;
 }) {
   const [draft, setDraft] = useState("");
   const [closed, setClosed] = useState<string[]>([]);
-  const groups = categoriesFor(flow.answers);
-  if (flow.custom.length)
-    groups.push({ name: "Your own", categories: flow.custom });
   const kept = (name: string) => !flow.unchecked.includes(name);
   const keep = (names: string[], on: boolean) =>
     update({
@@ -391,7 +380,6 @@ export function CategoryReview({
       </div>
       <form
         className={styles.addRow}
-        data-review
         onSubmit={(event) => {
           event.preventDefault();
           addCustom();

@@ -2,13 +2,15 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { execute, personAccountId, type Command } from "~/domain/engine";
 import {
+  bankImport,
+  openPurchase,
+  openTransaction,
   findToast,
   findTransactionRow,
   readyOverview,
   renderShell,
-  budgetFixture,
+  withMom,
   transactionRow as row,
-  type Overview,
 } from "./shell-harness";
 
 // Trader Joe's, categorized as Gifts once by the owner.
@@ -24,43 +26,8 @@ const categorized: Command = {
   status: "posted",
 };
 
-const bankImport = (
-  logicalId: string,
-  payee: string,
-  amount = -3150,
-): Overview["imports"][number] => ({
-  connectionId: "bank",
-  logicalId,
-  fingerprint: logicalId.padEnd(64, "0"),
-  transactionId: undefined,
-  categoryId: undefined,
-  categoryName: null,
-  providerAccountId: "provider-checking",
-  accountId: "checking",
-  date: "2026-10-12",
-  payee,
-  amount,
-  pending: false,
-  removed: false,
-  needsMatchReview: false,
-  error: null,
-  history: [],
-  reviewEvidence: [],
-  quarantined: false,
-  eligibility: "eligible",
-});
-
 const editor = () =>
   within(screen.getByRole("form", { name: "Edit transaction" }));
-
-// The owner's budget with one person, Mom.
-const withMom = () =>
-  execute(budgetFixture(), "owner", {
-    type: "person.add",
-    id: "add-mom",
-    accountId: personAccountId("mom"),
-    name: "Mom",
-  });
 
 test("a waiting bank import from a remembered payee shows and saves its remembered category", async () => {
   const shell = await renderShell({
@@ -68,8 +35,19 @@ test("a waiting bank import from a remembered payee shows and saves its remember
     overview: () =>
       readyOverview({
         imports: [
-          bankImport("held-trader-joes", "Trader Joe's"),
-          bankImport("corner-deli", "Corner Deli"),
+          bankImport({
+            logicalId: "held-trader-joes",
+            payee: "Trader Joe's",
+            date: "2026-10-12",
+            amount: -3150,
+          }),
+          bankImport({
+            logicalId: "corner-deli",
+            payee: "Corner Deli",
+            date: "2026-10-12",
+            amount: -3150,
+            fingerprint: "b".repeat(64),
+          }),
         ],
       }),
   });
@@ -90,8 +68,7 @@ test("a waiting bank import from a remembered payee shows and saves its remember
   expect(shell.resolveImport.mock.calls[0]![0]).toEqual({
     connectionId: "bank",
     logicalId: "held-trader-joes",
-    expectedFingerprint:
-      "held-trader-joes000000000000000000000000000000000000000000000000",
+    expectedFingerprint: "a".repeat(64),
     expectedRevision: expect.any(Number) as number,
     command: expect.objectContaining({
       type: "transaction.upsert",
@@ -111,18 +88,9 @@ const household: Command = {
   name: "Household",
 };
 
-async function newTransaction(shell: Awaited<ReturnType<typeof renderShell>>) {
-  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
-  await shell.user.click(
-    screen.getByRole("button", { name: "Add transaction" }),
-  );
-  await shell.user.keyboard("{Escape}");
-  return within(screen.getByRole("form", { name: "New transaction" }));
-}
-
 test("a new transaction takes its payee's remembered category", async () => {
   const shell = await renderShell({ seedCommands: [categorized] });
-  const form = await newTransaction(shell);
+  const form = within(await openTransaction(shell.user));
   await shell.user.type(
     form.getByLabelText("Payee", { exact: true }),
     "Trader Joe's",
@@ -144,22 +112,23 @@ test("a new transaction takes its payee's remembered category", async () => {
   });
 });
 
-test("a share filled in from a payee's memory is noted once, under the form, and not again in the share picker", async () => {
-  const shell = await renderShell({
-    book: execute(withMom(), "owner", {
-      type: "transaction.upsert",
-      id: "seed-tea",
-      transactionId: "tea",
-      accountId: "checking",
-      categoryId: "gifts",
-      date: "2026-10-03",
-      payee: "Tea House",
-      amount: -1_000,
-      recordedAt: "2026-10-03T12:00:00Z",
-      counterpartyShare: { accountId: personAccountId("mom"), amount: 500 },
-    }),
+const teaHouse = () =>
+  execute(withMom(), "owner", {
+    type: "transaction.upsert",
+    id: "seed-tea",
+    transactionId: "tea",
+    accountId: "checking",
+    categoryId: "gifts",
+    date: "2026-10-03",
+    payee: "Tea House",
+    amount: -1_000,
+    recordedAt: "2026-10-03T12:00:00Z",
+    counterpartyShare: { accountId: personAccountId("mom"), amount: 500 },
   });
-  const form = await newTransaction(shell);
+
+test("a share filled in from a payee's memory is noted once, under the form, and not again in the share picker", async () => {
+  const shell = await renderShell({ book: teaHouse() });
+  const form = within(await openTransaction(shell.user));
   await shell.user.type(
     form.getByLabelText("Outflow", { exact: true }),
     "10.00",
@@ -185,21 +154,8 @@ test("a share filled in from a payee's memory is noted once, under the form, and
 });
 
 test("a payee shared half last time fills half of the new amount, once there is one", async () => {
-  const shell = await renderShell({
-    book: execute(withMom(), "owner", {
-      type: "transaction.upsert",
-      id: "seed-tea",
-      transactionId: "tea",
-      accountId: "checking",
-      categoryId: "gifts",
-      date: "2026-10-03",
-      payee: "Tea House",
-      amount: -1_000,
-      recordedAt: "2026-10-03T12:00:00Z",
-      counterpartyShare: { accountId: personAccountId("mom"), amount: 500 },
-    }),
-  });
-  const form = await newTransaction(shell);
+  const shell = await renderShell({ book: teaHouse() });
+  const form = within(await openTransaction(shell.user));
   await shell.user.type(
     form.getByLabelText("Payee", { exact: true }),
     "Tea House",
@@ -216,6 +172,37 @@ test("a payee shared half last time fills half of the new amount, once there is 
   await waitFor(() => expect(shell.execute).toHaveBeenCalledTimes(1));
   expect(shell.execute.mock.calls[0]![0].command).toMatchObject({
     payee: "Tea House",
+    categoryId: "gifts",
+    amount: -3000,
+    counterpartyShare: { accountId: personAccountId("mom"), amount: 1500 },
+  });
+});
+
+test("Save and add another uses the next payee's remembered share after a manual choice", async () => {
+  const shell = await renderShell({ book: teaHouse() });
+  const first = within(await openPurchase(shell.user));
+  await shell.user.click(first.getByRole("button", { name: /^Share / }));
+  await shell.user.click(
+    screen.getByRole("button", { name: "Share all of it with Mom" }),
+  );
+  await shell.user.click(
+    first.getByRole("button", { name: "Save and add another" }),
+  );
+
+  const next = within(screen.getByRole("form", { name: "New transaction" }));
+  await shell.user.type(
+    next.getByLabelText("Payee", { exact: true }),
+    "Tea House",
+  );
+  await shell.user.type(
+    next.getByLabelText("Outflow", { exact: true }),
+    "30.00",
+  );
+  await shell.user.click(next.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(shell.execute).toHaveBeenCalledTimes(2));
+  expect(shell.execute.mock.calls[1]![0].command).toMatchObject({
+    payee: "Tea House",
+    accountId: "checking",
     categoryId: "gifts",
     amount: -3000,
     counterpartyShare: { accountId: personAccountId("mom"), amount: 1500 },
@@ -239,7 +226,7 @@ test("a payee named after one of your people fills that person's full share", as
       },
     }),
   });
-  const form = await newTransaction(shell);
+  const form = within(await openTransaction(shell.user));
   await shell.user.type(
     form.getByLabelText("Outflow", { exact: true }),
     "20.00",
@@ -330,7 +317,7 @@ test("opening an uncategorized transaction already named Mom fills and saves her
 
 test("picking a remembered payee selects its whole category label for acceptance or replacement", async () => {
   const shell = await renderShell({ seedCommands: [categorized, household] });
-  const form = await newTransaction(shell);
+  const form = within(await openTransaction(shell.user));
   const payee = form.getByLabelText("Payee", { exact: true });
   const category = form.getByRole("combobox", { name: "Category" });
   await shell.user.type(payee, "Trader");
@@ -379,7 +366,7 @@ test("picking a remembered payee selects its whole category label for acceptance
 
 test("a payee with no memory prefills nothing, and a category you choose stays when the payee changes", async () => {
   const shell = await renderShell({ seedCommands: [categorized, household] });
-  const form = await newTransaction(shell);
+  const form = within(await openTransaction(shell.user));
   const payee = form.getByLabelText("Payee", { exact: true });
   const category = form.getByRole("combobox", { name: "Category" });
   await shell.user.type(payee, "Corner Deli");
@@ -450,7 +437,7 @@ test("Ready to Assign prefills only while the money comes in", async () => {
       },
     ],
   });
-  const form = await newTransaction(shell);
+  const form = within(await openTransaction(shell.user));
   const category = form.getByRole("combobox", { name: "Category" });
   await shell.user.type(
     form.getByLabelText("Payee", { exact: true }),

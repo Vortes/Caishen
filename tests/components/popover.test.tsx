@@ -6,13 +6,7 @@ import { Popover } from "~/components/ui/popover";
 import { SurfaceProvider } from "~/components/ui/surface";
 import surface from "~/components/ui/surface.module.css";
 import { Tooltip } from "~/components/ui/tooltip";
-
-// The themed root the shell passes to the provider.
-function themedRoot() {
-  const root = document.createElement("div");
-  document.body.append(root);
-  return root;
-}
+import { themedRoot } from "./themed-root";
 
 test("a popover renders its content in the provider's container", async () => {
   const user = userEvent.setup();
@@ -131,10 +125,11 @@ test("a trigger popover can hang from a separate anchor and still opens from its
         <Popover
           label="Share selected transactions"
           trigger={<button>Share</button>}
-          anchor={<span />}
+          anchor={<button>Selected transactions</button>}
         >
           <button type="button">With partner</button>
         </Popover>
+        <button>Outside</button>
       </div>
     </SurfaceProvider>,
   );
@@ -147,6 +142,15 @@ test("a trigger popover can hang from a separate anchor and still opens from its
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "With partner" }),
   );
+
+  await user.click(
+    screen.getByRole("button", { name: "Selected transactions" }),
+  );
+  expect(
+    screen.getByRole("dialog", { name: "Share selected transactions" }),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Outside" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("a trigger with a tooltip opens the popover", async () => {

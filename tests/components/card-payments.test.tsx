@@ -46,12 +46,14 @@ test("a funding target shows progress on a spending row but not a card payment",
 test("the Underfunded view includes a card whose reserve is short of its balance", async () => {
   const shell = await renderShell({ seedCommands: [card, reserve] });
   const views = screen.getByRole("group", { name: "Plan views" });
+  expect(screen.getByRole("button", { name: /^Gifts/ })).toBeTruthy();
   await shell.user.click(
     within(views).getByRole("button", { name: /^Underfunded/ }),
   );
   const payment = screen.getByRole("button", {
     name: /^Chase Sapphire payment/,
   });
+  expect(screen.queryByRole("button", { name: /^Gifts/ })).toBeNull();
   // The shortfall drives the filter, but the row only shows the reserve.
   expect(payment.textContent).not.toContain("$5,412.48");
   expect(within(payment).queryAllByRole("img")).toEqual([]);

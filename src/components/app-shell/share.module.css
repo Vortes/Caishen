@@ -1,6 +1,3 @@
-/* The Share column, its menu, and a shared entry's detail. Popover pieces
-   come from the move-money popover; only semantic tokens here. */
-
 .shareIcon {
   flex: none;
   color: var(--text-tertiary);
@@ -171,43 +168,9 @@
   align-items: flex-end;
   gap: 8px;
 }
-/* Two fields side by side line up by their labels, so a message an amount
-   gives about itself grows its column downward only. */
-.shareFormRow[data-fields] {
-  align-items: flex-start;
-}
 .shareFormRow > :first-child {
   flex: 1;
   min-width: 0;
-}
-.shareFormField {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-/* min-width lets the amount's well narrow to its basis, leaving the room
-   to "Who owes it". */
-.shareFormField[data-narrow] {
-  flex: 0 0 104px;
-  min-width: 0;
-}
-.shareForm .fullShare {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: var(--size-row-sm);
-  color: var(--text-secondary);
-}
-@media (pointer: coarse) {
-  .shareForm .fullShare {
-    min-height: var(--size-row-lg);
-  }
-}
-.formHint {
-  margin: 0;
-  color: var(--text-tertiary);
-  font-size: var(--type-small);
-  line-height: 1.45;
 }
 
 .footerHint {

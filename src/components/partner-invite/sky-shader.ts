@@ -149,19 +149,23 @@ const fragment = (variant: string) => /* glsl */ `
   ${cloudNoise}
   ${variant}
 
-  float heapDensity(vec2 p) {
+  vec2 warped(vec2 p) {
     vec2 warp = vec2(fbm(p * 0.6 + 3.1), fbm(p * 0.6 - 5.7));
-    return fbm(p + warp * 0.8);
+    return p + warp * 0.8;
+  }
+
+  float heapDensity(vec2 p) {
+    return fbm(warped(p));
   }
 
   // Puffy cumulus: warped fbm, cut off below a coverage threshold, lit from
   // the light's side by sampling a step toward it. Hands back the density
   // too, so the bank's seams can be cut from it without working it out again.
   vec4 clouds(vec2 p, float cover, vec2 toLight, float near, out float density) {
-    vec2 warp = vec2(fbm(p * 0.6 + 3.1), fbm(p * 0.6 - 5.7));
-    density = fbm(p + warp * 0.8);
+    vec2 at = warped(p);
+    density = fbm(at);
     float shape = smoothstep(cover, cover + SOFTNESS, density);
-    float lit = fbm(p + warp * 0.8 + toLight * 0.12);
+    float lit = fbm(at + toLight * 0.12);
     float shade = clamp(0.5 + (density - lit) * 4.0, 0.0, 1.0);
     return vec4(cloudColor(shade, near), shape);
   }

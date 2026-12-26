@@ -7,14 +7,9 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import EmbeddedPostgres from "embedded-postgres";
 
-// The Postgres the database and E2E tests run against: started for one run
-// on this machine, the version production runs, with every migration
-// applied, and removed when the run ends. Tests never reach a database that
-// outlives them.
-
 /**
- * Runs `body` with the URL of a freshly migrated database on a Postgres
- * started for the call, then stops the server and deletes its data.
+ * Starts a freshly migrated database on the production Postgres version.
+ * The server and its data live only for this call.
  */
 export async function withTestPostgres<Result>(
   body: (databaseUrl: string) => Promise<Result>,
@@ -65,9 +60,10 @@ export async function withTestPostgres<Result>(
         throw new Error("Postgres exited before it accepted connections.");
       throw error;
     }
-    await promisify(execFile)("npx", ["prisma", "migrate", "deploy"], {
+    await promisify(execFile)(process.execPath, ["--run", "db:migrate"], {
       env: {
         ...process.env,
+        CAISHEN_TEST_POSTGRES: "1",
         DATABASE_URL: databaseUrl,
         DATABASE_URL_UNPOOLED: databaseUrl,
       },
@@ -106,8 +102,14 @@ export function run(
     const signalGroup = (signal: NodeJS.Signals) => {
       try {
         if (child.pid) process.kill(-child.pid, signal);
-      } catch {
-        // The group has already ended.
+      } catch (error) {
+        const code =
+          error instanceof Error && "code" in error ? error.code : undefined;
+        if (code !== "ESRCH")
+          console.error("Could not signal the test process group", {
+            signal,
+            code,
+          });
       }
     };
     // The terminal's interrupt reaches this process's group, not the
@@ -121,7 +123,7 @@ export function run(
     );
     const endGroup = () => signalGroup("SIGKILL");
     process.once("exit", endGroup);
-    child.once("error", reject).once("exit", (code) => {
+    child.once("error", reject).once("close", (code) => {
       for (const [signal, passOn] of passedOn) process.off(signal, passOn);
       // Whatever the command left running goes with it.
       endGroup();

@@ -16,9 +16,6 @@ export type Way = {
   onGo: () => void;
 };
 
-// The action bar's frame: how many rows are selected, with the way to clear
-// them, then what can be done with them. A register's own action bar fills in
-// its actions.
 export function ActionBar({
   count,
   onClear,
@@ -32,7 +29,6 @@ export function ActionBar({
   hint?: string | false;
   children?: ReactNode;
 }) {
-  // With nothing selected, the action bar keeps just its way somewhere else.
   if (!count)
     return way ? (
       <div className={styles.slot}>

@@ -14,24 +14,21 @@ import {
   type Command,
 } from "../../src/domain/engine";
 import { withPeople } from "../../src/domain/people";
+import type { CommandInput } from "./fixtures/command";
 import { envelopeOf, personId, withPerson } from "./fixtures/people";
 
 const month = "2026-10";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
-// A personal budget with $1,000 in checking and three people: Mom, Dad,
-// and a friend.
 function solo() {
   let book = withPeople(createBook("alan", "Alan", month));
   for (const name of ["Mom", "Dad", "Friend"])
     book = withPerson(book, "alan", name);
   let sequence = 0;
-  const run = (command: WithoutId<Command>) => {
+  const run = (command: CommandInput) => {
     book = execute(book, "alan", {
       ...command,
       id: `operation-${++sequence}`,
     });
-    return book;
   };
   run({
     type: "account.add",
@@ -177,7 +174,6 @@ void test("a float assigned to a person's envelope comes out of Ready to Assign 
     view.categories.find((item) => item.id === envelopeOf("Mom"))!;
   assert.equal(budget.view().readyToAssign, 80_000);
   assert.equal(envelope(budget.view()).available, 20_000);
-  // Next month the float is still there and still not Ready to Assign.
   assert.equal(budget.view("2026-11").readyToAssign, 80_000);
   assert.equal(envelope(budget.view("2026-11")).available, 20_000);
 });
@@ -290,7 +286,9 @@ void test("a purchase entirely for Mom needs no personal category and can be rev
     1_154,
   );
   assert.equal(
-    view.categories.find((item) => item.counterpartyAccountId)!.available,
+    view.categories.find(
+      (item) => item.counterpartyAccountId === personId("Mom"),
+    )!.available,
     -1_154,
   );
   assert.equal(
@@ -365,7 +363,9 @@ void test("repayment funds a fully shared card purchase and a later refund leave
     -1_154,
   );
   assert.equal(
-    view.categories.find((item) => item.counterpartyAccountId)!.available,
+    view.categories.find(
+      (item) => item.counterpartyAccountId === personId("Mom"),
+    )!.available,
     1_154,
   );
   assert.equal(view.readyToAssign, 100_000);
@@ -491,7 +491,6 @@ void test("a fully reimbursable payee remembers the person without a purpose cat
   );
 });
 
-// Alan's budget with a Home category and one Amazon order shared with Mom.
 function sharedOrder(amount: number, share: number) {
   const budget = solo();
   budget.run({ type: "category.add", categoryId: "home", name: "Home" });
@@ -562,7 +561,6 @@ const storedBefore = (book: Book) =>
         : row,
     ),
   );
-// A later Amazon order booked with the same share in cents.
 const copiedOrder = (budget: ReturnType<typeof solo>, share: number) =>
   budget.run({
     type: "transaction.upsert",
@@ -619,6 +617,7 @@ void test("a share written off to nothing is not remembered for the payee's next
 
 void test("changing only the amount of an earlier shared purchase keeps the payee's newer memory", () => {
   const budget = sharedOrder(-10_000, 3_000);
+  budget.run({ type: "category.add", categoryId: "gifts", name: "Gifts" });
   budget.run({
     type: "transaction.upsert",
     transactionId: "mine",
@@ -626,7 +625,7 @@ void test("changing only the amount of an earlier shared purchase keeps the paye
     date: "2026-10-08",
     amount: -2_500,
     payee: "Amazon",
-    categoryId: "home",
+    categoryId: "gifts",
     recordedAt: "2026-10-08T12:00:00Z",
   });
   budget.run({
@@ -640,7 +639,12 @@ void test("changing only the amount of an earlier shared purchase keeps the paye
     categoryId: "home",
     recordedAt: "2026-10-09T12:00:00Z",
   });
-  assert.equal(nextOrder(budget.book, -11_000), undefined);
+  const restored = rowsToBook(bookToRows(budget.book)).budgets.alan!;
+  for (const amount of [-10_000, -11_000]) {
+    const next = { payee: "AMAZON", accountId: "checking", amount };
+    assert.equal(rememberedCategory(restored, next), "gifts");
+    assert.equal(rememberedCounterpartyShare(restored, next), undefined);
+  }
 });
 
 // A pending $40.00 dinner shared with Mom, then posted by the bank for a
@@ -732,14 +736,14 @@ void test("a bank amount update keeps each split line's half share at half and i
     ...purchase,
     amount: -2_004,
     lines: [
-      ["Mom", 501],
-      ["Dad", 300],
-    ].map(([name, amount]) => ({
+      { name: "Mom", amount: 501 },
+      { name: "Dad", amount: 300 },
+    ].map(({ name, amount }) => ({
       lineId: `with-${name}`,
       categoryId: "dining",
       amount: -1_002,
-      counterpartyShare: { accountId: personId(name as string), amount },
-    })) as { lineId: string; amount: number }[],
+      counterpartyShare: { accountId: personId(name), amount },
+    })),
   });
   const updated = execute(
     budget.book,
@@ -750,10 +754,13 @@ void test("a bank amount update keeps each split line's half share at half and i
   assert.deepEqual(
     projectBook(updated, "alan", month)
       .budget.transactions.find(({ id }) => id === "noodles")!
-      .lines!.map((line) => [line.amount, line.counterpartyShare?.amount]),
+      .lines!.map(({ amount, counterpartyShare }) => [
+        amount,
+        counterpartyShare,
+      ]),
     [
-      [-1_503, 751],
-      [-1_503, 300],
+      [-1_503, { accountId: personId("Mom"), amount: 751 }],
+      [-1_503, { accountId: personId("Dad"), amount: 300 }],
     ],
   );
 });
@@ -792,6 +799,17 @@ void test("rounding a bank amount update keeps fully reimbursable split lines wh
   );
   const view = projectBook(updated, "alan", month);
   assert.equal(view.personalSpending, 0);
+  const lines = view.budget.transactions.find(
+    ({ id }) => id === "noodles",
+  )!.lines!;
+  assert.deepEqual(
+    lines.map(({ amount, counterpartyShare }) => [amount, counterpartyShare]),
+    [
+      [-330, { accountId: personId("Mom"), amount: 330 }],
+      [-330, { accountId: personId("Dad"), amount: 330 }],
+      [-441, { accountId: personId("Friend"), amount: 441 }],
+    ],
+  );
   assert.equal(
     view.accounts
       .filter((item) => item.kind === "person")
@@ -821,15 +839,42 @@ void test("batch categorization leaves fully reimbursable lines without a purpos
       amount: 1_154,
     },
   });
+  assert.equal(budget.view().personalSpending, 0);
+  budget.run({ type: "category.add", categoryId: "food", name: "Food" });
+  budget.run({
+    type: "transaction.upsert",
+    transactionId: "dinner",
+    accountId: "checking",
+    date: "2026-10-06",
+    amount: -2_000,
+    payee: "Dinner",
+    recordedAt: "2026-10-06T12:00:00Z",
+    lines: [
+      { lineId: "mine", categoryId: "food", amount: -846 },
+      {
+        lineId: "mom",
+        amount: -1_154,
+        counterpartyShare: { accountId: personId("Mom"), amount: 1_154 },
+      },
+    ],
+  });
   budget.run({
     type: "transaction.categorize.batch",
-    transactionIds: ["noodles"],
+    transactionIds: ["noodles", "dinner"],
     categoryId: "dining",
   });
-  assert.equal(
-    budget.view().budget.transactions.find(({ id }) => id === "noodles")!
-      .categoryId,
-    undefined,
+  const view = budget.view();
+  const noodles = view.budget.transactions.find(({ id }) => id === "noodles")!;
+  const dinner = view.budget.transactions.find(({ id }) => id === "dinner")!;
+  assert.equal(noodles.categoryId, undefined);
+  assert.equal(noodles.history.at(-1)?.reason, "categorized");
+  assert.equal(dinner.history.at(-1)?.reason, "categorized");
+  assert.deepEqual(
+    dinner.lines?.map(({ id, categoryId }) => [id, categoryId]),
+    [
+      ["mine", "dining"],
+      ["mom", undefined],
+    ],
   );
-  assert.equal(budget.view().personalSpending, 0);
+  assert.equal(view.personalSpending, 846);
 });

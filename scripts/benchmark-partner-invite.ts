@@ -22,6 +22,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { chromium, type Page } from "@playwright/test";
+import { z } from "zod";
+import type { InvitePerf } from "../src/components/partner-invite/perf";
 
 const { values: options } = parseArgs({
   options: {
@@ -54,50 +56,64 @@ const PROFILES = {
 };
 type Profile = keyof typeof PROFILES;
 
-const pick = <T extends string>(value: string, all: readonly T[]) =>
-  value === "all" ? [...all] : [value as T];
-const profiles = pick<Profile>(options.profile, ["desktop", "phone"]);
-const skies = pick(options.sky, ["day", "night"] as const);
+function pick<T extends string>(
+  flag: string,
+  value: string,
+  all: readonly T[],
+) {
+  if (value === "all") return all;
+  const choice = all.find((option) => option === value);
+  if (!choice) throw new Error(`Choose --${flag} ${all.join("|")}|all.`);
+  return [choice];
+}
+const profiles = pick<Profile>("profile", options.profile, [
+  "desktop",
+  "phone",
+]);
+const skies = pick("sky", options.sky, ["day", "night"]);
 const runs = Number(options.runs);
+if (!Number.isSafeInteger(runs) || runs < 1)
+  throw new Error("--runs must be a positive integer.");
 
-type Report = {
-  canvases: Record<string, unknown>;
-  segments: {
-    name: string;
-    frames: number;
-    fps: number;
-    interval: { p50: number; p95: number; max: number };
-    janky: { over25: number; over50: number };
-    script: { mean: number; p95: number };
-    parts: Record<string, { mean: number; p95: number; max: number }>;
-    gpu: Record<string, { mean: number; p95: number }>;
-    renderers: Record<
-      string,
-      { calls: number; cpu: { mean: number; max: number } }
-    >;
-    long: {
-      count: number;
-      total: number;
-      max: number;
-      worst: {
-        duration: number;
-        script: number;
-        layout: number;
-        render: number;
-        top: string | null;
-      }[];
-    };
-  }[];
-};
+type Report = ReturnType<InvitePerf["report"]>;
+
+// Earlier reports need only the figures used in the comparison.
+const metric = z.number().finite();
+const segment = z.object({
+  name: z.string(),
+  interval: z.object({ p95: metric }),
+  janky: z.object({ over50: metric }),
+  script: z.object({ mean: metric }),
+  gpu: z.record(z.object({ mean: metric })),
+  long: z.object({ max: metric }),
+});
+const comparison = z.array(
+  z.object({
+    profile: z.string(),
+    sky: z.string(),
+    report: z.object({ segments: z.array(segment) }),
+  }),
+);
+type Comparison = z.infer<typeof comparison>;
+const before = options.compare
+  ? comparison.parse(JSON.parse(readFileSync(options.compare, "utf8")))
+  : null;
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const mark = (page: Page, name: string) =>
-  page.evaluate((label) => window.__invitePerf.mark(label), name);
+  page.evaluate((label) => {
+    if (!window.__invitePerf) throw new Error("Invite probe unavailable.");
+    window.__invitePerf.mark(label);
+  }, name);
 const phase = (page: Page, name: string, timeout = 30_000) =>
-  page.waitForFunction((step) => window.__invitePerf.phaseName === step, name, {
-    timeout,
-    polling: 50,
-  });
+  page.waitForFunction(
+    (step) => window.__invitePerf?.phaseName === step,
+    name,
+    {
+      timeout,
+      polling: 50,
+    },
+  );
 // A point in the scene's coordinates (1200 × 760, the card landing at
 // 600, 360), on screen.
 const onScreen = (page: Page, x: number, y: number) =>
@@ -218,9 +234,8 @@ try {
           `${options.url}/playground/partner-invite?perf&sky=${sky}`,
         );
         await play(page, profile);
-        const report = (await page.evaluate(() =>
-          window.__invitePerf.report(),
-        )) as Report;
+        const report = await page.evaluate(() => window.__invitePerf?.report());
+        if (!report) throw new Error("Invite probe unavailable.");
         results.push({ profile, sky, run, report });
         print(`${profile} · ${sky} · run ${run}`, report);
         await context.close();
@@ -231,21 +246,16 @@ try {
   await browser.close();
 }
 if (options.out) writeFileSync(options.out, JSON.stringify(results, null, 2));
-summarize(
-  results,
-  options.compare
-    ? (JSON.parse(readFileSync(options.compare, "utf8")) as Result[])
-    : null,
-);
+summarize(results, before);
 
 // Each segment's figures, the median over runs: frame pacing, script, GPU
 // (every canvas, summed), and the longest frame.
-function medians(all: Result[]) {
+function medians(all: Comparison) {
   const median = (values: number[]) => {
     const sorted = [...values].sort((a, b) => a - b);
     return sorted.length ? sorted[Math.floor((sorted.length - 1) / 2)]! : NaN;
   };
-  const grouped = new Map<string, Report["segments"]>();
+  const grouped = new Map<string, z.infer<typeof segment>[]>();
   for (const { profile, sky, report } of all)
     for (const segment of report.segments) {
       const key = `${profile} · ${sky} · ${segment.name}`;
@@ -259,12 +269,12 @@ function medians(all: Result[]) {
         ">50ms": median(segments.map((each) => each.janky.over50)),
         script: median(segments.map((each) => each.script.mean)),
         gpu: median(
-          segments.map((each) =>
-            Object.values(each.gpu).reduce(
-              (sum, canvas) => sum + canvas.mean,
-              0,
-            ),
-          ),
+          segments.flatMap((each) => {
+            const canvases = Object.values(each.gpu);
+            return canvases.length
+              ? [canvases.reduce((sum, canvas) => sum + canvas.mean, 0)]
+              : [];
+          }),
         ),
         "long max": median(segments.map((each) => each.long.max)),
       },
@@ -272,7 +282,7 @@ function medians(all: Result[]) {
   );
 }
 
-function summarize(after: Result[], before: Result[] | null) {
+function summarize(after: Result[], before: Comparison | null) {
   const now = medians(after);
   const then = before ? medians(before) : null;
   const shown = (value: number | undefined) =>
@@ -322,7 +332,6 @@ function print(title: string, report: Report) {
             script: fixed(segment.script.mean, 2),
             "script p95": fixed(segment.script.p95, 2),
             "sky gpu": fixed(gpu("sky"), 2),
-            "writing gpu": fixed(gpu("skywriting"), 2),
             "plane gpu": fixed(gpu("plane"), 2),
             calls,
             "long max": fixed(segment.long.max, 0),
@@ -351,10 +360,6 @@ function print(title: string, report: Report) {
 
 declare global {
   interface Window {
-    __invitePerf: {
-      mark(name: string): void;
-      phaseName: string;
-      report(): unknown;
-    };
+    __invitePerf?: InvitePerf;
   }
 }

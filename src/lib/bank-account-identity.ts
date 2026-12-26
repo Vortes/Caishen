@@ -34,11 +34,6 @@ export type BankAccountResolution<T> =
       candidates: T[];
     };
 
-const normalizedName = (value: string | null | undefined) =>
-  value?.trim().toLowerCase() ?? "";
-const normalizedMask = (value: string | null | undefined) =>
-  value?.trim() ?? "";
-
 // Rung 3's field comparison. Type and subtype decide first because a
 // different kind of account is different whatever its label; a missing mask,
 // name, or type leaves the question open rather than answering it.
@@ -58,18 +53,33 @@ function compareFields(
     (incoming.type !== stored.type || incoming.subtype !== stored.subtype)
   )
     return "different";
-  if (!normalizedMask(incoming.mask) || !normalizedMask(stored.mask))
-    return "unknown";
-  if (normalizedMask(incoming.mask) !== normalizedMask(stored.mask))
-    return "different";
-  if (
-    !normalizedName(incoming.name) ||
-    !normalizedName(stored.name) ||
-    normalizedName(incoming.name) !== normalizedName(stored.name) ||
-    !typeKnown
-  )
-    return "unknown";
-  return "same";
+  const mask = incoming.mask?.trim();
+  const storedMask = stored.mask?.trim();
+  if (!mask || !storedMask) return "unknown";
+  if (mask !== storedMask) return "different";
+  const name = incoming.name?.trim().toLowerCase();
+  return typeKnown && name && name === stored.name?.trim().toLowerCase()
+    ? "same"
+    : "unknown";
+}
+
+function resolveByFields<T extends BankAccountIdentity>(
+  incoming: BankAccountIdentity,
+  candidates: readonly T[],
+): Extract<BankAccountResolution<T>, { rung: 3 | 4 }> {
+  const exact: T[] = [];
+  const unknown: T[] = [];
+  for (const account of candidates) {
+    const comparison = compareFields(incoming, account);
+    if (comparison === "same") exact.push(account);
+    else if (comparison === "unknown") unknown.push(account);
+  }
+  if (exact.length > 1)
+    return { rung: 4, reason: "ambiguous", candidates: exact };
+  if (exact[0]) return { rung: 3, candidate: exact[0] };
+  if (unknown.length)
+    return { rung: 4, reason: "unknown", candidates: unknown };
+  return { rung: 4, reason: "no-match", candidates: [] };
 }
 
 export function resolveBankAccountIdentity<T extends BankAccountIdentity>(
@@ -105,79 +115,49 @@ export function resolveBankAccountIdentity<T extends BankAccountIdentity>(
     if (superseded.length === 1 && arrived.length === 1)
       return { rung: 2, existing: superseded[0]!.account };
   }
-  const comparable = context.candidates.filter(
-    ({ institutionId, absent }) =>
-      Boolean(context.institutionId) &&
-      institutionId === context.institutionId &&
-      absent,
+  const comparable = context.candidates.flatMap(
+    ({ account, institutionId, absent }) =>
+      context.institutionId && institutionId === context.institutionId && absent
+        ? [account]
+        : [],
   );
-  const exact = comparable.filter(
-    ({ account }) => compareFields(incoming, account) === "same",
-  );
-  const unknown = comparable.filter(
-    ({ account }) => compareFields(incoming, account) === "unknown",
-  );
-  if (exact.length > 1)
-    return {
-      rung: 4,
-      reason: "ambiguous",
-      candidates: exact.map(({ account }) => account),
-    };
-  if (exact.length === 1) return { rung: 3, candidate: exact[0]!.account };
-  if (unknown.length)
-    return {
-      rung: 4,
-      reason: "unknown",
-      candidates: unknown.map(({ account }) => account),
-    };
-  return { rung: 4, reason: "no-match", candidates: [] };
+  return resolveByFields(incoming, comparable);
 }
 
-export type BankLinkVerdict<T> = {
-  /** How much of what Link reported is already connected here. */
-  verdict: "none" | "some" | "all" | "unknown";
-  accounts: {
-    account: BankAccountIdentity;
-    resolution: BankAccountResolution<T>;
-  }[];
-};
-
 /** Compare Link metadata before exchange; incomplete or ambiguous evidence remains unknown. */
-export function bankLinkVerdict<T extends BankAccountIdentity>(
+export function bankLinkVerdict(
   reported: readonly BankAccountIdentity[],
   institutionId: string,
-  connection: { institutionId: string | null; accounts: readonly T[] },
-): BankLinkVerdict<T> {
-  const candidates = connection.accounts.map((account) => ({
-    account,
-    institutionId: connection.institutionId,
-    sameConnection: reported.some(
-      (item) => item.accountId === account.accountId,
-    ),
-    absent: !reported.some((item) => item.accountId === account.accountId),
-  }));
-  const accounts = reported.map((account) => ({
-    account,
-    resolution: resolveBankAccountIdentity(account, {
+  connection: {
+    institutionId: string | null;
+    accounts: readonly BankAccountIdentity[];
+  },
+): { verdict: "none" | "some" | "all" | "unknown" } {
+  if (!connection.accounts.length) return { verdict: "unknown" };
+  const reportedIds = new Set(reported.map((account) => account.accountId));
+  const candidates = connection.accounts.map((account) => {
+    const present = reportedIds.has(account.accountId);
+    return {
+      account,
+      institutionId: connection.institutionId,
+      sameConnection: present,
+      absent: !present,
+    };
+  });
+  let connected = 0;
+  let uncertain = false;
+  for (const account of reported) {
+    const resolution = resolveBankAccountIdentity(account, {
       institutionId,
       reported,
       candidates,
-    }),
-  }));
-  const connected = ({ resolution }: (typeof accounts)[number]) =>
-    resolution.rung !== 4;
-  const open = ({ resolution }: (typeof accounts)[number]) =>
-    resolution.rung === 4 && resolution.reason !== "no-match";
-  const verdict = !connection.accounts.length
-    ? "unknown"
-    : accounts.every(connected)
-      ? "all"
-      : accounts.some(connected)
-        ? "some"
-        : accounts.some(open)
-          ? "unknown"
-          : "none";
-  return { verdict, accounts };
+    });
+    if (resolution.rung !== 4) connected++;
+    else if (resolution.reason !== "no-match") uncertain = true;
+  }
+  if (connected === reported.length) return { verdict: "all" };
+  if (connected) return { verdict: "some" };
+  return { verdict: uncertain ? "unknown" : "none" };
 }
 
 export function sameBankAccount(
@@ -224,13 +204,6 @@ export function isBankAccountLive(
   );
 }
 
-export function bankAccountNeedsRecovery(
-  connection: Parameters<typeof isBankAccountLive>[0],
-  providerId: string,
-) {
-  return !isBankAccountLive(connection, providerId);
-}
-
 /** Missing provider identity requires an explicit budget-account choice. */
 export function bankRecoveryCandidates(
   incoming: BankAccountIdentity,
@@ -242,7 +215,7 @@ export function bankRecoveryCandidates(
     if (!institutionId || institutionId !== connection.institutionId) return [];
     return Object.entries(connection.accountMappings).flatMap(
       ([providerId, mapping]) => {
-        if (!bankAccountNeedsRecovery(connection, providerId)) return [];
+        if (isBankAccountLive(connection, providerId)) return [];
         const saved = connection.accounts.find(
           (account) => account.accountId === providerId,
         );
@@ -256,26 +229,16 @@ export function bankRecoveryCandidates(
           return [];
         return [
           {
-            account: {
-              ...(saved ?? { accountId: providerId, name: null, mask: null }),
-              budgetAccountId: mapping.accountId,
-            },
-            institutionId: connection.institutionId,
-            sameConnection: false,
-            absent: true,
+            ...(saved ?? { accountId: providerId, name: null, mask: null }),
+            budgetAccountId: mapping.accountId,
           },
         ];
       },
     );
   });
-  const resolution = resolveBankAccountIdentity(incoming, {
-    institutionId,
-    reported: [incoming],
-    candidates,
-  });
+  const resolution = resolveByFields(incoming, candidates);
   if (resolution.rung === 3)
     return [{ accountId: resolution.candidate.budgetAccountId, exact: true }];
-  if (resolution.rung !== 4) return [];
   return resolution.candidates.map((account) => ({
     accountId: account.budgetAccountId,
     exact: false,

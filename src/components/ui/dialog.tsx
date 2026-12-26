@@ -9,7 +9,7 @@ import { usePortalContainer, useSurfaceMotion } from "./surface";
 import surface from "./surface.module.css";
 import styles from "./dialog.module.css";
 
-export type DialogSize = "default" | "wide";
+type DialogSize = "default" | "wide";
 
 // Focus goes back to what had it when the dialog opened, for a dialog the
 // site opens itself rather than through a trigger.

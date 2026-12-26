@@ -21,9 +21,9 @@ export function isBankConnectionDisconnected(connection: ConnectionState) {
 /** Whether no update can run for the connection. */
 export function isBankConnectionTerminal(connection: ConnectionState) {
   return (
-    isBankConnectionDisconnected(connection) ||
-    (
-      terminalBankConnectionStatuses as readonly (string | null | undefined)[]
-    ).includes(connection.status)
+    Boolean(connection.disconnectedAt) ||
+    terminalBankConnectionStatuses.some(
+      (status) => status === connection.status,
+    )
   );
 }

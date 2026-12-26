@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { findToast, renderShell, waitForSaves } from "./shell-harness";
 
@@ -56,11 +56,15 @@ test("a category's name renames it, with undo, and the rename survives reload", 
   ).toBeTruthy();
   await shell.user.keyboard("{Escape}");
 
+  await shell.user.click(plan().getByRole("button", { name: "Edit Rent" }));
+  await shell.user.keyboard("Lease{Enter}");
+  await findToast("Renamed Rent to Lease");
   await shell.user.click(plan().getByRole("button", { name: "Edit Bills" }));
   await shell.user.keyboard("Housing{Enter}");
   await findToast("Renamed the Bills group to Housing");
   await waitForSaves();
   await shell.reload();
+  expect(names()).toContain("Lease");
   expect(plan().getByRole("button", { name: "Housing" })).toBeTruthy();
   expect(plan().queryByRole("button", { name: "Edit Visa payment" })).toBe(
     null,
@@ -146,9 +150,7 @@ test("right-clicking anywhere on a row or group header opens the same popover", 
   ).toBeTruthy();
   await shell.user.keyboard("{Escape}");
   // Caishen's own categories keep the browser's menu.
-  await shell.user.pointer({
-    keys: "[MouseRight]",
-    target: plan().getByRole("button", { name: /^Visa payment/ }),
-  });
+  const payment = plan().getByRole("button", { name: /^Visa payment/ });
+  expect(fireEvent.contextMenu(payment, { cancelable: true })).toBe(true);
   expect(screen.queryByRole("dialog")).toBe(null);
 });

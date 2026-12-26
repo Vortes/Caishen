@@ -1,11 +1,12 @@
 import type { Locator, Page } from "@playwright/test";
-import { expect, test } from "./shell-fixture";
+import { expect, test, shellPath } from "./shell-fixture";
 import {
   accountBalance,
   available,
   openRegister,
   reloadBudget,
   saved,
+  savePersonalCategory,
   transactionRow,
   transactions,
 } from "./shell-controls";
@@ -69,7 +70,6 @@ const choice: Record<Amount, string> = {
   custom: "Share a custom amount with Mom",
 };
 
-// Names someone new in Who is this for, then takes an amount for them.
 async function shareWithNewPerson(
   popover: Locator,
   amount: Amount,
@@ -115,7 +115,6 @@ async function selectAll(page: Page, payees: readonly string[]) {
 // when any is left uncategorized, then Share.
 async function confirmShare(
   page: Page,
-  count: number,
   summary: string,
   category: string | null,
 ) {
@@ -128,7 +127,7 @@ async function confirmShare(
     name: "Category for your portion",
   });
   const save = confirmation.getByRole("button", {
-    name: `Share ${count} ${count === 1 ? "transaction" : "transactions"}`,
+    name: "Share 2 transactions",
     exact: true,
   });
   if (category === null) await expect(field).toHaveCount(0);
@@ -166,7 +165,6 @@ for (const scenario of cases) {
       await shareWithNewPerson(popover, scenario.amount, true);
       await confirmShare(
         page,
-        shared.length,
         `${scenario.total} shared${scenario.amount === "half" ? " · 50/50 each" : ""}`,
         scenario.amount === "full" ? null : budget.category,
       );
@@ -179,18 +177,7 @@ for (const scenario of cases) {
         scenario.amount,
         false,
       );
-      const editor = page.getByRole("form", {
-        name: "Edit transaction",
-        exact: true,
-      });
-      const category = editor.getByRole("combobox", {
-        name: "Category",
-        exact: true,
-      });
-      await category.fill(budget.category);
-      await category.press("Enter");
-      await editor.getByRole("button", { name: "Save", exact: true }).click();
-      await expect(editor).toHaveCount(0);
+      await savePersonalCategory(page, budget.category);
     }
     for (const [index, purchase] of shared.entries())
       await expect(
@@ -259,15 +246,7 @@ for (const scenario of cases) {
   });
 }
 
-test("a row's Share splits half with the person last shared with in one click, with every other way beside it", async ({
-  page,
-  budgets,
-}) => {
-  const budget = await budgets.open(page, {
-    uncategorizedPurchases: purchases,
-  });
-  await openRegister(page, budget.account);
-  // Mom, from all of the coffee.
+async function shareCoffeeWithMom(page: Page) {
   await page
     .getByRole("button", { name: "Share Coffee for Mom", exact: true })
     .click();
@@ -279,6 +258,28 @@ test("a row's Share splits half with the person last shared with in one click, w
   await expect(shareButton(page, "Coffee for Mom", "$25.01")).toBeVisible();
   await saved(page);
 
+  return picker;
+}
+
+test("a row's Share splits half with the person last shared with in one click, with every other way beside it", async ({
+  page,
+  budgets,
+}) => {
+  const budget = await budgets.open(page, {
+    uncategorizedPurchases: purchases,
+  });
+  await openRegister(page, budget.account);
+  const picker = await shareCoffeeWithMom(page);
+
+  // Ada sorts first and was added most recently, but only Mom has a share.
+  await page.goto(`${shellPath}/settings/people`);
+  await page.getByRole("button", { name: "Add person…", exact: true }).click();
+  await page.getByPlaceholder("Name or company").fill("Ada");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await saved(page);
+  await page.goto(shellPath);
+  await openRegister(page, budget.account);
+
   // Lunch now offers half with Mom itself. The caret beside it holds the
   // other ways, without the half the cell already offered.
   await page
@@ -288,7 +289,14 @@ test("a row's Share splits half with the person last shared with in one click, w
     })
     .click();
   await expect(
+    picker.getByRole("button", { name: "Share half with Ada", exact: true }),
+  ).toBeVisible();
+  await picker.getByRole("rowheader", { name: "Mom", exact: true }).hover();
+  await expect(
     picker.getByRole("button", { name: choice.full, exact: true }),
+  ).toBeVisible();
+  await expect(
+    picker.getByRole("button", { name: choice.custom, exact: true }),
   ).toBeVisible();
   await expect(
     picker.getByRole("button", { name: choice.half, exact: true }),
@@ -303,18 +311,7 @@ test("a row's Share splits half with the person last shared with in one click, w
     })
     .click();
   // The rest is yours, so the editor opens for its category.
-  const editor = page.getByRole("form", {
-    name: "Edit transaction",
-    exact: true,
-  });
-  const category = editor.getByRole("combobox", {
-    name: "Category",
-    exact: true,
-  });
-  await category.fill(budget.category);
-  await category.press("Enter");
-  await editor.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(editor).toHaveCount(0);
+  await savePersonalCategory(page, budget.category);
   await expect(shareButton(page, "Lunch for Mom", "$7.51")).toBeVisible();
   await saved(page);
 
@@ -332,16 +329,7 @@ test("the selection's Not shared clears a mixed selection's one share, which sta
     uncategorizedPurchases: purchases,
   });
   await openRegister(page, budget.account);
-  await page
-    .getByRole("button", { name: "Share Coffee for Mom", exact: true })
-    .click();
-  await shareWithNewPerson(
-    page.getByRole("dialog", { name: "Who this is for", exact: true }),
-    "full",
-    false,
-  );
-  await expect(shareButton(page, "Coffee for Mom", "$25.01")).toBeVisible();
-  await saved(page);
+  await shareCoffeeWithMom(page);
 
   // One shared and one not: Not shared, under the people, is there to clear
   // the share.
@@ -352,7 +340,7 @@ test("the selection's Not shared clears a mixed selection's one share, which sta
   await popover
     .getByRole("button", { name: "Not shared", exact: true })
     .click();
-  await confirmShare(page, 2, "$0.00 shared", budget.category);
+  await confirmShare(page, "$0.00 shared", budget.category);
   await expect(
     page.getByRole("button", { name: /^Mom’s share of/ }),
   ).toHaveCount(0);
@@ -361,13 +349,21 @@ test("the selection's Not shared clears a mixed selection's one share, which sta
   await reloadBudget(page, budget);
   await expect(available(page, budget.category)).toHaveText("$159.96");
   await openRegister(page, budget.account);
-  for (const purchase of purchases) {
-    const row = transactionRow(page, purchase.payee);
+  for (const [payee, amount] of [
+    ["Coffee for Mom", "$12.50"],
+    ["Lunch for Mom", "$7.51"],
+  ] as const) {
+    const row = transactionRow(page, payee);
     await expect(row).toContainText(budget.category);
-    // Each offers half with Mom again, and the other ways beside it.
     await expect(
       page.getByRole("button", {
-        name: `Share ${purchase.payee} another way`,
+        name: `Share half of ${payee} with Mom: ${amount}`,
+        exact: true,
+      }),
+    ).toBeAttached();
+    await expect(
+      page.getByRole("button", {
+        name: `Share ${payee} another way`,
         exact: true,
       }),
     ).toBeAttached();

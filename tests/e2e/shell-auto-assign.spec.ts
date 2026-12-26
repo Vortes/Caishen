@@ -1,3 +1,4 @@
+import { nextMonth } from "./calendar";
 import { expect, test } from "./shell-fixture";
 import {
   assigned,
@@ -11,9 +12,7 @@ test("Auto-Assign from a category's details survives reload with the correct Rea
   page,
   budget,
 }) => {
-  const next = new Date(`${budget.month}-15T12:00:00Z`);
-  next.setUTCMonth(next.getUTCMonth() + 1);
-  const month = next.toISOString().slice(0, 7);
+  const month = nextMonth(budget.month);
   await showMonth(page, month);
   await expect(assigned(page, "Gifts")).toHaveText("$0.00");
   await page

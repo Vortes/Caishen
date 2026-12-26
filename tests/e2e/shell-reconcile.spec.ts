@@ -17,6 +17,12 @@ test("confirming a matching cleared balance locks the account's cleared transact
   });
   await openRegister(page, budget.account);
   await expect(page.getByText("Never reconciled")).toBeVisible();
+  const toggles = page.getByRole("button", {
+    name: "Mark uncleared",
+    exact: true,
+  });
+  await expect(toggles).toHaveCount(2);
+  for (const toggle of await toggles.all()) await expect(toggle).toBeEnabled();
 
   await page.getByRole("button", { name: "Reconcile", exact: true }).click();
   const flow = page.getByRole("dialog", {
@@ -30,9 +36,23 @@ test("confirming a matching cleared balance locks the account's cleared transact
   await reloadBudget(page, budget);
   await openRegister(page, budget.account);
   await expect(page.getByText("Reconciled today")).toBeVisible();
-  await expect(
-    transactionRow(page, "Corner market").getByLabel("Reconciled"),
-  ).toBeVisible();
+  const changeStatus = page.getByRole("button", {
+    name: /^Mark (un)?cleared$/,
+  });
+  await expect(changeStatus).toHaveCount(0);
+  for (const payee of ["Starting Balance", "Corner market"]) {
+    const row = transactionRow(page, payee);
+    await expect(row.getByLabel("Reconciled")).toBeVisible();
+    await row.getByText(payee, { exact: true }).dblclick();
+    const editor = page.getByRole("form", {
+      name: "Edit transaction",
+      exact: true,
+    });
+    await expect(editor).toBeVisible();
+    await expect(changeStatus).toHaveCount(0);
+    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(editor).toHaveCount(0);
+  }
   await expect(accountBalance(page)).toHaveText("$975.00");
 });
 

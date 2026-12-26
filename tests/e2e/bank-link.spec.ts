@@ -41,6 +41,9 @@ test("accounts with different details allow a second login only after Connect an
   await expect(
     dialog.getByText(/selected accounts look different/),
   ).toBeVisible();
+  await expect(
+    dialog.getByText(/names or last digits are missing/),
+  ).toHaveCount(0);
   await dialog
     .getByRole("button", { name: "Connect anyway", exact: true })
     .click();
@@ -52,6 +55,7 @@ test("accounts with different details allow a second login only after Connect an
     }),
   ).toBeVisible({ timeout: 30_000 });
   await page.keyboard.press("Escape");
+  await page.reload();
   await bankCount(page, 2);
 });
 

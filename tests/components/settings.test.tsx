@@ -113,12 +113,12 @@ const hours = [
   { value: "8", label: "8 a.m." },
 ];
 
-function SendAt({ onChange = () => undefined }: { onChange?: () => void }) {
+function SendAt() {
   return (
     <SurfaceProvider container={document.body}>
       <SettingsSection heading="Daily review email">
         <SettingRow label="Send at" description="New York time.">
-          <Select value="7" onChange={onChange} options={hours} />
+          <Select value="7" onChange={() => undefined} options={hours} />
         </SettingRow>
       </SettingsSection>
     </SurfaceProvider>

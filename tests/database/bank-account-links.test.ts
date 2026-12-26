@@ -6,8 +6,7 @@ import { Prisma, PrismaClient } from "../../src/generated/prisma";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
 
 // The database, not code, refuses two live feeds into one budget account and
-// a feed with no provider account behind it (ADR 0009). Nothing in this
-// release writes these tables; the inserts here stand in for the writer.
+// a feed with no provider account behind it (ADR 0009).
 assertDevelopmentDatabase(process.env);
 
 async function fixture(t: TestContext) {
@@ -57,7 +56,7 @@ async function fixture(t: TestContext) {
         ...data,
       },
     });
-  return { db, connection, providerAccount, link };
+  return { providerAccount, link };
 }
 
 const refused = (code: string) => (error: unknown) =>

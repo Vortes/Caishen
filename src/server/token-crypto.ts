@@ -1,8 +1,12 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
+export function isBankTokenKey(value: string) {
+  return /^[a-f0-9]{64}$/i.test(value);
+}
+
 function encryptionKey(): Buffer {
   const value = process.env.BANK_TOKEN_ENCRYPTION_KEY;
-  if (!value || !/^[a-f0-9]{64}$/i.test(value))
+  if (!value || !isBankTokenKey(value))
     throw new Error(
       "Set BANK_TOKEN_ENCRYPTION_KEY to 32 random bytes encoded as 64 hex characters before connecting a bank.",
     );

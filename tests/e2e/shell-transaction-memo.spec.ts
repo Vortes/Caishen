@@ -1,5 +1,9 @@
 import type { Page } from "@playwright/test";
-import { connectPartner } from "./partner-household";
+import {
+  addJordanChecking,
+  connectPartner,
+  sharePurchase,
+} from "./partner-household";
 import { expect, shellPath, test } from "./shell-fixture";
 import { entries, openRegister, saved, transactionRow } from "./shell-controls";
 
@@ -73,56 +77,26 @@ test("one click outside an open transaction leaves it, unless it has changes", a
 
 test("a shared purchase's memo is the partners' to edit, and both see it", async ({
   page,
+  budget,
   budgets,
 }) => {
   test.setTimeout(180_000);
-  const budget = await budgets.open(page);
   const jordan = await connectPartner({
     page,
     budgets,
-    partnerName: "Jordan",
+    partnerFirstName: "Jordan",
   });
 
   // Jordan pays for parking that's all yours, with a note on it.
   await budgets.asPartner(jordan, async (partner) => {
-    await partner
-      .getByRole("button", { name: "Add account", exact: true })
-      .click();
-    const account = partner.getByRole("form", { name: "Add account" });
-    await account.getByLabel("Account name").fill("Jordan checking");
-    await account.getByLabel("Opening balance").fill("500");
-    await account
-      .getByRole("button", { name: "Add account", exact: true })
-      .click();
-    await openRegister(partner, "Jordan checking");
-    await partner
-      .getByRole("button", { name: "Add transaction", exact: true })
-      .click();
-    const form = partner.getByRole("form", {
-      name: "New transaction",
-      exact: true,
-    });
-    await partner
-      .getByRole("dialog", { name: "Date calendar", exact: true })
-      .press("Escape");
-    await form
-      .getByRole("combobox", { name: "Date", exact: true })
-      .fill(budget.date);
-    await form.getByLabel("Payee", { exact: true }).fill("Platinum Parking");
-    await form.getByLabel("Outflow", { exact: true }).fill("71");
-    await form.getByRole("button", { name: /^Share/ }).click();
-    await partner
-      .getByRole("dialog", { name: "Who this is for", exact: true })
-      .getByRole("button", {
-        name: "Share all of it with Caishen E2E",
-        exact: true,
-      })
-      .click();
-    await form
-      .getByRole("textbox", { name: "Memo", exact: true })
-      .fill("Garage on 5th");
-    await form.getByRole("button", { name: "Save", exact: true }).click();
-    await saved(partner);
+    await addJordanChecking(partner);
+    await sharePurchase(
+      partner,
+      budget.date,
+      "Platinum Parking",
+      "71",
+      "Garage on 5th",
+    );
   });
 
   // You see Jordan's note in their ledger, and add to it.
@@ -151,7 +125,6 @@ test("a shared purchase's memo is the partners' to edit, and both see it", async
   ).toBeVisible();
   await expect(entry).toContainText("Garage on 5th, two hours");
 
-  // Jordan sees your edit on their purchase.
   await budgets.asPartner(jordan, async (partner) => {
     await openRegister(partner, "Jordan checking");
     await expect(transactionRow(partner, "Platinum Parking")).toContainText(

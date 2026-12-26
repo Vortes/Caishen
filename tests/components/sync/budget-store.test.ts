@@ -5,7 +5,7 @@ import {
 } from "~/components/sync/budget-client";
 import type { BudgetStore, Notice } from "~/components/sync/budget-store";
 import { applyChangeSet, rowsIn, toRowSet } from "~/domain/change-sets";
-import { executeWithChanges, projectBook, type Command } from "~/domain/engine";
+import { executeWithChanges, projectBook } from "~/domain/engine";
 import {
   bookToRows,
   rowsToPersonalLedger,
@@ -16,9 +16,14 @@ import { buildCommandCorpus } from "../../domain/fixtures/command-corpus";
 import { SyncError } from "~/components/sync/transport";
 import { clientBuild } from "~/components/sync/trpc-transport";
 import { CLIENT_FORMAT } from "~/domain/client-format";
-import { FakeConnection, FakeServer, household } from "./fake-server";
-
-const month = "2026-10";
+import {
+  assign,
+  FakeConnection,
+  FakeServer,
+  household,
+  month,
+  serverMonth,
+} from "./fake-server";
 
 function setup() {
   const server = new FakeServer(household());
@@ -36,26 +41,12 @@ function setup() {
   return { server, connection, client, store: client.store, notices };
 }
 
-const assign = (id: string, categoryId: string, amount: number): Command => ({
-  type: "assign",
-  id,
-  categoryId,
-  month,
-  amount,
-});
-
 // The microtask that publishes the store's changes.
 const published = () => Promise.resolve();
 
 function assigned(store: BudgetStore, categoryId: string) {
   return store.month(month)!.categories.find((item) => item.id === categoryId)!
     .assigned;
-}
-
-/** What the server holds, as Alex's browser should show it. */
-function serverMonth(server: FakeServer) {
-  const ledger = rowsToPersonalLedger(rowsIn(server.rows), "alex");
-  return projectBook(ledger, "alex", month, month);
 }
 
 describe("BudgetStore", () => {
@@ -250,16 +241,13 @@ describe("BudgetStore", () => {
         "alex",
         assign(`other-${index}`, category, 1_000 * (index + 1)),
       );
-    const ledgers: unknown[] = [];
-    store.subscribe(() => ledgers.push(store.getSnapshot().ledger));
-    const before = store.getSnapshot().ledger;
+    const published = vi.fn(() => store.getSnapshot());
+    store.subscribe(published);
     client.signal.emit();
     await client.idle();
-    const changed = ledgers.filter((ledger, index) =>
-      index === 0 ? ledger !== before : ledger !== ledgers[index - 1],
-    );
-    expect(changed).toHaveLength(1);
-    expect(store.getSnapshot()).toMatchObject({ revision: 3 });
+    expect(published).toHaveBeenCalledTimes(1);
+    expect(published).toHaveReturnedWith(store.getSnapshot());
+    expect(store.getSnapshot()).toMatchObject({ status: "ready", revision: 3 });
     expect(store.month(month)).toEqual(serverMonth(server));
   });
 
@@ -309,12 +297,20 @@ describe("BudgetStore", () => {
     expect(server.pulls.length).toBeGreaterThan(2);
     expect(store.month(month)).toEqual(serverMonth(server));
 
+    const categories = () => store.month(month)!.categories.map(({ id }) => id);
+    expect(categories()).toContain("dining");
     server.act("alex", assign("other", "rent", 1_000));
+    server.act("alex", {
+      type: "category.delete",
+      id: "delete-dining",
+      categoryId: "dining",
+    });
     server.oldestDelta = 1;
     server.pulls.length = 0;
     await client.refresh();
     expect(server.pulls[0]!.input.since).toBe(0);
-    expect(store.getSnapshot().revision).toBe(1);
+    expect(store.getSnapshot().revision).toBe(2);
+    expect(categories()).not.toContain("dining");
     expect(store.month(month)).toEqual(serverMonth(server));
   });
 
@@ -343,6 +339,7 @@ describe("BudgetStore", () => {
     await client.ready;
     await client.idle();
     expect(changed).toBe(true);
+    expect(shown).toContain("ready");
     expect(shown).not.toContain("empty");
     expect(store.getSnapshot()).toMatchObject({ status: "ready", revision: 1 });
     expect(store.getSnapshot().ledger!.budget.name).toBe("Alex renamed");
@@ -382,12 +379,15 @@ describe("BudgetStore", () => {
   });
 });
 
+const timers = () =>
+  vi.useFakeTimers({
+    toFake: ["Date", "setTimeout", "clearTimeout"],
+    now: new Date("2026-10-20T19:00:00Z"),
+  });
+
 describe("Outbox retries", () => {
   test("retries with the same operation id and says saving is paused after three failures", async () => {
-    vi.useFakeTimers({
-      toFake: ["Date", "setTimeout", "clearTimeout"],
-      now: new Date("2026-10-20T19:00:00Z"),
-    });
+    timers();
     const { client, store, server, connection } = setup();
     await vi.advanceTimersByTimeAsync(0);
     await client.ready;
@@ -421,10 +421,7 @@ describe("Outbox retries", () => {
   });
 
   test("a command applied before its answer was lost is confirmed by the next pull", async () => {
-    vi.useFakeTimers({
-      toFake: ["Date", "setTimeout", "clearTimeout"],
-      now: new Date("2026-10-20T19:00:00Z"),
-    });
+    timers();
     const { client, store, server, connection } = setup();
     await vi.advanceTimersByTimeAsync(0);
     await client.ready;
@@ -478,17 +475,18 @@ describe("Outbox retries", () => {
   });
 
   test("a failed refresh is retried and reported after three failures", async () => {
-    vi.useFakeTimers({
-      toFake: ["Date", "setTimeout", "clearTimeout"],
-      now: new Date("2026-10-20T19:00:00Z"),
-    });
+    timers();
     const { client, store, server, connection } = setup();
     await vi.advanceTimersByTimeAsync(0);
     await client.ready;
     server.act("alex", assign("other", "rent", 1_000));
     for (let attempt = 0; attempt < 3; attempt++) connection.failNext("pull");
     client.signal.emit();
-    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().refreshFailed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(store.getSnapshot().refreshFailed).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(store.getSnapshot().refreshFailed).toBe(true);
     await vi.advanceTimersByTimeAsync(4_000);
     expect(store.getSnapshot()).toMatchObject({
@@ -499,12 +497,6 @@ describe("Outbox retries", () => {
 });
 
 describe("Sync that can't go on", () => {
-  const timers = () =>
-    vi.useFakeTimers({
-      toFake: ["Date", "setTimeout", "clearTimeout"],
-      now: new Date("2026-10-20T19:00:00Z"),
-    });
-
   test("a command the server can never accept is dropped and rolled back, not retried", async () => {
     timers();
     const { client, store, server, connection, notices } = setup();

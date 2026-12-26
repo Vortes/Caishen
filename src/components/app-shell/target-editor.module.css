@@ -14,11 +14,6 @@
   flex-direction: column;
   gap: 6px;
 }
-.field > label:not(.check),
-.inline > label {
-  color: var(--text-secondary);
-  font-size: var(--type-small);
-}
 
 .check {
   display: flex;
@@ -46,13 +41,6 @@
 }
 .year {
   width: 104px;
-}
-
-.hint {
-  margin: 0;
-  color: var(--text-tertiary);
-  font-size: var(--type-small);
-  text-wrap: pretty;
 }
 
 /* Delete sits apart from Cancel and Save, at the other end of the row. */

@@ -7,7 +7,7 @@ import { WellButton } from "./field-button";
 import styles from "./field.module.css";
 import { Popover } from "./popover";
 
-export type SelectOption = { value: string; label: string };
+type SelectOption = { value: string; label: string };
 
 // One choice from a short list, in the field's well. It opens a list on the
 // Popover module as wide as the well; the current choice carries a check and
@@ -72,8 +72,7 @@ export function Select({
     ) {
       const text = search.current.text + event.key.toLowerCase();
       search.current = { text, at: Date.now() };
-      // A first letter looks past the focused option, so pressing it again
-      // steps through the options that start with it.
+      // After a pause, a new prefix starts after the focused option.
       const from = text.length === 1 ? at + 1 : Math.max(at, 0);
       const found = [...options.keys()]
         .map((offset) => (from + offset) % options.length)

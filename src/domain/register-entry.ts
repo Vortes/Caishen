@@ -2,6 +2,8 @@ import type { Account, Budget, Loan, Transaction } from "./engine";
 import { counterpartyLines } from "./counterparty";
 import {
   isTransfer,
+  READY_TO_ASSIGN,
+  transferDirection,
   transferCounterparts,
   transferNeedsCategory,
 } from "./transfers";
@@ -31,7 +33,6 @@ export type BankInboxItem = {
   amount: number;
   pending: boolean;
   categoryId?: string | null;
-  payee?: string;
   error?: string | null;
   needsMatchReview?: boolean;
   // The recorded card payment this pending import is matched with
@@ -82,6 +83,17 @@ type WaitingImport = Pick<
   | "needsMatchReview"
 >;
 
+export function isWaitingImport(item: WaitingImport) {
+  return (
+    item.eligibility === "eligible" &&
+    !item.removed &&
+    !item.quarantined &&
+    !item.transactionId &&
+    !item.error &&
+    !item.needsMatchReview
+  );
+}
+
 // Pending bank imports matched with the recorded card payment each is the
 // bank's side of, by the payment side's transaction id. A match needs one
 // payment side waiting for the import and one import waiting for that side,
@@ -91,15 +103,7 @@ export function pendingPaymentMatches<T extends WaitingImport>(
   budget: Pick<Budget, "transactions">,
   imports: readonly T[],
 ): Map<T, string> {
-  const waiting = imports.filter(
-    (item) =>
-      !item.removed &&
-      !item.quarantined &&
-      !item.transactionId &&
-      !item.error &&
-      !item.needsMatchReview &&
-      item.eligibility === "eligible",
-  );
+  const waiting = imports.filter(isWaitingImport);
   const sidesFor = (item: T) =>
     budget.transactions.filter((transaction) =>
       awaitsPaymentImport(transaction, item),
@@ -134,10 +138,11 @@ function matchedPayment(
   );
 }
 
-function bankImportActionIssue(
+function bankImportLinkIssue(
   budget: RegisterBudget,
   imported: BankInboxItem,
-  action: "record" | "link",
+  account: Account | undefined,
+  payment: Transaction | null,
 ): string | null {
   if (imported.quarantined) return quarantinedImportMessage;
   const eligibilityIssue = importEligibilityIssue(imported.eligibility);
@@ -147,18 +152,10 @@ function bankImportActionIssue(
     budget.loans.some((loan) => loan.id === imported.accountId)
   )
     return loanActivityReviewMessage;
-  if (!budget.accounts.some((account) => account.id === imported.accountId))
-    return unmappedImportMessage;
-  if (matchedPayment(budget, imported)) return matchedPaymentMessage;
-  if (action === "record") {
-    if (imported.transactionId) return alreadyLinkedImportMessage;
-    if (imported.removed)
-      return "This provider record was removed; do not create a new purchase from it.";
-  }
-  return null;
+  if (!account) return unmappedImportMessage;
+  return payment ? matchedPaymentMessage : null;
 }
 
-export type ShareState = "none" | "partial" | "full";
 export type Capability = { ok: true } | { ok: false; reason: string };
 export type EditCapability =
   { ok: true; command: "transaction.upsert" } | { ok: false; reason: string };
@@ -182,14 +179,9 @@ export type Capabilities = {
 // this shape, the account it sits on, and the transaction's own flags.
 export type TransactionShape =
   // uncategorized: neither a purpose category nor any share is recorded yet.
-  | {
-      kind: "purchase";
-      share: ShareState;
-      split: boolean;
-      uncategorized: boolean;
-    }
+  | { kind: "purchase"; uncategorized: boolean }
   | { kind: "income" }
-  | { kind: "refund"; share: ShareState }
+  | { kind: "refund" }
   // counterpart is the single other side; null when it is missing or
   // ambiguous. counterparts lists everything that matched.
   | {
@@ -242,8 +234,6 @@ export type RegisterEntry =
     }
   | {
       origin: "import";
-      eligibility: ImportEligibility;
-      item: BankInboxItem;
       // The recorded card payment this pending import is matched with.
       payment: Transaction | null;
       capabilities: Capabilities;
@@ -295,27 +285,12 @@ function shapeOf(
   item: Transaction,
   loan: Loan | undefined,
 ): TransactionShape {
-  const lines = counterpartyLines(item);
-  const totalShare = lines.reduce(
-    (total, line) => total + (line.counterpartyShare?.amount ?? 0),
-    0,
-  );
-  const share: ShareState =
-    totalShare === 0
-      ? "none"
-      : totalShare === Math.abs(item.amount)
-        ? "full"
-        : "partial";
   switch (item.kind) {
     case "purchase":
       return {
         kind: item.kind,
-        share,
-        split: Boolean(item.lines?.length),
-        uncategorized: lines.length === 0,
+        uncategorized: counterpartyLines(item).length === 0,
       };
-    case "refund":
-      return { kind: item.kind, share };
     case "transfer":
     case "card-payment": {
       const counterparts = transferCounterparts(budget, item);
@@ -479,10 +454,23 @@ export function classifyRegisterEntry(
   if ("quarantined" in input) {
     const item = input;
     const payment = matchedPayment(budget, item);
-    const record = capability(bankImportActionIssue(budget, item, "record"));
     const account = budget.accounts.find(
       (account) => account.id === item.accountId,
     );
+    const linkIssue = bankImportLinkIssue(budget, item, account, payment);
+    const record = capability(
+      linkIssue ??
+        (item.transactionId
+          ? alreadyLinkedImportMessage
+          : item.removed
+            ? "This provider record was removed; do not create a new purchase from it."
+            : null),
+    );
+    const canCategorize =
+      record.ok &&
+      (account?.kind === "cash" || account?.kind === "credit") &&
+      !item.error &&
+      !item.needsMatchReview;
     const review = capability(
       !record.ok
         ? record.reason
@@ -493,8 +481,6 @@ export function classifyRegisterEntry(
     );
     return {
       origin: "import",
-      item,
-      eligibility: item.eligibility,
       payment,
       capabilities: {
         edit: { ok: false, reason: "Record this bank activity first" },
@@ -506,26 +492,17 @@ export function classifyRegisterEntry(
           : capability("Posted bank activity uses Approve"),
         reject: record,
         remove: unavailable,
-        categorize:
-          record.ok &&
-          (account?.kind === "cash" || account?.kind === "credit") &&
-          !item.error &&
-          !item.needsMatchReview
-            ? record
-            : unavailable,
+        categorize: canCategorize ? record : unavailable,
         record,
-        link: capability(bankImportActionIssue(budget, item, "link")),
+        link: capability(linkIssue),
         repay: capability("Record this bank activity first"),
         unmatch: payment ? { ok: true } : unavailable,
         share:
-          record.ok &&
-          (account?.kind === "cash" || account?.kind === "credit") &&
-          !item.error &&
-          !item.needsMatchReview &&
+          canCategorize &&
           (item.amount < 0 ||
             (item.amount > 0 &&
               Boolean(item.categoryId) &&
-              item.categoryId !== "__ready_to_assign__"))
+              item.categoryId !== READY_TO_ASSIGN))
             ? { mode: "edit" }
             : { mode: "none" },
       },
@@ -536,18 +513,20 @@ export function classifyRegisterEntry(
   );
   if (!account) throw new Error("Account access denied");
   const destination =
-    "transferAccountId" in input
+    "transferAccountId" in input && input.transferAccountId !== undefined
       ? budget.accounts.find(
           (account) => account.id === input.transferAccountId,
         )
       : undefined;
-  const loan = budget.loans.find(
-    (loan) =>
-      ("loanId" in input && loan.id === input.loanId) ||
-      loan.payments.some((payment) => payment.id === input.linkedId),
-  );
-  const sending = input.amount < 0 ? account : destination;
-  const receiving = input.amount < 0 ? destination : account;
+  const loanId = "loanId" in input ? input.loanId : undefined;
+  const loan =
+    loanId !== undefined || input.linkedId !== undefined
+      ? budget.loans.find(
+          (loan) =>
+            loan.id === loanId ||
+            loan.payments.some((payment) => payment.id === input.linkedId),
+        )
+      : undefined;
   const item: Transaction = {
     ...input,
     kind:
@@ -555,9 +534,7 @@ export function classifyRegisterEntry(
       (loan
         ? "loan-payment"
         : destination
-          ? sending?.kind === "cash" && receiving?.kind === "credit"
-            ? "card-payment"
-            : "transfer"
+          ? transferDirection(account, destination, input.amount).kind
           : input.amount < 0
             ? "purchase"
             : input.categoryId || input.lines || input.counterpartyShare
@@ -575,7 +552,8 @@ export function classifyRegisterEntry(
   const counterpart = "counterpart" in shape ? shape.counterpart : null;
   const other =
     destination ??
-    budget.accounts.find((account) => account.id === counterpart?.accountId);
+    (counterpart &&
+      budget.accounts.find((account) => account.id === counterpart.accountId));
   const boundary = Boolean(other && transferNeedsCategory(account, other));
   const category = isTransfer(item)
     ? boundary
@@ -638,9 +616,8 @@ export function directEntryAccounts<T extends Account>(accounts: T[]): T[] {
 
 export const openingSnapshotChangedMessage =
   "This activity may already be included in this account's opening balance. Investigate the bank's changes or uncertain matches before recording an adjustment; importing it could count it twice.";
-export const beforeStartMessage =
+const beforeStartMessage =
   "This activity is already included in the opening balance or predates the import start date. Ignore it rather than duplicating opening history.";
-export const openingSnapshotMessage = beforeStartMessage;
 export const unmappedImportMessage =
   "Map this provider account to your own ledger account first.";
 export function importEligibilityIssue(
@@ -650,9 +627,8 @@ export function importEligibilityIssue(
     case "eligible":
       return null;
     case "before_start":
-      return beforeStartMessage;
     case "opening_snapshot":
-      return openingSnapshotMessage;
+      return beforeStartMessage;
     case "opening_snapshot_changed":
       return openingSnapshotChangedMessage;
     case "loan_activity":

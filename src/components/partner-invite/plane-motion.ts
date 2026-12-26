@@ -3,7 +3,7 @@ import { cloudHit, gatherProgress, poofProgress } from "./cloud";
 import { inviteConfig } from "./config";
 import { clamp, easeInOut, span } from "./motion";
 import { NEAR_DRIFT } from "./sky-shader";
-import { timeline } from "./timeline";
+import { foldIntervals, timeline } from "./timeline";
 import {
   airSeconds,
   flightPose,
@@ -48,10 +48,6 @@ export const sheet = new Matrix4().set(
 );
 // Card-local x of the folded plane's middle, so it flies centered.
 const middle = PLANE_CENTER - CARD.width / 2;
-// How the unfolding is divided: open the fuselage while turning the sheet
-// over (a plane's wing tops are the back of the sheet, and the invitation
-// is on the front), then undo the flat folds, last first.
-export const SEGMENTS = [0.34, 0.14, 0.2, 0.16, 0.16];
 
 const world = (x: number, y: number, z: number) =>
   new Matrix4().makeTranslation(x, -y, z);
@@ -127,7 +123,7 @@ function jolt(seconds: number): [number, number] {
 // it's where the plane meets it at the moment they touch. Its drift is
 // across the screen, not the world, so the camera's turn doesn't bend it;
 // nearer the camera than the table, it moves less to cover the same ground.
-function cloudFrame(elapsed: number) {
+function cloudFrame(elapsed: number, tilt: Matrix4, follow: Matrix4) {
   const { center, contact } = cloudHit();
   const speed =
     NEAR_DRIFT *
@@ -138,8 +134,8 @@ function cloudFrame(elapsed: number) {
   return {
     matrix: new Matrix4()
       .makeTranslation(drifted, 0, 0)
-      .multiply(viewTilt())
-      .multiply(camera(elapsed))
+      .multiply(tilt)
+      .multiply(follow)
       .multiply(new Matrix4().makeTranslation(center.x, center.y, center.z)),
     gather: gatherProgress(elapsed),
     poof: poofProgress(elapsed),
@@ -171,7 +167,7 @@ function wingtips() {
 // pure function of time, so the trail is just where each tip was over the
 // last moments, recomputed every frame and seen from where the camera is
 // now; it stops growing at touchdown and fades out on its own.
-function vaporTrails(elapsed: number): Trail[] {
+function vaporTrails(elapsed: number, view: Matrix4): Trail[] {
   const { life, opacity } = inviteConfig.trail;
   if (life <= 0 || opacity <= 0) return [];
   const newest = Math.min(elapsed, airSeconds());
@@ -181,7 +177,6 @@ function vaporTrails(elapsed: number): Trail[] {
     points: [] as Vector3[],
     ages: [] as number[],
   }));
-  const view = viewTilt().multiply(camera(elapsed));
   for (let i = 0; i < TRAIL_POINTS; i++) {
     const at = newest - ((newest - oldest) * i) / (TRAIL_POINTS - 1);
     const matrix = view.clone().multiply(flyingMatrix(at));
@@ -196,32 +191,29 @@ function vaporTrails(elapsed: number): Trail[] {
 export function arrivalFrame(elapsed: number): PlaneFrame {
   const { keel, dihedral } = inviteConfig.plane;
   const { flying, open } = arrivalProgress(elapsed);
-  const trails = vaporTrails(elapsed);
+  const tilt = viewTilt();
+  const follow = camera(elapsed);
+  const cloud = cloudFrame(elapsed, tilt, follow);
+  const view = tilt.multiply(follow);
+  const trails = vaporTrails(elapsed, view);
 
   if (open === 0) {
     return {
       shape: folded(keel, dihedral),
-      matrix: viewTilt()
-        .multiply(camera(elapsed))
-        .multiply(flyingMatrix(flying)),
+      matrix: view.multiply(flyingMatrix(flying)),
       opacity: 1,
       trails,
-      cloud: cloudFrame(elapsed),
+      cloud,
     };
   }
 
-  // Each step starts a little before the last finishes, by the stagger.
-  const steps: number[] = [];
-  let start = 0;
-  for (const length of SEGMENTS) {
-    const from = Math.max(0, start - length * timeline.unfold.stagger);
-    steps.push(easeInOut(span(open, from, start + length)));
-    start += length;
-  }
-  const [body, ...flat] = steps as [number, ...number[]];
-  const angles = folded(keel, dihedral).folds.slice();
+  const progress = (index: number) =>
+    easeInOut(span(open, ...foldIntervals[index]!));
+  const body = progress(0);
+  const angles = folded(keel, dihedral).folds;
   unfoldOrder.forEach((group, index) => {
-    for (const fold of group) angles[fold] = Math.PI * (1 - flat[index]!);
+    const angle = Math.PI * (1 - progress(index + 1));
+    for (const fold of group) angles[fold] = angle;
   });
   // The sheet opens where the plane came to rest; the camera brings it
   // square to the middle of the frame.
@@ -229,14 +221,14 @@ export function arrivalFrame(elapsed: number): PlaneFrame {
   return {
     shape: { folds: angles, body: 1 - body, keel, dihedral },
     matrix: viewTilt(easeInOut(span(open, 0.4, 0.93)))
-      .multiply(camera(elapsed))
+      .multiply(follow)
       .multiply(world(rest.x, rest.y, 60 * Math.sin(Math.PI * body)))
       .multiply(new Matrix4().makeRotationFromQuaternion(rest.facing))
       .multiply(new Matrix4().makeRotationX(Math.PI * (1 - body)))
       .multiply(new Matrix4().makeTranslation(-middle, 0, 0))
       .multiply(sheet),
-    opacity: 1 - span(open, 0.94, 1),
+    opacity: 1 - span(open, timeline.unfold.handoff, 1),
     trails,
-    cloud: cloudFrame(elapsed),
+    cloud,
   };
 }

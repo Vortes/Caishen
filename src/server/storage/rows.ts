@@ -60,10 +60,7 @@ function rowFilter(spec: TableSpec, workspace: Prisma.Sql, query: RowQuery) {
 // column name, in key order. The household id is left out: every row has
 // the same.
 function aggregate(spec: TableSpec, from: Prisma.Sql) {
-  const names = [
-    ...(spec.key === "key" ? keyColumns(spec) : []),
-    ...spec.columns,
-  ].map((column) => column.name);
+  const names = spec.columns.map((column) => column.name);
   const order = keyColumns(spec)
     .map((column) => `r."${column.name}"`)
     .join(", ");
@@ -96,7 +93,7 @@ function readStored(
         if (!(error instanceof StoredRowError)) throw error;
         return {
           table: spec.table,
-          id: spec.key === "key" ? String(stored.key) : rowIdOf(spec, stored),
+          id: rowIdOf(spec, stored),
           issues: [{ path: [], code: "custom", message: error.message }],
         };
       }
@@ -404,13 +401,10 @@ function groupKeys(keys: Pick<WireRow, "table" | "id">[]) {
   return byTable;
 }
 
-const recordType = (columns: { name: string; type: string }[]) =>
+const recordType = (columns: TableSpec["columns"]) =>
   Prisma.raw(
     columns
-      .map(
-        (column) =>
-          `"${column.name}" ${postgresTypes[column.type as keyof typeof postgresTypes]}`,
-      )
+      .map((column) => `"${column.name}" ${postgresTypes[column.type]}`)
       .join(", "),
   );
 
@@ -441,7 +435,7 @@ async function writeRows(
     );
     const key = keyColumns(spec);
     if (live.length) {
-      const columns = [...(spec.key === "key" ? key : []), ...spec.columns];
+      const { columns } = spec;
       const names = columns.map((column) => column.name);
       const conflict = ["workspaceId", ...key.map((column) => column.name)];
       steps.push(Prisma.sql`${Prisma.raw(`"w${steps.length}"`)} AS (
@@ -719,32 +713,17 @@ export const changeSetSchema = z.object({
 }) as unknown as z.ZodType<ChangeSet, z.ZodTypeDef, unknown>;
 export const operationCommandSchema = z.record(z.unknown());
 
-/**
- * A household's latest operations, newest first, without their change
- * sets: how many rows each changed (null once forgotten) and, for a
- * revert, the operation it reverted.
- */
 export async function recentOperations(
   db: Database,
   workspaceId: string,
   limit: number,
 ) {
-  return db.$queryRaw<
-    {
-      operationId: string;
-      actorId: string;
-      source: string;
-      type: string;
-      revision: number;
-      targetOperationId: string | null;
-      changes: number | null;
-    }[]
-  >`SELECT "operationId", "actorId", "source", "type", "revision",
-      "command"->>'targetOperationId' AS "targetOperationId",
-      CASE WHEN "changeSet" IS NULL THEN NULL
-        ELSE jsonb_array_length("changeSet"->'after') END AS "changes"
-    FROM "Operation" WHERE "workspaceId" = ${workspaceId}
-    ORDER BY "revision" DESC, "createdAt" DESC LIMIT ${limit}`;
+  return db.operation.findMany({
+    where: { workspaceId },
+    select: { operationId: true, type: true },
+    orderBy: [{ revision: "desc" }, { createdAt: "desc" }],
+    take: limit,
+  });
 }
 
 /** Forgets every operation of a household (development reseeding). */
@@ -752,10 +731,6 @@ export async function forgetOperations(db: Database, workspaceId: string) {
   await db.operation.deleteMany({ where: { workspaceId } });
 }
 
-/**
- * Records, in another household, that a member's operations were applied,
- * so retrying one after joining that household never applies it twice.
- */
 /**
  * Drops the commands and change sets a household's operations keep, leaving
  * only which operations ran, as when they hold a deleted member's records.
@@ -770,6 +745,10 @@ export async function forgetOperationRecords(
   });
 }
 
+/**
+ * Records, in another household, that a member's operations were applied,
+ * so retrying one after joining that household never applies it twice.
+ */
 export async function carryOperations(
   db: Database,
   input: { from: string; to: string; actorId: string },

@@ -1,11 +1,16 @@
 import type { State, View } from "~/components/budget/types";
 import { newId } from "~/components/budget/format";
-import type { Command } from "~/domain/engine";
+import { READY_TO_ASSIGN } from "~/domain/transfers";
 import {
   rememberedCategory,
   rememberedCounterpartyShare,
 } from "~/domain/payee-memory";
-import { createTransactionDraft, READY_TO_ASSIGN } from "./transaction-draft";
+import {
+  amountFields,
+  createTransactionDraft,
+  draftShare,
+  type TransactionUpsert,
+} from "./transaction-draft";
 
 export type BankImport = State["imports"][number];
 
@@ -43,11 +48,8 @@ export function createImportDraft(view: View, item: BankImport) {
     payee: item.payee,
     categoryId:
       importCategory(view, item) ?? (item.amount > 0 ? READY_TO_ASSIGN : ""),
-    counterpartyShare: share
-      ? { ...share, amount: (share.amount / 100).toFixed(2) }
-      : undefined,
-    outflow: item.amount < 0 ? (-item.amount / 100).toFixed(2) : "",
-    inflow: item.amount > 0 ? (item.amount / 100).toFixed(2) : "",
+    counterpartyShare: share ? draftShare(share) : undefined,
+    ...amountFields(item.amount),
     status: item.pending ? ("pending" as const) : ("posted" as const),
     cleared: !item.pending,
   };
@@ -63,7 +65,10 @@ export function importShare(view: View, item: BankImport) {
     : undefined;
 }
 
-export function importReviewCommand(view: View, item: BankImport): Command {
+export function importReviewCommand(
+  view: View,
+  item: BankImport,
+): TransactionUpsert {
   if (!item.accountId) throw new Error("Map this bank account first.");
   const category = importCategory(view, item);
   return {

@@ -48,7 +48,11 @@ test("the arrow keys move through the list from the current choice, and Enter pi
   render(<AccountType />);
 
   await user.click(screen.getByRole("combobox", { name: "Account type" }));
-  await user.keyboard("{ArrowDown}{ArrowDown}{ArrowUp}{ArrowDown}{Enter}");
+  await user.keyboard("{ArrowDown}{ArrowDown}{ArrowUp}");
+  expect(document.activeElement).toBe(
+    screen.getByRole("option", { name: "Credit card" }),
+  );
+  await user.keyboard("{ArrowDown}{Enter}");
 
   expect(screen.getByRole("status").textContent).toBe("tracking");
   expect(screen.queryByRole("listbox")).toBeNull();

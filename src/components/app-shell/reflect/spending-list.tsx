@@ -1,15 +1,23 @@
 "use client";
 
-import { ChevronRightIcon } from "lucide-react";
 import { Skeleton } from "~/components/ui/skeleton";
 import { money } from "../model";
 import shell from "../shell.module.css";
-import { seriesColor, type Highlight } from "./chart-utils";
-import { OTHER, type DrillPath, type Report } from "./report";
+import { formatShare, seriesColor, type Highlight } from "./chart-utils";
+import { itemKey, OTHER, type DrillPath, type Report } from "./report";
+import styles from "./reflect.module.css";
 
 const nounOf = (level: Report["level"]) =>
   level === "groups" ? "Category groups" : "Categories";
-import styles from "./reflect.module.css";
+
+function ListHeader({ noun }: { noun: string }) {
+  return (
+    <div className={styles.listHeader} aria-hidden>
+      <span>{noun}</span>
+      <span>Total spending</span>
+    </div>
+  );
+}
 
 // YNAB's ranked sidebar: every item at this level, largest first, each with
 // its total and a bar for its share of spending. It is also the chart's table
@@ -28,10 +36,7 @@ export function SpendingList({
   return (
     <div className={styles.spendingList}>
       <div role="group" aria-label={`${noun} by spending`}>
-        <div className={styles.listHeader} aria-hidden>
-          <span>{noun}</span>
-          <span>Total spending</span>
-        </div>
+        <ListHeader noun={noun} />
         {report.items.map((item) => {
           const chartId = item.slot === null ? OTHER : item.id;
           const percent = formatShare(item.share);
@@ -50,11 +55,6 @@ export function SpendingList({
             >
               <span className={styles.listName}>
                 <span className={shell.truncate}>{item.name}</span>
-                <ChevronRightIcon
-                  size={13}
-                  className={styles.drillIcon}
-                  aria-hidden
-                />
               </span>
               <span className={styles.listAmount}>{money(item.total)}</span>
               <span className={styles.shareLine} aria-hidden>
@@ -80,7 +80,7 @@ export function SpendingList({
           {report.inflows.map((item) => (
             <button
               type="button"
-              key={item.id}
+              key={itemKey(item.id)}
               className={styles.listRow}
               onClick={() =>
                 highlight.drill({
@@ -91,11 +91,6 @@ export function SpendingList({
             >
               <span className={styles.listName}>
                 <span className={shell.truncate}>{item.name}</span>
-                <ChevronRightIcon
-                  size={13}
-                  className={styles.drillIcon}
-                  aria-hidden
-                />
               </span>
               <span className={styles.listAmount} data-inflow>
                 {money(item.total, true)}
@@ -129,10 +124,7 @@ export function SpendingListSkeleton({ level }: { level: Report["level"] }) {
   return (
     <div className={styles.spendingList}>
       <div>
-        <div className={styles.listHeader}>
-          <span>{nounOf(level)}</span>
-          <span>Total spending</span>
-        </div>
+        <ListHeader noun={nounOf(level)} />
         {rows.map(([name, amount, share], index) => (
           <div key={index} className={styles.listRow}>
             <Skeleton width={name} />
@@ -158,9 +150,4 @@ function Note() {
       payments, transfers, and income don’t count.
     </p>
   );
-}
-
-export function formatShare(share: number) {
-  if (share > 0 && share < 0.01) return "<1%";
-  return `${Math.round(share * 100)}%`;
 }

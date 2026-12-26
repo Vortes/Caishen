@@ -1,4 +1,4 @@
-import { run, withTestPostgres } from "../src/server/dev/test-postgres";
+import { runNodeTests } from "./run-node-tests";
 
 const usage = `Usage: npm run test:sandbox [-- <node --test arguments>]
 
@@ -9,28 +9,11 @@ No other database is touched.
 It needs PLAID_SANDBOX_CLIENT_ID and PLAID_SANDBOX_SECRET, from the
 environment or from .env.local.`;
 
-async function main() {
-  const args = process.argv.slice(2);
-  if (args.includes("--help") || args.includes("-h")) {
-    console.log(usage);
-    return;
-  }
-  process.exitCode = await withTestPostgres((databaseUrl) =>
-    run(
-      process.execPath,
-      ["--import", "tsx", "--test", ...args, "tests/sandbox/*.test.ts"],
-      {
-        DATABASE_URL: databaseUrl,
-        DATABASE_URL_UNPOOLED: databaseUrl,
-        // The test supplies the settings it exercises; the app's own
-        // required settings are not part of it.
-        SKIP_ENV_VALIDATION: "1",
-      },
-    ),
-  );
-}
-
-main().catch((failure: unknown) => {
-  console.error(failure instanceof Error ? failure.message : failure);
-  process.exitCode = 1;
-});
+await runNodeTests(
+  usage,
+  (args, databaseUrl) => ({
+    args: ["--test", ...args, "tests/sandbox/*.test.ts"],
+    env: { DATABASE_URL: databaseUrl, DATABASE_URL_UNPOOLED: databaseUrl },
+  }),
+  ["PLAID_SANDBOX_CLIENT_ID", "PLAID_SANDBOX_SECRET"],
+);

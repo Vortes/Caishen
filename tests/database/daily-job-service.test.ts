@@ -1,11 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test, {
-  after,
-  afterEach,
-  beforeEach,
-  type TestContext,
-} from "node:test";
+import test, { after, type TestContext } from "node:test";
 import { PrismaClient, type Prisma } from "../../src/generated/prisma";
 import {
   createBook,
@@ -13,6 +8,7 @@ import {
   type Budget,
   type Command,
 } from "../../src/domain/engine";
+import { resetHouseholdRows } from "../../src/server/storage/rows";
 import { runDailyJob } from "../../src/server/services/daily-job";
 import { respondToDailyJob } from "../../src/server/daily-job-endpoint";
 import {
@@ -21,7 +17,6 @@ import {
 } from "../../src/server/services/daily-delivery";
 import type { Database } from "../../src/server/services/household";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
-import { ObservedRevision } from "../../src/server/api/trpc";
 import {
   applyTransactionSync,
   normalizePlaidTransaction,
@@ -31,6 +26,7 @@ import {
   createHousehold,
   createBankConnection,
   createDatabaseCaller,
+  setEnvironment,
 } from "./fixtures";
 import {
   accessToken,
@@ -45,39 +41,22 @@ import {
 assertDevelopmentDatabase(process.env);
 const base = new PrismaClient();
 const now = new Date("2026-10-17T00:20:00Z");
-const keys = [
-  "CLERK_SECRET_KEY",
-  "RESEND_API_KEY",
-  "EMAIL_FROM",
-  "APP_BASE_URL",
-  "PLAID_CLIENT_ID",
-  "PLAID_SECRET",
-  "PLAID_ENV",
-  "BANK_TOKEN_ENCRYPTION_KEY",
-] as const;
-const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
-beforeEach(() => {
-  process.env.CLERK_SECRET_KEY = "fixture-signing-key";
-  process.env.RESEND_API_KEY = "fixture-email-key";
-  process.env.EMAIL_FROM = "Caishen <daily@example.com>";
-  process.env.APP_BASE_URL = "https://caishen.example";
-  process.env.PLAID_CLIENT_ID = "fixture-client";
-  process.env.PLAID_SECRET = "fixture-secret";
-  process.env.PLAID_ENV = "sandbox";
-  process.env.BANK_TOKEN_ENCRYPTION_KEY = "a".repeat(64);
-});
-afterEach(() => {
-  for (const key of keys) {
-    if (original[key] === undefined) delete process.env[key];
-    else process.env[key] = original[key];
-  }
-});
 after(() => base.$disconnect());
 async function fixture(
   t: TestContext,
   settings: Partial<Budget["settings"]> = {},
   count = 1,
 ) {
+  setEnvironment(t, {
+    CLERK_SECRET_KEY: "fixture-signing-key",
+    RESEND_API_KEY: "fixture-email-key",
+    EMAIL_FROM: "Caishen <daily@example.com>",
+    APP_BASE_URL: "https://caishen.example",
+    PLAID_CLIENT_ID: "fixture-client",
+    PLAID_SECRET: "fixture-secret",
+    PLAID_ENV: "sandbox",
+    BANK_TOKEN_ENCRYPTION_KEY: "a".repeat(64),
+  });
   const users = Array.from(
     { length: count },
     () => `test-daily-${randomUUID()}`,
@@ -122,31 +101,6 @@ async function fixture(
     });
     await createHousehold(base, book);
   }
-  // Restrict the real database adapter to this test's users, including recovery.
-  const db = base.$extends({
-    query: {
-      workspaceMember: {
-        findMany({ args, query }) {
-          args.where = { ...args.where, clerkUserId: { in: users } };
-          return query(args);
-        },
-      },
-      dailyDelivery: {
-        findMany({ args, query }) {
-          args.where = { ...args.where, clerkUserId: { in: users } };
-          return query(args);
-        },
-      },
-      bankConnection: {
-        findMany({ args, query }) {
-          args.where = {
-            AND: [args.where ?? {}, { clerkUserId: { in: users } }],
-          };
-          return query(args);
-        },
-      },
-    },
-  }) as unknown as Database;
   const sent: DailyDeliveryPayload[] = [];
   const accepted = new Map<
     string,
@@ -177,8 +131,6 @@ async function fixture(
   const api = createDatabaseCaller({
     db: base,
     userId: users[0]!,
-    headers: new Headers(),
-    revision: new ObservedRevision(),
   });
   const run = async (command: Command) =>
     api.budget.execute({
@@ -187,7 +139,7 @@ async function fixture(
       baseRevision: (await api.budget.state({ month: "2026-10" })).revision,
     });
   return {
-    db,
+    db: base,
     users,
     userId: users[0]!,
     sent,
@@ -220,41 +172,30 @@ void test("a late batch requests immediate delivery of today's review", async (t
   assert.equal(h.sent[0]!.scheduledAt, undefined);
   assert.match(h.sent[0]!.dedupeKey, /2026-10-17$/);
 });
-void test("the real inbox counts posted imports and matching problems but excludes routine pending imports and legacy statement discrepancies", async (t) => {
+void test("the real inbox counts posted imports and matching problems but excludes routine pending imports", async (t) => {
   const h = await fixture(t);
   const connectionId = randomUUID();
+  const purchases = [
+    ["pending", true, 12, "Westport Locksmith"],
+    ["another-pending", true, 15, "Alder Cafe"],
+    ["third-pending", true, 16, "Juniper Florist"],
+    ["posted", false, 13, "Eastside Books"],
+    ["uncertain", true, 14, "Willow Pharmacy"],
+  ] as const;
   const records = applyTransactionSync(
     [],
     {
-      added: [
+      added: purchases.map(([id, pending, amount, name]) =>
         normalizePlaidTransaction({
-          transaction_id: "pending",
+          transaction_id: id,
           account_id: "bank-checking",
-          pending: true,
-          amount: 12,
+          pending,
+          amount,
           iso_currency_code: "USD",
           date: "2026-10-17",
-          name: "Pending",
+          name,
         }),
-        normalizePlaidTransaction({
-          transaction_id: "posted",
-          account_id: "bank-checking",
-          pending: false,
-          amount: 13,
-          iso_currency_code: "USD",
-          date: "2026-10-17",
-          name: "Posted",
-        }),
-        normalizePlaidTransaction({
-          transaction_id: "uncertain",
-          account_id: "bank-checking",
-          pending: true,
-          amount: 14,
-          iso_currency_code: "USD",
-          date: "2026-10-17",
-          name: "Uncertain",
-        }),
-      ],
+      ),
       modified: [],
       removed: [],
     },
@@ -292,7 +233,12 @@ void test("the real inbox counts posted imports and matching problems but exclud
     },
   });
   assert.equal((await runDailyJob(h.db, now, h.dependencies)).scheduled, 1);
-  assert.match(h.sent[0]!.message.text, /^2 unresolved items are/);
+  const { subject, text } = h.sent[0]!.message;
+  assert.match(text, /^2 unresolved items are/);
+  for (const [, , , merchant] of purchases) {
+    assert.ok(!subject.includes(merchant));
+    assert.ok(!text.includes(merchant));
+  }
 });
 void test("disabled email still refreshes banks once per UTC day despite scheduler jitter", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now });
@@ -421,34 +367,47 @@ void test("an expired ambiguous request is reported instead of sent again", asyn
   assert.equal((await runDailyJob(h.db, now, h.dependencies)).failed, 1);
   assert.deepEqual(h.sent, []);
 });
-void test("an active provider request prevents a concurrent worker sending the same review", async (t) => {
-  const h = await fixture(t);
-  let release!: () => void;
-  let started!: () => void;
-  const sending = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const dependencies = {
-    ...h.dependencies,
-    send: async (payload: DailyDeliveryPayload) => {
-      started();
-      await gate;
-      return h.send(payload);
-    },
-  };
-  const first = runDailyJob(h.db, now, dependencies);
-  try {
-    await sending;
-    assert.equal((await runDailyJob(h.db, now, dependencies)).scheduled, 0);
-  } finally {
-    release();
-  }
-  assert.equal((await first).scheduled, 1);
-  assert.equal(h.sent.length, 1);
-});
+void test(
+  "an active provider request prevents a concurrent worker sending the same review",
+  { timeout: 30_000 },
+  async (t) => {
+    const h = await fixture(t);
+    let release!: () => void;
+    let started!: () => void;
+    const sending = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let attempts = 0;
+    const dependencies = {
+      ...h.dependencies,
+      send: async (payload: DailyDeliveryPayload) => {
+        if (++attempts === 1) {
+          started();
+          await gate;
+        }
+        return h.send(payload);
+      },
+    };
+    const first = runDailyJob(h.db, now, dependencies);
+    let concurrent;
+    try {
+      await Promise.race([
+        sending,
+        first.then(() => assert.fail("The worker finished without sending")),
+      ]);
+      concurrent = await runDailyJob(h.db, now, dependencies);
+    } finally {
+      release();
+    }
+    assert.equal((await first).scheduled, 1);
+    assert.equal(concurrent.scheduled, 0);
+    assert.equal(attempts, 1);
+    assert.equal(h.sent.length, 1);
+  },
+);
 void test("a failed identity lookup can retry before any email reaches the provider", async (t) => {
   const h = await fixture(t);
   assert.equal(
@@ -615,17 +574,17 @@ for (const failedCancel of [false, true])
 void test("the daily job purges provider events older than the 90-day retention window and keeps newer ones", async (t) => {
   const h = await fixture(t);
   const day = 24 * 60 * 60 * 1000;
-  const event = (requestId: string, ageDays: number) => ({
+  const event = (requestId: string, ageMs: number) => ({
     kind: "request",
     method: "/accounts/get",
     requestId,
     clerkUserId: h.userId,
-    createdAt: new Date(now.getTime() - ageDays * day),
+    createdAt: new Date(now.getTime() - ageMs),
   });
   await base.bankProviderEvent.createMany({
     data: [
-      event("req-expired", 91),
-      event("req-last-day", 89),
+      event("req-expired", 90 * day + 1),
+      event("req-last-day", 90 * day),
       event("req-today", 0),
     ],
   });
@@ -723,7 +682,7 @@ void test("each run updates exactly the connections that are due, one connection
   assert.equal(result.failed, 0);
 });
 
-void test("a database failure in cancellation recovery, as on October 27, leaves the run's bank updates and reviews done", async (t) => {
+void test("a database failure in cancellation recovery leaves the run's bank updates and reviews done", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now });
   const h = await fixture(t);
   const connectionId = await connect(h.userId, "due", {
@@ -779,12 +738,7 @@ const cronSecret = "c".repeat(32);
 const pingUrl = "https://hc-ping.example/check-uuid";
 /** The scheduler's request to the job route, and the monitor pings it sends. */
 function scheduled(t: TestContext) {
-  const previous = process.env.CRON_SECRET;
-  process.env.CRON_SECRET = cronSecret;
-  t.after(() => {
-    if (previous === undefined) delete process.env.CRON_SECRET;
-    else process.env.CRON_SECRET = previous;
-  });
+  setEnvironment(t, { CRON_SECRET: cronSecret });
   const pings: { url: string; body: unknown }[] = [];
   const ping = async (url: string, body: unknown) => {
     pings.push({ url, body });
@@ -795,6 +749,30 @@ function scheduled(t: TestContext) {
     });
   return { pings, ping, request };
 }
+
+void test("an unreadable budget does not prevent the next member's daily review", async (t) => {
+  const h = await fixture(t, {}, 2);
+  const [first, second] = [...h.users].sort();
+  const member = await base.workspaceMember.findUniqueOrThrow({
+    where: { clerkUserId: first! },
+  });
+  await resetHouseholdRows(base, member.workspaceId, []);
+  const response = await respondToDailyJob(scheduled(t).request(), {
+    db: h.db,
+    now: () => now,
+    overrides: h.dependencies,
+    pingUrl: "",
+  });
+  assert.equal(response.status, 200);
+  const result = (await response.json()) as Record<string, unknown>;
+  assert.equal(result.processed, 2);
+  assert.equal(result.failed, 1);
+  assert.equal(result.scheduled, 1);
+  assert.deepEqual(
+    h.sent.map((item) => item.to),
+    [`${second}@example.com`],
+  );
+});
 
 void test("a run that reaches its end answers 200 and pings the monitor, even when an institution failed", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now });

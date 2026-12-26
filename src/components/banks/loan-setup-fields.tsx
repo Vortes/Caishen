@@ -12,7 +12,7 @@ const rateTypes = [
   { value: "variable", label: "Variable rate" },
 ];
 
-type LoanDraft = {
+export type LoanDraft = {
   loanBalance: string;
   annualRate: string;
   minimumPayment: string;

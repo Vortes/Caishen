@@ -3,7 +3,10 @@
   "behavior": "refill",
   "amount": 130000,
   "startMonth": "2026-08",
-  "snoozedMonths": [],
+  "snoozedMonths": [
+    "2026-09",
+    "2026-11"
+  ],
   "userId": "alex",
   "categoryId": "rent"
 }

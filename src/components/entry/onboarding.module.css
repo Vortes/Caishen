@@ -11,9 +11,6 @@
   height: 56px;
   padding: 0 20px;
 }
-.brandLink {
-  text-decoration: none;
-}
 .account {
   display: flex;
   align-items: center;
@@ -21,11 +18,6 @@
   min-width: 0;
   color: var(--text-tertiary);
   font-size: var(--type-small);
-}
-.account > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .main {
   display: flex;
@@ -114,12 +106,6 @@
 .back {
   margin-right: auto;
 }
-.stepFooter {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-inset);
-  margin-top: 10px;
-}
 
 .fields {
   display: flex;
@@ -138,55 +124,12 @@
   gap: 16px;
   cursor: pointer;
 }
-.switchText {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
 .switchLabel {
   font-weight: 500;
 }
 .cardHeading {
   font-size: var(--type-body);
   font-weight: 500;
-}
-.currency {
-  color: var(--text-tertiary);
-  font-size: var(--type-small);
-}
-
-/* Invitation */
-.invitedBy {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 14px;
-}
-.invitedBy:first-child {
-  margin-top: 0;
-}
-.invitation {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-.avatar {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background: var(--surface-selected);
-  color: var(--text-primary);
-  font-weight: 600;
-}
-.avatar[data-size="large"] {
-  width: 40px;
-  height: 40px;
-  font-size: var(--type-title);
 }
 
 /* Categories */
@@ -330,32 +273,22 @@
     animation: none;
   }
 }
-.addRow[data-review] {
+.addRow {
   margin: 6px -6px 0;
   padding: 10px 10px 4px;
   border-top: 1px solid var(--border-subtle);
-}
-.addRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--space-inset);
 }
 
 /* Accounts */
-.accounts {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-stack);
-}
 .accountList {
   display: flex;
   flex-direction: column;
-  margin: -6px 0;
+  margin: 10px 0 -14px;
   padding: 0;
   list-style: none;
-}
-.accountList[data-spaced] {
-  margin: 10px 0 -14px;
 }
 .accountName {
   flex: 1;
@@ -364,8 +297,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.accountRow,
-.bankRow {
+.accountRow {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -374,27 +306,9 @@
 .accountRow + .accountRow {
   border-top: 1px solid var(--border-subtle);
 }
-.bankRow {
-  cursor: pointer;
-}
-.bankRow[data-disabled] {
-  color: var(--text-secondary);
-  cursor: default;
-}
-.done {
-  flex: none;
-  color: var(--feedback-success);
-}
-.todo {
-  flex: none;
-  color: var(--text-tertiary);
-}
 .amount {
   flex: none;
   font-variant-numeric: tabular-nums;
-}
-.mask {
-  color: var(--text-tertiary);
 }
 .bankHead {
   display: flex;
@@ -413,12 +327,6 @@
   align-self: flex-start;
   margin-top: 3px;
   color: var(--text-tertiary);
-}
-.bankProgress {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 14px;
 }
 .bankNote {
   margin-top: 12px;
@@ -455,13 +363,4 @@
 }
 .figure strong[data-empty] {
   color: var(--text-primary);
-}
-.summaryText {
-  color: var(--text-secondary);
-  font-size: var(--type-small);
-  line-height: 1.5;
-  text-wrap: pretty;
-}
-.summaryText + .summaryText {
-  margin-top: 6px;
 }

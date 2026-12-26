@@ -4,7 +4,12 @@ import {
   clerkSetup,
   setupClerkTestingToken,
 } from "@clerk/testing/playwright";
-import { expect, test as base, type Page } from "@playwright/test";
+import {
+  expect,
+  test as base,
+  type APIRequestContext,
+  type Page,
+} from "@playwright/test";
 import { createTRPCClient, httpLink } from "@trpc/client";
 import { randomUUID } from "node:crypto";
 import superjson from "superjson";
@@ -60,7 +65,7 @@ export type Budgets = {
   acceptInvitation: (
     email: string,
     token: string,
-    name: string,
+    firstName: string,
   ) => Promise<string>;
   create: (options?: BudgetOptions) => Promise<TestBudget>;
   // Reserve an address before sending an invitation.
@@ -80,7 +85,7 @@ export function newTestPassword() {
   return `Caishen!${randomUUID()}`;
 }
 
-export function budgetApi(page: Page, baseURL: string) {
+export function budgetApi(request: APIRequestContext, baseURL: string) {
   return createTRPCClient<AppRouter>({
     links: [
       httpLink({
@@ -94,7 +99,7 @@ export function budgetApi(page: Page, baseURL: string) {
               : url instanceof URL
                 ? url.href
                 : url.url;
-          const response = await page.context().request.fetch(address, {
+          const response = await request.fetch(address, {
             method: options?.method,
             // A bank sync may follow a long browser interaction. Don't reuse
             // a socket the local server may already have closed.
@@ -197,7 +202,10 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
           name: "Welcome. Let’s set up your budget.",
         }),
       ).toBeVisible({ timeout: 30_000 });
-      return { userId: user.id, api: budgetApi(page, environment.baseURL) };
+      return {
+        userId: user.id,
+        api: budgetApi(page.context().request, environment.baseURL),
+      };
     };
     const seed = async (page: Page, options: BudgetOptions = {}) => {
       const email = await journal.reserveIdentity();
@@ -272,44 +280,30 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
           id: randomUUID(),
           date: budget.date,
         });
+      const addPurchase = (
+        purchase: { payee: string; amount: number; reviewed?: boolean },
+        transactionId: string,
+        categoryId?: string,
+      ) => {
+        commands.push({
+          type: "transaction.upsert",
+          id: randomUUID(),
+          transactionId,
+          accountId: "checking",
+          ...(categoryId ? { categoryId } : {}),
+          date: budget.date,
+          payee: purchase.payee,
+          amount: -purchase.amount,
+          status: "posted",
+          reviewed: purchase.reviewed ?? true,
+        });
+      };
       if (options.purchase)
-        commands.push({
-          type: "transaction.upsert",
-          id: randomUUID(),
-          transactionId: budget.purchaseId,
-          accountId: "checking",
-          categoryId: "groceries",
-          date: budget.date,
-          payee: options.purchase.payee,
-          amount: -options.purchase.amount,
-          status: "posted",
-          reviewed: options.purchase.reviewed ?? true,
-        });
+        addPurchase(options.purchase, budget.purchaseId, "groceries");
       for (const purchase of options.uncategorizedPurchases ?? [])
-        commands.push({
-          type: "transaction.upsert",
-          id: randomUUID(),
-          transactionId: randomUUID(),
-          accountId: "checking",
-          date: budget.date,
-          payee: purchase.payee,
-          amount: -purchase.amount,
-          status: "posted",
-          reviewed: true,
-        });
+        addPurchase(purchase, randomUUID());
       for (const purchase of options.purchases ?? [])
-        commands.push({
-          type: "transaction.upsert",
-          id: randomUUID(),
-          transactionId: purchase.transactionId,
-          accountId: "checking",
-          categoryId: "groceries",
-          date: budget.date,
-          payee: purchase.payee,
-          amount: -purchase.amount,
-          status: "posted",
-          reviewed: true,
-        });
+        addPurchase(purchase, purchase.transactionId, "groceries");
       for (const command of commands) {
         ({ revision } = await api.budget.execute.mutate({
           command,
@@ -347,7 +341,11 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
           await page.waitForFunction(() => !!window.Clerk?.user);
           const userId = await page.evaluate(() => window.Clerk.user!.id);
           const user = await auth.users.getUser(userId);
-          if (user.primaryEmailAddress?.emailAddress !== email)
+          const owner = user.privateMetadata.caishenE2ERun;
+          if (
+            user.primaryEmailAddress?.emailAddress !== email ||
+            (owner !== undefined && owner !== journal.runId)
+          )
             throw new Error(
               "The signed-up user does not match the invitation.",
             );
@@ -373,10 +371,10 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
             await page.close();
           }
         },
-        acceptInvitation: async (email, token, name) => {
+        acceptInvitation: async (email, token, firstName) => {
           const page = await setupPage();
           try {
-            const { userId, api } = await startUser(page, email, name);
+            const { userId, api } = await startUser(page, email, firstName);
             const invitation = await api.budget.openInvitation.query({ token });
             if (invitation.status !== "live" || invitation.email !== email)
               throw new Error(
@@ -384,7 +382,7 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
               );
             await api.budget.onboard.mutate({
               invitation: invitation.id,
-              name: `${name} budget`,
+              name: `${firstName} budget`,
               month,
               timezone: "America/Los_Angeles",
             });

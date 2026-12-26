@@ -3,8 +3,6 @@ import test, { type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "../../src/generated/prisma";
 import { createBook } from "../../src/domain/engine";
-import { createDatabaseCaller as createCaller } from "./fixtures";
-import { ObservedRevision } from "../../src/server/api/trpc";
 import {
   assertDevelopmentSeedEnvironment,
   developmentSeedArchiveId,
@@ -14,7 +12,11 @@ import {
 } from "../../src/server/dev/seed-database";
 import { developmentToday } from "../../src/server/dev/seed-scenarios";
 import { loadRows, recentOperations } from "../../src/server/storage/rows";
-import { createHousehold } from "./fixtures";
+import {
+  createDatabaseCaller as createCaller,
+  createHousehold,
+  storedSample,
+} from "./fixtures";
 
 assertDevelopmentSeedEnvironment(process.env);
 
@@ -34,12 +36,7 @@ function seedFixture(t: TestContext, partnerId?: string) {
     });
     await db.$disconnect();
   });
-  const api = createCaller({
-    db,
-    userId,
-    headers: new Headers(),
-    revision: new ObservedRevision(),
-  });
+  const api = createCaller({ db, userId });
   return { db, userId, api, workspaces, month: developmentToday().slice(0, 7) };
 }
 
@@ -58,12 +55,7 @@ void test("solo presets refuse a second login without changing either budget", a
     /--partner/,
   );
   for (const login of [userId, partnerId]) {
-    const api = createCaller({
-      db,
-      userId: login,
-      headers: new Headers(),
-      revision: new ObservedRevision(),
-    });
+    const api = createCaller({ db, userId: login });
     assert.equal((await api.budget.state({ month })).status, "new");
   }
 });
@@ -200,6 +192,7 @@ void test("demo banks stay offline during updates and can disconnect without Pla
     )!.status,
     "disconnected",
   );
+  assert.deepEqual(requests, []);
   assert.equal(disconnected.view!.cash, state.view!.cash);
 });
 
@@ -225,14 +218,15 @@ void test("the invitation preset exposes a live signed card and clears it when r
     activate: true,
   });
   const state = await api.budget.state({ month });
-  assert.equal(state.view!.members.length, 1);
+  assert.ok(state.status === "ready");
+  assert.equal(state.view.members.length, 1);
   assert.equal(state.partnerFirstName, null);
   const invitation = await api.budget.invitation();
   assert.equal(invitation?.email, "partner@example.test");
   assert.equal(invitation?.expired, false);
   const token = seeded.invitationPath!.split("/").at(-1)!;
   const card = await api.budget.openInvitation({ token });
-  if (card.status !== "live") assert.fail("the seed invitation must open");
+  assert.ok(card.status === "live");
   assert.equal(card.from, "Alex");
   assert.ok(card.signature.length > 0);
   assert.equal((await seedDevelopmentDatabase(db, { userId })).skipped, true);
@@ -258,7 +252,8 @@ void test("the former-partner preset persists a solo budget and can reset to a h
   const { db, userId, api, month } = seedFixture(t);
   await seedDevelopmentDatabase(db, { userId, scenario: "former-partner" });
   const state = await api.budget.state({ month });
-  assert.equal(state.view!.members.length, 1);
+  assert.ok(state.status === "ready");
+  assert.equal(state.view.members.length, 1);
   assert.equal(state.partnerFirstName, null);
   const former = state.view.accounts.find(
     (account) => account.kind === "person" && account.closed,
@@ -278,7 +273,8 @@ void test("the former-partner preset persists a solo budget and can reset to a h
     reset: true,
   });
   const household = await api.budget.state({ month });
-  assert.equal(household.view!.members.length, 2);
+  assert.ok(household.status === "ready");
+  assert.equal(household.view.members.length, 2);
   assert.equal(household.partnerFirstName, "Jordan (demo)");
   assert.equal(
     household.view.accounts.some(
@@ -297,13 +293,14 @@ void test("development seed persists through the API, repeats safely, resets onl
   const originalBook = createBook(userId, "Original budget", month);
   const originalId = `test-original-${randomUUID()}`;
   const originalBankId = `test-original-bank-${randomUUID()}`;
-  const originalEvidenceId = `test-original-evidence-${randomUUID()}`;
-  const api = createCaller({
-    revision: new ObservedRevision(),
-    db,
-    userId,
-    headers: new Headers(),
-  });
+  const evidence = ["discrepancy", "insufficient-evidence", "reconciled"].map(
+    (sample) => ({
+      id: `${originalId}-${sample}`,
+      evidence: storedSample(`ReviewEvidence.evidence/${sample}`),
+    }),
+  );
+  const evidenceIds = evidence.map((row) => row.id);
+  const api = createCaller({ db, userId });
   try {
     await db.user.create({ data: { clerkUserId: userId } });
     await createHousehold(db, originalBook, originalId);
@@ -318,16 +315,15 @@ void test("development seed persists through the API, repeats safely, resets onl
         accountMappings: {},
       },
     });
-    await db.reviewEvidence.create({
-      data: {
-        id: originalEvidenceId,
+    await db.reviewEvidence.createMany({
+      data: evidence.map((row) => ({
+        ...row,
         clerkUserId: userId,
         accountId: "original-account",
         kind: "statement",
         cutoff: developmentToday(),
-        evidence: { fixture: "original" },
         result: {},
-      },
+      })),
     });
     await assert.rejects(seedDevelopmentDatabase(db, { userId }), /--activate/);
     assert.equal(
@@ -350,12 +346,13 @@ void test("development seed persists through the API, repeats safely, resets onl
       false,
     );
     assert.equal(
-      (
-        await db.reviewEvidence.findUniqueOrThrow({
-          where: { id: originalEvidenceId },
-        })
-      ).clerkUserId,
-      developmentSeedArchiveId(userId),
+      await db.reviewEvidence.count({
+        where: {
+          id: { in: evidenceIds },
+          clerkUserId: developmentSeedArchiveId(userId),
+        },
+      }),
+      evidence.length,
     );
     assert.deepEqual(first.previousWorkspaces, [
       { userId, workspaceId: originalId },
@@ -413,12 +410,7 @@ void test("development seed persists through the API, repeats safely, resets onl
       }),
       0,
     );
-    const partnerApi = createCaller({
-      db,
-      userId: identity.partnerId,
-      headers: new Headers(),
-      revision: new ObservedRevision(),
-    });
+    const partnerApi = createCaller({ db, userId: identity.partnerId });
     const partnerBeforeRestore = await partnerApi.budget.state({ month });
     await restoreDevelopmentWorkspace(db, userId, originalId);
     const partnerAfterRestore = await partnerApi.budget.state({ month });
@@ -444,17 +436,13 @@ void test("development seed persists through the API, repeats safely, resets onl
       ).clerkUserId,
       userId,
     );
-    assert.equal(
-      await db.reviewEvidence.count({ where: { clerkUserId: userId } }),
-      1,
-    );
     assert.deepEqual(
-      (
-        await db.reviewEvidence.findUniqueOrThrow({
-          where: { id: originalEvidenceId },
-        })
-      ).evidence,
-      { fixture: "original" },
+      await db.reviewEvidence.findMany({
+        where: { clerkUserId: userId },
+        orderBy: { id: "asc" },
+        select: { id: true, evidence: true },
+      }),
+      evidence,
     );
   } finally {
     await db.bankConnection.deleteMany({
@@ -462,7 +450,7 @@ void test("development seed persists through the API, repeats safely, resets onl
     });
     await db.reviewEvidence.deleteMany({
       where: {
-        OR: [{ clerkUserId: { in: userIds } }, { id: originalEvidenceId }],
+        OR: [{ clerkUserId: { in: userIds } }, { id: { in: evidenceIds } }],
       },
     });
     await db.workspace.deleteMany({

@@ -1,5 +1,5 @@
 import type { Locator } from "@playwright/test";
-import { signInvitation } from "./partner-household";
+import { draftInvitation } from "./partner-household";
 import { expect, test } from "./shell-fixture";
 
 // Each surface opens from its trigger under its own name, closes on Escape,
@@ -31,7 +31,7 @@ test("the month picker, profile menu, and Discard confirm return focus to their 
 
   // Cancel asks before discarding a signed invitation.
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await signInvitation(page, "partner@caishen.example");
+  await draftInvitation(page, "partner@caishen.example");
   await page.getByRole("button", { name: "Change paper" }).click();
   const cancel = page.getByRole("button", { name: "Cancel", exact: true });
   await cancel.click();
@@ -43,7 +43,8 @@ test("the month picker, profile menu, and Discard confirm return focus to their 
     }),
   );
   // Escape answers Keep writing: the signed card is still there.
+  await page.getByRole("button", { name: "Turn over to sign" }).click();
   await expect(
-    page.getByRole("button", { name: "Turn over to sign" }),
-  ).toBeVisible();
+    page.getByRole("button", { name: "Send invitation" }),
+  ).toBeEnabled();
 });

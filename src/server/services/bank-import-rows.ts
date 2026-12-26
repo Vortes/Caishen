@@ -37,13 +37,11 @@ export const importRowStateShape = {
 };
 export type ImportRowState = z.infer<z.ZodObject<typeof importRowStateShape>>;
 
-const stateShape = importRowStateShape;
-
 // Readers for the BankImport table's JSON columns.
 export const bankImportColumnSchemas = {
   record: storedImportSchema,
-  resolved: stateShape.resolved.valueSchema,
-  reviews: stateShape.reviews.removeDefault().valueSchema,
+  resolved: importRowStateShape.resolved.valueSchema,
+  reviews: importRowStateShape.reviews.removeDefault().valueSchema,
 };
 
 /** The rows holding one connection's import state. */
@@ -98,11 +96,10 @@ export function importStatesFromRows(
   const states = new Map<string, ImportRowState>();
   for (const data of imports) {
     let state = states.get(data.connectionId);
-    if (!state)
-      states.set(
-        data.connectionId,
-        (state = { records: [], resolved: {}, errors: {}, reviews: {} }),
-      );
+    if (!state) {
+      state = emptyState();
+      states.set(data.connectionId, state);
+    }
     if (data.record !== undefined)
       state.records.push(bankImportColumnSchemas.record.parse(data.record));
     if (data.resolved !== undefined)
