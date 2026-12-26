@@ -8,6 +8,7 @@ import {
 import { lacksPeople } from "~/domain/people";
 import { rowIssues } from "~/domain/row-schemas";
 import {
+  rowKey,
   rowKeyParts,
   rowOwner,
   rowsToBook,
@@ -125,8 +126,7 @@ export class HouseholdCache {
    * Reads only the rows changed since the copy held in memory, if any.
    */
   async load(db: Database, userId: string): Promise<Household | null> {
-    const workspaceId = this.workspaceOf.get(userId);
-    const held = workspaceId ? this.households.get(workspaceId) : undefined;
+    const held = this.heldFor(userId);
     let loaded = await loadHouseholdRows(
       db,
       userId,
@@ -198,6 +198,20 @@ export class HouseholdCache {
   clear() {
     this.households.clear();
     this.workspaceOf.clear();
+  }
+
+  private heldFor(userId: string) {
+    const workspaceId = this.workspaceOf.get(userId);
+    const held = workspaceId && this.households.get(workspaceId);
+    if (held) return held;
+
+    // A partner may have loaded the household first. A member row only
+    // suggests a revision to try; loadHouseholdRows checks current membership.
+    const memberId = rowKey(userId);
+    for (const household of this.households.values()) {
+      const member = household.rows.get("member")?.get(memberId);
+      if (member && !member.deleted) return household;
+    }
   }
 
   private remember(household: Household) {
