@@ -52,9 +52,7 @@ const LONG = [
 const keyOf = (year: number, index: number) =>
   `${year}-${String(index + 1).padStart(2, "0")}`;
 
-// The header's month: arrows step a month at a time, as before; the label
-// opens a dropdown that jumps to any month from the budget's first to five
-// years ahead. Away from the current month, Today brings it back.
+// The picker spans the budget's first month through five years ahead.
 export function MonthNav({
   month,
   onChange,

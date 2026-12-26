@@ -8,7 +8,8 @@ export const timeline = {
   write: { form: 2.2, scatter: 2.2 },
   // Once the plane has skidded to a stop, the sheet unfolds; each fold
   // starts `stagger` of its length before the last one finishes.
-  unfold: { duration: 1.8, stagger: 0.25 },
+  // At `handoff` the printed card starts taking over from the sheet.
+  unfold: { duration: 1.8, stagger: 0.25, handoff: 0.94 },
   // Signed, the card tears in two. Fractions of the tear: the 3D sheet has
   // faded in over the printed card by `shown`, the tip reaches the bottom
   // by `torn`, and the right flap starts sliding over at `slideFrom`.
@@ -51,6 +52,27 @@ export const timeline = {
   // fraction of the parting) and how long it takes to settle.
   reveal: { at: 0.55, duration: 0.5 },
 } as const;
+
+// Open the fuselage while turning the sheet over, then undo the flat
+// folds in reverse order. Each interval is a fraction of the unfolding.
+export const foldIntervals: [number, number][] = [];
+let start = 0;
+for (const length of [0.34, 0.14, 0.2, 0.16, 0.16]) {
+  const from = Math.max(0, start - length * timeline.unfold.stagger);
+  foldIntervals.push([from, start + length]);
+  start += length;
+}
+
+// The visual seal keeps its drying delay even when the tear is skipped.
+const { tear, bond } = timeline;
+const stampDelay = bond.stamp * bond.duration;
+export const bonding = {
+  slideFrom: tear.slideFrom * tear.duration,
+  slideTo: tear.duration + bond.slideTo * bond.duration,
+  stampDelay,
+  stampAt: tear.duration + stampDelay,
+  tackAt: tear.duration + bond.take[1] * bond.duration,
+};
 
 // The ending's beats, in seconds after your half came free.
 const { genie } = timeline.keep;

@@ -72,6 +72,11 @@ vi.mock("next/navigation", async (importOriginal) => {
   };
 });
 
+const scrollIntoView = Object.getOwnPropertyDescriptor(
+  Element.prototype,
+  "scrollIntoView",
+);
+
 beforeEach(() => {
   window.history.replaceState(null, "", "/app");
   // Next's navigation hooks follow both native history methods.
@@ -111,9 +116,19 @@ beforeEach(() => {
 afterEach(() => {
   // Interface code can catch a failed command, so the change-set oracle's
   // failures are checked after each test.
-  expect(takeOracleFailures()).toEqual([]);
-  cleanup();
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
+  try {
+    expect(takeOracleFailures()).toEqual([]);
+  } finally {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    if (scrollIntoView)
+      Object.defineProperty(
+        Element.prototype,
+        "scrollIntoView",
+        scrollIntoView,
+      );
+    else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
 });

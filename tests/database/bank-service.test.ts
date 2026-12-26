@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test, { afterEach, mock } from "node:test";
+import test, { afterEach, mock, type TestContext } from "node:test";
 
 import {
   createDatabaseCaller as createCaller,
@@ -15,6 +15,7 @@ import { PrismaClient } from "../../src/generated/prisma";
 import {
   execute,
   isCounterparty,
+  type Transaction,
   type Book,
   type Command,
 } from "../../src/domain/engine";
@@ -25,10 +26,11 @@ import {
 } from "../../src/server/integrations/transactions";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
 import {
+  type BankMapping,
   bankImportFingerprint,
-  bankSetupDate,
   openingSnapshot,
 } from "../../src/server/services/bank-account-setup";
+import type { ImportState } from "../../src/server/services/banks/inbox";
 import { importStateChange } from "../../src/server/services/bank-import-rows";
 import {
   bankAccountDetails,
@@ -116,15 +118,6 @@ const linkMetadata = (response = accountsResponse()) => ({
   })),
 });
 
-// What an update brought in, apart from each connection's outcome.
-const counts = ({
-  imported,
-  updated,
-}: {
-  imported: number;
-  updated: number;
-}) => ({ imported, updated });
-
 const requestUrl = (input: string | URL | Request) =>
   new URL(input instanceof Request ? input.url : input);
 
@@ -153,6 +146,15 @@ function mockPlaid(
   );
 }
 
+function plaidRequests(fetcher: ReturnType<typeof mockPlaid>) {
+  return fetcher.mock.calls.map(({ arguments: [url, init] }) => {
+    const { access_token } = JSON.parse(init!.body as string) as {
+      access_token?: string;
+    };
+    return [requestUrl(url).pathname, access_token];
+  });
+}
+
 test.before(async () => {
   await db.user.createMany({
     data: [{ clerkUserId: alice }, { clerkUserId: bob }],
@@ -174,9 +176,9 @@ async function startOver() {
     where: { clerkUserId: { in: [alice, bob] } },
   });
 }
-afterEach(startOver);
 
 test.after(async () => {
+  await startOver();
   await db.user.deleteMany({ where: { clerkUserId: { in: [alice, bob] } } });
   await db.$disconnect();
 });
@@ -205,12 +207,11 @@ async function harness() {
     },
   });
   const workspaceId = (await readHouseholdRevision(db, alice))!.workspaceId;
-  // Writes rows as they now are to these, as one operation.
   const write = async (
     change: Pick<ReturnType<typeof diffRows>, "before" | "after">,
-    operationId = randomUUID(),
   ) => {
     if (!change.after.length) return;
+    const operationId = randomUUID();
     await writeChangeSet(db, {
       workspaceId,
       baseRevision: (await readHouseholdRevision(db, alice))!.revision,
@@ -237,6 +238,14 @@ async function harness() {
     api,
     connection,
     state,
+    transport: { execute: api.budget.execute, pull: api.sync.pull },
+    sync: async () => {
+      const { imported, updated, outcomes } = await syncBanks(db, alice);
+      assert.deepEqual(outcomes, [
+        { connectionId: connection.id, kind: "synced" },
+      ]);
+      return { imported, updated };
+    },
     details: async () =>
       (await state()).connections.find((item) => item.id === connection.id)!,
     book: async () => rowsToBook(await loadRows(db, workspaceId)),
@@ -249,26 +258,25 @@ async function harness() {
           bookToRows(book),
         ),
       ),
-    /** Sets the connection's import state and, if given, its details. */
-    setImports: async (state: Record<string, unknown>) => {
+    setImports: async (state: Partial<ImportState>) => {
       const { records, resolved, errors, reviews, ...details } = state;
       await write(
         importStateChange((await household()).rows, alice, connection.id, {
-          records: (records ?? []) as never,
-          resolved: (resolved ?? {}) as never,
-          errors: (errors ?? {}) as never,
-          reviews: (reviews ?? {}) as never,
+          records: records ?? [],
+          resolved: resolved ?? {},
+          errors: errors ?? {},
+          reviews: reviews ?? {},
         }),
       );
       await db.bankConnection.update({
         where: { id: connection.id },
-        data: { imports: details as never },
+        data: { imports: details },
       });
     },
-    setMappings: async (mappings: Record<string, unknown>) => {
+    setMappings: async (mappings: Record<string, BankMapping>) => {
       await db.bankConnection.update({
         where: { id: connection.id },
-        data: { accountMappings: mappings as never },
+        data: { accountMappings: mappings },
       });
     },
     saved: () =>
@@ -290,9 +298,10 @@ void test("stored disconnected connections remain readable without contacting th
   });
   const before = await h.state();
   assert.equal(before.connections[0]!.disconnectedAt, disconnectedAt);
-  assert.deepEqual(counts(await syncBanks(db, alice)), {
+  assert.deepEqual(await syncBanks(db, alice), {
     imported: 0,
     updated: 0,
+    outcomes: [{ connectionId: h.connection.id, kind: "skipped" }],
   });
   await assert.rejects(
     linkBankToken(db, alice, h.connection.id),
@@ -302,8 +311,9 @@ void test("stored disconnected connections remain readable without contacting th
     reconnectBank(db, alice, h.connection.id),
     /link again/i,
   );
-  assert.deepEqual((await h.state()).view, before.view);
-  assert.equal((await h.details()).error, null);
+  const after = await h.state();
+  assert.deepEqual(after.view, before.view);
+  assert.equal(after.connections[0]!.error, null);
   assert.equal(fetcher.mock.callCount(), 0);
 });
 
@@ -323,20 +333,48 @@ void test("bank update Link tokens and completion enforce connection ownership b
   assert.deepEqual(await h.details(), before);
 });
 
+const plaidTransaction = (overrides: Record<string, unknown> = {}) => ({
+  transaction_id: "usd-coffee",
+  account_id: "provider-checking",
+  pending_transaction_id: null,
+  pending: false,
+  amount: 4.5,
+  iso_currency_code: "USD",
+  unofficial_currency_code: null,
+  date: "2026-10-20",
+  authorized_date: null,
+  name: "Coffee shop",
+  merchant_name: null,
+  ...overrides,
+});
+
 const importFact = (id: string, pending = false) =>
-  normalizePlaidTransaction({
-    transaction_id: id,
-    account_id: "provider-checking",
-    pending_transaction_id: null,
-    pending,
-    amount: 20,
-    iso_currency_code: "USD",
-    unofficial_currency_code: null,
-    date: "2026-10-20",
-    authorized_date: null,
-    name: "Coffee shop",
-    merchant_name: null,
-  });
+  normalizePlaidTransaction(
+    plaidTransaction({ transaction_id: id, amount: 20, pending }),
+  );
+
+function importRecords(
+  connectionId: string,
+  ...added: ReturnType<typeof importFact>[]
+) {
+  return applyTransactionSync(
+    [],
+    { added, modified: [], removed: [] },
+    connectionId,
+  ).records;
+}
+
+const storedChecking = (name: string) => ({
+  accountId: "provider-checking",
+  name,
+  officialName: null,
+  mask: "1234",
+  type: "depository",
+  subtype: "checking",
+  currency: "USD",
+  currentBalance: 100,
+  availableBalance: 100,
+});
 
 async function linkedHarness() {
   const h = await harness();
@@ -364,34 +402,22 @@ async function linkedHarness() {
 
 void test("account revocation preserves existing inbox activity, blocks new imports, and permits re-sharing", async () => {
   const h = await linkedHarness();
-  const record = applyTransactionSync(
-    [],
-    {
-      added: [importFact("before-revocation")],
-      modified: [],
-      removed: [],
-    },
+  const [record] = importRecords(
     h.connection.id,
-  ).records[0]!;
+    importFact("before-revocation"),
+  );
+  assert.ok(record);
   await h.setImports({
     records: [record],
-    accounts: [
-      {
-        accountId: "provider-checking",
-        name: "Checking",
-        officialName: null,
-        mask: "1234",
-        type: "depository",
-        subtype: "checking",
-        currency: "USD",
-        currentBalance: 100,
-        availableBalance: 100,
-      },
-    ],
+    accounts: [storedChecking("Checking")],
     synchronizedAccountIds: ["provider-checking"],
   });
   await h.state();
   const before = await bankInbox(db, alice);
+  assert.deepEqual(
+    before.map((item) => item.logicalId),
+    [record.id],
+  );
   const budgetBefore = await h.book();
   const key = signingKey("revocation-key");
   const now = new Date();
@@ -416,19 +442,13 @@ void test("account revocation preserves existing inbox activity, blocks new impo
   );
   assert.equal(response.status, 200);
   let shared = false;
-  const raw = (id: string, amount: unknown = 30) => ({
-    transaction_id: id,
-    account_id: "provider-checking",
-    pending_transaction_id: null,
-    pending: false,
-    amount,
-    iso_currency_code: "USD",
-    unofficial_currency_code: null,
-    date: "2026-10-21",
-    authorized_date: null,
-    name: "New purchase",
-    merchant_name: null,
-  });
+  const raw = (id: string, amount: unknown = 30) =>
+    plaidTransaction({
+      transaction_id: id,
+      amount,
+      date: "2026-10-21",
+      name: "New purchase",
+    });
   mockPlaid(async (url) => {
     if (requestUrl(url).pathname === "/accounts/get")
       return Response.json({
@@ -451,10 +471,9 @@ void test("account revocation preserves existing inbox activity, blocks new impo
   await h.api.budget.sync();
   assert.deepEqual(await bankInbox(db, alice), before);
   assert.deepEqual(await h.book(), budgetBefore);
-  assert.deepEqual((await h.details()).revokedAccountIds, [
-    "provider-checking",
-  ]);
-  assert.equal((await h.details()).status, "connected");
+  const revoked = await h.details();
+  assert.deepEqual(revoked.revokedAccountIds, ["provider-checking"]);
+  assert.equal(revoked.status, "connected");
   await h.api.budget.resolveImport({
     connectionId: h.connection.id,
     logicalId: record.id,
@@ -476,31 +495,24 @@ void test("account revocation preserves existing inbox activity, blocks new impo
   shared = true;
   await h.api.budget.sync();
   assert.equal((await h.details()).revokedAccountIds, undefined);
-  assert.equal((await bankInbox(db, alice)).length, 1);
+  assert.deepEqual(
+    (await bankInbox(db, alice)).map((item) => item.logicalId),
+    [`plaid:${h.connection.id}:after-revocation`],
+  );
   assert.equal(
     (await h.book()).budgets[alice]!.accounts.length,
     budgetBefore.budgets[alice]!.accounts.length,
   );
 });
 
-void test("disconnecting a bank preserves the account, reviewed history, and outstanding imports", async () => {
-  const h = await linkedHarness();
-  const record = applyTransactionSync(
-    [],
-    { added: [importFact("outstanding")], modified: [], removed: [] },
-    h.connection.id,
-  ).records[0]!;
-  await h.setImports({
-    records: [record],
-    institutionId: "ins-chase",
-    institutionName: "Chase",
-    accounts: [],
-  });
+type Harness = Awaited<ReturnType<typeof harness>>;
+
+async function recordPurchase(h: Harness, transactionId = "history") {
   await h.setBook(
     execute(await h.book(), alice, {
       type: "transaction.upsert",
       id: randomUUID(),
-      transactionId: "history",
+      transactionId,
       accountId: "cash",
       date: "2026-10-10",
       amount: -500,
@@ -509,13 +521,38 @@ void test("disconnecting a bank preserves the account, reviewed history, and out
       status: "posted",
     }),
   );
+}
+
+async function reconcileChecking(h: Harness, date: string) {
+  await h.setBook(
+    execute(await h.book(), alice, {
+      type: "account.reconcile",
+      id: randomUUID(),
+      accountId: "cash",
+      date,
+      balance: 9500,
+    }),
+  );
+}
+
+void test("disconnecting a bank preserves the account, reviewed history, and outstanding imports", async () => {
+  const h = await linkedHarness();
+  const [record] = importRecords(h.connection.id, importFact("outstanding"));
+  assert.ok(record);
+  await h.setImports({
+    records: [record],
+    institutionId: "ins-chase",
+    institutionName: "Chase",
+    accounts: [],
+  });
+  await recordPurchase(h);
   const before = await h.state();
   const beforeInbox = await bankInbox(db, alice);
-  const paths: string[] = [];
-  mockPlaid(async (url: string | URL | Request) => {
-    paths.push(requestUrl(url).pathname);
-    return Response.json({ removed: true });
-  });
+  assert.deepEqual(
+    beforeInbox.map((item) => item.logicalId),
+    [record.id],
+  );
+  const fetcher = mockPlaid(async () => Response.json({ removed: true }));
   const input = {
     connectionId: h.connection.id,
     operationId: randomUUID(),
@@ -532,10 +569,20 @@ void test("disconnecting a bank preserves the account, reviewed history, and out
   assert.deepEqual(await bankInbox(db, alice), beforeInbox);
   assert.ok(after.connections[0]!.disconnectedAt);
   assert.equal(after.connections[0]!.status, "disconnected");
-  assert.deepEqual(paths, ["/item/remove"]);
+  assert.equal((await h.saved()).encryptedToken, "");
+  const removal = [["/item/remove", "private-access-token"]];
+  assert.deepEqual(plaidRequests(fetcher), removal);
   await h.api.budget.sync();
-  assert.deepEqual(paths, ["/item/remove"]);
+  assert.deepEqual(plaidRequests(fetcher), removal);
 });
+
+// November in UTC, still October 31 in the budget's Los Angeles timezone.
+function pinSetupDay(t: TestContext) {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: new Date("2026-11-01T03:00:00Z"),
+  });
+}
 
 for (const mode of [
   "disconnected",
@@ -543,9 +590,10 @@ for (const mode of [
   "renamed",
   "revoked",
 ] as const)
-  void test(`relinking a ${mode} account preserves its reconciled history and excludes the replacement's historical imports`, async () => {
+  void test(`relinking a ${mode} account preserves its reconciled history and excludes the replacement's historical imports`, async (t) => {
+    pinSetupDay(t);
     const h = await linkedHarness();
-    const today = bankSetupDate("America/Los_Angeles");
+    const today = "2026-10-31";
     let replacement = false;
     let later = false;
     const response = () => ({
@@ -581,19 +629,13 @@ for (const mode of [
         case "/transactions/sync":
           return Response.json({
             added: [
-              {
+              plaidTransaction({
                 transaction_id: later ? "new-purchase" : "replacement-history",
                 account_id: "replacement-checking",
-                pending_transaction_id: null,
-                pending: false,
                 amount: later ? 2 : 5,
-                iso_currency_code: "USD",
-                unofficial_currency_code: null,
                 date: later ? today : "2026-10-10",
-                authorized_date: null,
                 name: later ? "New purchase" : "Recorded purchase",
-                merchant_name: null,
-              },
+              }),
             ],
             modified: [],
             removed: [],
@@ -607,28 +649,8 @@ for (const mode of [
       }
     });
     await reconnectBank(db, alice, h.connection.id);
-    await h.setBook(
-      execute(await h.book(), alice, {
-        type: "transaction.upsert",
-        id: randomUUID(),
-        transactionId: "history",
-        accountId: "cash",
-        date: "2026-10-10",
-        amount: -500,
-        payee: "Recorded purchase",
-        categoryId: "dining",
-        status: "posted",
-      }),
-    );
-    await h.setBook(
-      execute(await h.book(), alice, {
-        type: "account.reconcile",
-        id: randomUUID(),
-        accountId: "cash",
-        date: today,
-        balance: 9500,
-      }),
-    );
+    await recordPurchase(h);
+    await reconcileChecking(h, today);
     const before = (await h.state()).view!.budget;
     if (mode === "disconnected")
       await h.api.budget.disconnectBank({
@@ -689,6 +711,27 @@ for (const mode of [
     assert.equal(inbox[0]!.accountId, "cash");
     assert.equal(inbox[0]!.amount, -200);
   });
+
+async function assertRecoveryRequiresReconciliation(
+  h: Harness,
+  connectionId: string,
+  selected: {
+    providerAccountId: string;
+    name: string;
+    expectedBalance: number;
+  },
+) {
+  const expectedRevision = await h.revision();
+  const attempt = (existingAccountId?: string) =>
+    h.api.budget.setupBankAccounts({
+      connectionId,
+      operationId: randomUUID(),
+      expectedRevision,
+      accounts: [{ ...selected, existingAccountId }],
+    });
+  await assert.rejects(attempt(), /existing.*account/i);
+  await assert.rejects(attempt("cash"), /reconcile/i);
+}
 
 void test("recovery with missing bank identifiers requires an explicit existing account and reconciliation", async () => {
   const h = await linkedHarness();
@@ -759,16 +802,7 @@ void test("recovery with missing bank identifiers requires an explicit existing 
     name: "Checking",
     expectedBalance: 100,
   };
-  const revision = await h.revision();
-  const attempt = (existingAccountId?: string) =>
-    h.api.budget.setupBankAccounts({
-      connectionId: linked.id,
-      operationId: randomUUID(),
-      expectedRevision: revision,
-      accounts: [{ ...selected, existingAccountId }],
-    });
-  await assert.rejects(attempt(), /existing.*account/i);
-  await assert.rejects(attempt("cash"), /reconcile/i);
+  await assertRecoveryRequiresReconciliation(h, linked.id, selected);
   assert.equal(
     (await h.state()).view!.budget.accounts.filter(
       (account) => account.kind === "cash",
@@ -796,7 +830,7 @@ void test("a disconnected bank requires fresh Link rather than update mode", asy
   assert.equal(fetcher.mock.callCount(), 1);
 });
 
-async function duplicatedCards() {
+async function duplicateCardLedger() {
   const h = await linkedHarness();
   let book = await h.book();
   for (const [accountId, name, openingBalance] of [
@@ -833,6 +867,11 @@ async function duplicatedCards() {
   const old = card("old-gold", "Gold", "1001", 435.08);
   const gold = card("new-gold", "Gold", "1001", 435.08);
   const platinum = card("new-platinum", "Platinum", "1007", 237.21);
+  return { h, old, gold, platinum };
+}
+
+async function duplicatedCards() {
+  const { h, old, gold, platinum } = await duplicateCardLedger();
   await h.setImports({
     institutionId: "ins-amex",
     institutionName: "Amex",
@@ -908,55 +947,34 @@ const replacementLive = {
   ],
 };
 
-/**
- * Plaid answering a duplicate repair: /accounts/get with `accounts` and
- * /item/remove with success. Returns each request's path and access token.
- */
-function mockRepairPlaid(accounts: unknown) {
-  const requests: [string, string][] = [];
-  mockPlaid(async (url, init) => {
+function mockRepairPlaid(accounts: unknown, status = 200) {
+  return mockPlaid(async (url) => {
     const path = requestUrl(url).pathname;
-    requests.push([
-      path,
-      (JSON.parse(init!.body as string) as { access_token: string })
-        .access_token,
-    ]);
-    if (path === "/accounts/get") return Response.json(accounts);
+    if (path === "/accounts/get") return Response.json(accounts, { status });
     if (path === "/item/remove")
       return Response.json({ request_id: "remove-request" });
     throw new Error("Unexpected provider request");
   });
-  return requests;
 }
 
 async function sameConnectionDuplicateCards() {
-  const h = await duplicatedCards();
-  const original = bankAccountDetails((await h.saved()).imports).accounts[0]!;
-  const duplicate = bankAccountDetails(h.replacement.imports).accounts[0]!;
-  const record = applyTransactionSync(
-    [],
-    {
-      added: [
-        { ...importFact("kept-card-import"), providerAccountId: "old-gold" },
-      ],
-      modified: [],
-      removed: [],
-    },
-    h.connection.id,
-  ).records[0]!;
+  const { h, old, gold } = await duplicateCardLedger();
+  const records = importRecords(h.connection.id, {
+    ...importFact("kept-card-import"),
+    providerAccountId: "old-gold",
+  });
   await h.setImports({
     institutionId: "ins-amex",
     institutionName: "Amex",
-    accounts: [original, duplicate],
+    accounts: [old, gold],
     transactionStatus: "HISTORICAL_UPDATE_COMPLETE",
     synchronizedAccountIds: ["old-gold", "new-gold"],
-    records: [record],
+    records,
   });
   await h.setMappings({
     "old-gold": { accountId: "original-gold", startDate: "2026-10-01" },
     "new-gold": { accountId: "duplicate-gold", startDate: "2026-10-01" },
   });
-  await db.bankConnection.delete({ where: { id: h.replacement.id } });
   await db.bankConnection.update({
     where: { id: h.connection.id },
     data: { lastSyncedAt: new Date() },
@@ -996,19 +1014,25 @@ const sameConnectionLive = {
 void test("same-connection repair retires only the unused duplicate and preserves imports and kept history", async () => {
   const h = await sameConnectionDuplicateCards();
   const before = await h.state();
-  const requests = mockRepairPlaid(sameConnectionLive);
+  assert.deepEqual(
+    before.imports.map((item) => item.logicalId),
+    [`plaid:${h.connection.id}:kept-card-import`],
+  );
+  const fetcher = mockRepairPlaid(sameConnectionLive);
   const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
-  assert.deepEqual(plan.accounts[0], {
-    name: "Gold",
-    keepAccountId: "original-gold",
-    removeAccountId: "duplicate-gold",
-    keepAccountName: "Gold",
-    removeAccountName: "Gold",
-    keepProviderAccountId: "old-gold",
-    removeProviderAccountId: "new-gold",
-    keepMask: "1001",
-    removeMask: "1001",
-  });
+  assert.deepEqual(plan.accounts, [
+    {
+      name: "Gold",
+      keepAccountId: "original-gold",
+      removeAccountId: "duplicate-gold",
+      keepAccountName: "Gold",
+      removeAccountName: "Gold",
+      keepProviderAccountId: "old-gold",
+      removeProviderAccountId: "new-gold",
+      keepMask: "1001",
+      removeMask: "1001",
+    },
+  ]);
   assert.equal(plan.retiredImportCount, 0);
   const result = await banks.repairDuplicateBankAccounts(db, alice, {
     ...h.selection,
@@ -1026,6 +1050,12 @@ void test("same-connection repair retires only the unused duplicate and preserve
     after.view!.budget.transactions,
     before.view!.budget.transactions.filter(
       ({ accountId }) => accountId !== "duplicate-gold",
+    ),
+  );
+  assert.deepEqual(
+    after.view!.budget.categories,
+    before.view!.budget.categories.filter(
+      (category) => category.pairedAccountId !== "duplicate-gold",
     ),
   );
   assert.deepEqual(after.imports, before.imports);
@@ -1064,12 +1094,15 @@ void test("same-connection repair retires only the unused duplicate and preserve
     providerRows.filter((row) => row.link && !row.link.unlinkedAt).length,
     1,
   );
-  assert.deepEqual(requests, [["/accounts/get", "private-access-token"]]);
+  assert.deepEqual(plaidRequests(fetcher), [
+    ["/accounts/get", "private-access-token"],
+  ]);
 });
 
 void test("same-connection repair requires the current provider preview and retries one operation only once", async () => {
   const h = await sameConnectionDuplicateCards();
-  const requests = mockRepairPlaid(sameConnectionLive);
+  await bankInbox(db, alice);
+  const fetcher = mockRepairPlaid(sameConnectionLive);
   const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
   await db.bankAccount.update({
     where: {
@@ -1091,22 +1124,25 @@ void test("same-connection repair requires the current provider preview and retr
     /plan changed/i,
   );
   assert.deepEqual(await h.state(), before);
-  assert.deepEqual(requests, []);
+  assert.deepEqual(plaidRequests(fetcher), []);
   const fresh = await banks.previewDuplicateBankRepair(db, alice, h.selection);
   input.expectedPlanHash = fresh.hash;
   const result = await banks.repairDuplicateBankAccounts(db, alice, input);
   const retry = await banks.repairDuplicateBankAccounts(db, alice, input);
   assert.equal(retry.revision, result.revision);
   assert.equal((await h.state()).revision, result.revision);
-  assert.deepEqual(requests, [["/accounts/get", "private-access-token"]]);
+  assert.deepEqual(plaidRequests(fetcher), [
+    ["/accounts/get", "private-access-token"],
+  ]);
 });
 
 void test("same-connection repair refuses transaction, reconciliation, assignment, and reviewed-import activity on the removed account", async () => {
-  for (const activity of [
-    "transaction",
-    "reconciliation",
-    "assignment",
-    "review",
+  for (const [activity, refusal] of [
+    ["transaction", /duplicate starting balances disagree/],
+    ["reconciliation", /duplicate starting balances disagree/],
+    ["assignment", /budget activity/],
+    ["resolution", /has review evidence/],
+    ["review", /has review evidence/],
   ] as const) {
     const h = await sameConnectionDuplicateCards();
     if (activity === "transaction")
@@ -1147,34 +1183,35 @@ void test("same-connection repair refuses transaction, reconciliation, assignmen
         }),
       );
     }
-    if (activity === "review") {
-      const record = applyTransactionSync(
-        [],
-        {
-          added: [
-            {
-              ...importFact("reviewed-duplicate"),
-              providerAccountId: "new-gold",
-            },
-          ],
-          modified: [],
-          removed: [],
-        },
-        h.connection.id,
-      ).records[0]!;
+    if (activity === "review" || activity === "resolution") {
+      // Pre-start activity has no outstanding inbox item to block repair first.
+      const [record] = importRecords(h.connection.id, {
+        ...importFact("reviewed-duplicate"),
+        providerAccountId: "new-gold",
+        date: "2026-09-30",
+      });
+      assert.ok(record);
       await h.setImports({
         ...bankAccountDetails((await h.saved()).imports),
         records: [record],
-        resolved: {
-          [record.id]: {
-            fingerprint: bankImportFingerprint(record),
-            ignored: true,
-            decidedAt: "2026-10-24T12:00:00Z",
-          },
-        },
-        reviews: {
-          [record.id]: [{ message: "Operator reviewed this duplicate import" }],
-        },
+        resolved:
+          activity === "resolution"
+            ? {
+                [record.id]: {
+                  fingerprint: bankImportFingerprint(record),
+                  ignored: true,
+                  decidedAt: "2026-10-24T12:00:00Z",
+                },
+              }
+            : {},
+        reviews:
+          activity === "review"
+            ? {
+                [record.id]: [
+                  { message: "Operator reviewed this duplicate import" },
+                ],
+              }
+            : {},
       });
     }
     const before = await h.state();
@@ -1183,7 +1220,7 @@ void test("same-connection repair refuses transaction, reconciliation, assignmen
     });
     await assert.rejects(
       banks.previewDuplicateBankRepair(db, alice, h.selection),
-      /transaction|reconciliation|budget activity|review/i,
+      refusal,
       activity,
     );
     assert.deepEqual(await h.state(), before, activity);
@@ -1194,8 +1231,8 @@ void test("same-connection repair refuses transaction, reconciliation, assignmen
 
 void test("same-connection repair refuses provider changes while its live check is pending", async () => {
   const h = await sameConnectionDuplicateCards();
-  const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
   const before = await h.state();
+  const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
   mockPlaid(async (url) => {
     if (requestUrl(url).pathname !== "/accounts/get")
       throw new Error("Unexpected provider request");
@@ -1228,15 +1265,68 @@ void test("same-connection repair refuses provider changes while its live check 
   );
 });
 
+void test("duplicate repair preview leaves legacy links untouched until the bank inbox migrates them", async () => {
+  const h = await duplicatedCards();
+  const connections = () =>
+    db.bankConnection.findMany({
+      where: { clerkUserId: alice },
+      include: {
+        bankAccounts: { include: { link: true }, orderBy: { id: "asc" } },
+      },
+      orderBy: { id: "asc" },
+    });
+  const legacy = await connections();
+  assert.equal(legacy.flatMap((item) => item.bankAccounts).length, 0);
+  await assert.rejects(
+    banks.previewDuplicateBankRepair(db, alice, {
+      ...h.selection,
+      replacementConnectionId: h.connection.id,
+    }),
+    /two different connections/,
+  );
+  assert.deepEqual(await connections(), legacy);
+  await assert.rejects(
+    banks.previewDuplicateBankRepair(db, alice, h.selection),
+    /bank inbox.*preview/i,
+  );
+  assert.deepEqual(await connections(), legacy);
+
+  await bankInbox(db, alice);
+  const migrated = await connections();
+  assert.equal(migrated.flatMap((item) => item.bankAccounts).length, 3);
+  const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
+  assert.equal(plan.accounts[0]!.removeAccountId, "duplicate-gold");
+  assert.deepEqual(await connections(), migrated);
+
+  // Another connection can still have a saved link without a provider row.
+  await db.bankConnection.create({
+    data: {
+      clerkUserId: alice,
+      itemId: randomUUID(),
+      encryptedToken: "unused",
+      imports: {},
+      accountMappings: {
+        "third-gold": { accountId: "duplicate-gold", startDate: "2026-10-01" },
+      },
+    },
+  });
+  const withConflict = await connections();
+  await assert.rejects(
+    banks.previewDuplicateBankRepair(db, alice, h.selection),
+    /Another bank connection uses these accounts/,
+  );
+  assert.deepEqual(await connections(), withConflict);
+});
+
 void test("repairing untouched duplicate cards keeps the original accounts and the newly discovered Platinum", async () => {
   const h = await duplicatedCards();
   const before = (await h.state()).view!.budget;
-  const requests = mockRepairPlaid(replacementLive);
+  const fetcher = mockRepairPlaid(replacementLive);
   const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
   assert.equal(plan.accounts.length, 1);
   assert.equal(plan.accounts[0]!.keepAccountId, "original-gold");
   assert.equal(plan.accounts[0]!.removeAccountId, "duplicate-gold");
-  assert.deepEqual(requests, []);
+  assert.deepEqual(plaidRequests(fetcher), []);
   const input = {
     ...h.selection,
     operationId: randomUUID(),
@@ -1267,7 +1357,7 @@ void test("repairing untouched duplicate cards keeps the original accounts and t
     "new-gold": { accountId: "original-gold", startDate: "2026-10-01" },
     "new-platinum": { accountId: "personal-platinum", startDate: "2026-10-01" },
   });
-  assert.deepEqual(requests, [
+  assert.deepEqual(plaidRequests(fetcher), [
     ["/accounts/get", "replacement-access"],
     ["/item/remove", "private-access-token"],
   ]);
@@ -1314,9 +1404,9 @@ for (const [change, live] of [
 ] as const)
   void test(`duplicate repair keeps both connections when the replacement now reports ${change}`, async () => {
     const h = await duplicatedCards();
-    const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
     const before = await h.state();
-    const requests = mockRepairPlaid(live);
+    const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
+    const fetcher = mockRepairPlaid(live);
     await assert.rejects(
       banks.repairDuplicateBankAccounts(db, alice, {
         ...h.selection,
@@ -1325,7 +1415,9 @@ for (const [change, live] of [
       }),
       /replacement bank accounts changed\. Sync and preview the repair again/,
     );
-    assert.deepEqual(requests, [["/accounts/get", "replacement-access"]]);
+    assert.deepEqual(plaidRequests(fetcher), [
+      ["/accounts/get", "replacement-access"],
+    ]);
     assert.deepEqual(await h.state(), before);
   });
 
@@ -1355,18 +1447,7 @@ void test("duplicate repair refuses a replacement without a matching balance and
 void test("duplicate repair keeps the old connection when the replacement cannot be reached", async () => {
   const h = await duplicatedCards();
   const before = await h.state();
-  const requests: [string, string][] = [];
-  mockPlaid(async (url, init) => {
-    const path = requestUrl(url).pathname;
-    requests.push([
-      path,
-      (JSON.parse(init!.body as string) as { access_token: string })
-        .access_token,
-    ]);
-    return path === "/accounts/get"
-      ? Response.json({ error_code: "INSTITUTION_DOWN" }, { status: 503 })
-      : Response.json({ request_id: "remove-request" });
-  });
+  const fetcher = mockRepairPlaid({ error_code: "INSTITUTION_DOWN" }, 503);
   const plan = await banks.previewDuplicateBankRepair(db, alice, h.selection);
   await assert.rejects(
     banks.repairDuplicateBankAccounts(db, alice, {
@@ -1374,20 +1455,34 @@ void test("duplicate repair keeps the old connection when the replacement cannot
       operationId: randomUUID(),
       expectedPlanHash: plan.hash,
     }),
+    { code: "INSTITUTION_DOWN" },
   );
-  assert.deepEqual(requests, [["/accounts/get", "replacement-access"]]);
+  assert.deepEqual(plaidRequests(fetcher), [
+    ["/accounts/get", "replacement-access"],
+  ]);
   assert.deepEqual(await h.state(), before);
 });
 
+const purchaseCommand = {
+  type: "transaction.upsert",
+  accountId: "cash",
+  categoryId: "dining",
+} as const;
+
+function onlyActivity(transactions: Transaction[]) {
+  const activity = transactions.filter(({ kind }) => kind !== "adjustment");
+  assert.equal(activity.length, 1);
+  return activity[0]!;
+}
+
 async function pendingImport() {
   const h = await linkedHarness();
-  const records = applyTransactionSync(
-    [],
-    { added: [importFact("pending-edit", true)], modified: [], removed: [] },
+  const records = importRecords(
     h.connection.id,
-  ).records;
+    importFact("pending-edit", true),
+  );
   const record = records[0]!;
-  await h.setImports({ records, resolved: {}, errors: {}, reviews: {} });
+  await h.setImports({ records });
   const input = {
     connectionId: h.connection.id,
     logicalId: record.id,
@@ -1395,14 +1490,12 @@ async function pendingImport() {
     expectedRevision: await h.revision(),
     ignore: false,
     command: {
-      type: "transaction.upsert" as const,
+      ...purchaseCommand,
       id: "edit-pending",
       transactionId: "purchase",
-      accountId: "cash",
       date: "2026-10-19",
       amount: -2375,
       payee: "Neighborhood cafe",
-      categoryId: "dining",
       status: "pending" as const,
     },
   };
@@ -1411,17 +1504,11 @@ async function pendingImport() {
 
 void test("reviewing imported activity replaces its balance contribution without a reconciliation adjustment or a second charge", async () => {
   const h = await linkedHarness();
-  const [record] = applyTransactionSync(
-    [],
-    { added: [importFact("unreviewed-purchase")], modified: [], removed: [] },
+  const [record] = importRecords(
     h.connection.id,
-  ).records;
-  await h.setImports({
-    records: [record!],
-    resolved: {},
-    errors: {},
-    reviews: {},
-  });
+    importFact("unreviewed-purchase"),
+  );
+  await h.setImports({ records: [record!] });
   const before = await h.state();
   assert.equal(
     toShellData({ ...before, view: before.view! }).accounts.find(
@@ -1486,42 +1573,34 @@ void test("reviewing imported activity replaces its balance contribution without
   );
 });
 
-void test("approving posted bank activity records it reviewed and retries without a second charge", async () => {
-  const h = await pendingImport();
+async function postPendingImport(h: Awaited<ReturnType<typeof pendingImport>>) {
   const record = {
     ...h.record,
     current: { ...h.record.current, pending: false },
   };
-  await h.setImports({
-    records: [record],
-    resolved: {},
-    errors: {},
-    reviews: {},
-  });
-  const input = {
+  await h.setImports({ records: [record] });
+  return {
     ...h.input,
     expectedRevision: await h.revision(),
     expectedFingerprint: bankImportFingerprint(record),
-    review: "approve" as const,
   };
-  await h.api.budget.resolveImport(input);
-  await h.api.budget.resolveImport(input);
+}
+
+void test("approving posted bank activity records it reviewed and retries without a second charge", async () => {
+  const h = await pendingImport();
+  const input = { ...(await postPendingImport(h)), review: "approve" as const };
+  const first = await h.api.budget.resolveImport(input);
+  const retry = await h.api.budget.resolveImport(input);
   const saved = await h.state();
+  assert.equal(first.revision, input.expectedRevision + 1);
+  assert.equal(retry.revision, first.revision);
+  assert.equal(saved.revision, first.revision);
   assert.equal(saved.imports.length, 0);
-  assert.equal(
-    saved.view!.budget.transactions.filter(({ id }) => id === "purchase")
-      .length,
-    1,
-  );
-  assert.equal(
-    saved.view!.budget.transactions.find(({ id }) => id === "purchase")!
-      .reviewed,
-    true,
-  );
-  assert.equal(
-    saved.view!.budget.transactions.find(({ id }) => id === "purchase")!.status,
-    "posted",
-  );
+  const purchase = onlyActivity(saved.view!.budget.transactions);
+  assert.equal(purchase.id, "purchase");
+  assert.equal(purchase.providerId, "pending-edit");
+  assert.equal(purchase.reviewed, true);
+  assert.equal(purchase.status, "posted");
 });
 
 void test("bank review refuses Approve on pending activity and Enter now on posted activity", async () => {
@@ -1530,23 +1609,9 @@ void test("bank review refuses Approve on pending activity and Enter now on post
     h.api.budget.resolveImport({ ...h.input, review: "approve" }),
     /pending/i,
   );
-  const record = {
-    ...h.record,
-    current: { ...h.record.current, pending: false },
-  };
-  await h.setImports({
-    records: [record],
-    resolved: {},
-    errors: {},
-    reviews: {},
-  });
+  const input = await postPendingImport(h);
   await assert.rejects(
-    h.api.budget.resolveImport({
-      ...h.input,
-      expectedRevision: await h.revision(),
-      expectedFingerprint: bankImportFingerprint(record),
-      review: "enter",
-    }),
+    h.api.budget.resolveImport({ ...input, review: "enter" }),
     /posted/i,
   );
   assert.equal(
@@ -1590,10 +1655,7 @@ void test("the budget client undoes and redoes a rejected pending import through
   const client = createBudgetClient({
     userId: alice,
     clientBuild: databaseClientBuild,
-    transport: {
-      execute: (input) => h.api.budget.execute(input),
-      pull: (input) => h.api.sync.pull(input),
-    },
+    transport: h.transport,
   });
   t.after(() => client.dispose());
   await client.ready;
@@ -1647,30 +1709,18 @@ void test("the budget client undoes and redoes a rejected pending import through
 
 void test("bulk Enter now supports immediate Undo and Redo while database saves are delayed", async (t) => {
   const h = await linkedHarness();
-  const records = applyTransactionSync(
-    [],
-    {
-      added: [
-        importFact("pending-coffee", true),
-        {
-          ...importFact("pending-lunch", true),
-          name: "Lunch",
-          amountCents: 3500,
-        },
-      ],
-      modified: [],
-      removed: [],
-    },
+  const records = importRecords(
     h.connection.id,
-  ).records;
-  await h.setImports({ records, resolved: {}, errors: {}, reviews: {} });
+    importFact("pending-coffee", true),
+    {
+      ...importFact("pending-lunch", true),
+      name: "Lunch",
+      amountCents: 3500,
+    },
+  );
+  await h.setImports({ records });
   const before = await h.state();
-  const transport = {
-    execute: (input: Parameters<typeof h.api.budget.execute>[0]) =>
-      h.api.budget.execute(input),
-    pull: (input: Parameters<typeof h.api.sync.pull>[0]) =>
-      h.api.sync.pull(input),
-  };
+  const { transport } = h;
   const client = createBudgetClient({
     userId: alice,
     clientBuild: databaseClientBuild,
@@ -1789,21 +1839,11 @@ void test("a card credit entered while pending matches its posted bank record an
   await h.setMappings({
     "provider-checking": { accountId: "card", startDate: "2026-10-01" },
   });
-  const [record] = applyTransactionSync(
-    [],
-    {
-      added: [{ ...importFact("pending-credit", true), amountCents: -2000 }],
-      modified: [],
-      removed: [],
-    },
-    h.connection.id,
-  ).records;
-  await h.setImports({
-    records: [record!],
-    resolved: {},
-    errors: {},
-    reviews: {},
+  const [record] = importRecords(h.connection.id, {
+    ...importFact("pending-credit", true),
+    amountCents: -2000,
   });
+  await h.setImports({ records: [record!] });
   await h.api.budget.resolveImport({
     connectionId: h.connection.id,
     logicalId: record!.id,
@@ -1851,23 +1891,11 @@ void test("a card credit entered while pending matches its posted bank record an
   await syncBanks(h.db, alice);
   const posted = await h.state();
   assert.equal(posted.imports.length, 0);
-  assert.equal(
-    posted.view!.budget.transactions.filter(({ id }) => id === "credit").length,
-    1,
-  );
-  assert.equal(
-    posted.view!.budget.transactions.find(({ id }) => id === "credit")!.id,
-    "credit",
-  );
-  assert.equal(
-    posted.view!.budget.transactions.find(({ id }) => id === "credit")!.status,
-    "posted",
-  );
-  assert.equal(
-    posted.view!.budget.transactions.find(({ id }) => id === "credit")!
-      .reviewed,
-    true,
-  );
+  const credit = onlyActivity(posted.view!.budget.transactions);
+  assert.equal(credit.id, "credit");
+  assert.equal(credit.providerId, "posted-credit");
+  assert.equal(credit.status, "posted");
+  assert.equal(credit.reviewed, true);
   assert.equal(
     posted.view!.accounts.find((item) => item.id === "card")!.balance,
     -3000,
@@ -1877,11 +1905,8 @@ void test("a card credit entered while pending matches its posted bank record an
 void test("the register can edit pending bank activity without clearing it or changing the bank fact", async () => {
   const h = await pendingImport();
   await resolveImport(h.db, alice, h.input);
-  const transactions = (await h.state()).view!.budget.transactions.filter(
-    ({ id }) => id === "purchase",
-  );
-  assert.equal(transactions.length, 1);
-  const saved = transactions.find(({ id }) => id === "purchase")!;
+  const saved = onlyActivity((await h.state()).view!.budget.transactions);
+  assert.equal(saved.id, "purchase");
   assert.equal(saved.payee, "Neighborhood cafe");
   assert.equal(saved.amount, -2375);
   assert.equal(saved.date, "2026-10-19");
@@ -1892,11 +1917,11 @@ void test("the register can edit pending bank activity without clearing it or ch
     await loadRows(db, (await readHouseholdRevision(db, alice))!.workspaceId)
   ).find(
     (row) => row.table === "bankImport" && row.data?.logicalId === h.record.id,
-  )!.data as { record: typeof h.record };
-  assert.equal(stored.record.current.amountCents, 2000);
-  assert.equal(stored.record.current.name, "Coffee shop");
-  assert.equal(stored.record.current.date, "2026-10-20");
-  assert.equal(stored.record.current.pending, true);
+  );
+  assert.ok(stored?.table === "bankImport");
+  const record = stored.data?.record;
+  assert.ok(record && typeof record === "object" && "current" in record);
+  assert.deepEqual(record.current, h.record.current);
   assert.deepEqual(await bankInbox(h.db, alice), []);
 });
 
@@ -1905,13 +1930,12 @@ void test("retrying a pending import save does not record it twice", async () =>
   const start = await h.revision();
   await resolveImport(h.db, alice, h.input);
   await resolveImport(h.db, alice, h.input);
-  assert.equal(
-    (await h.state()).view!.budget.transactions.filter(
-      ({ id }) => id === "purchase",
-    ).length,
-    1,
-  );
-  assert.equal(await h.revision(), start + 1);
+  const saved = await h.state();
+  const purchase = onlyActivity(saved.view!.budget.transactions);
+  assert.equal(purchase.id, "purchase");
+  assert.equal(purchase.providerId, "pending-edit");
+  assert.equal(purchase.status, "pending");
+  assert.equal(saved.revision, start + 1);
   await assert.rejects(
     resolveImport(h.db, alice, {
       ...h.input,
@@ -1977,16 +2001,10 @@ void test("entering a pending import counts it once, removes its review dot, and
     postedShell.accounts.find(({ id }) => id === "cash")!.toReview,
     false,
   );
-  assert.equal(
-    posted.view!.budget.transactions.filter(({ id }) => id === "purchase")
-      .length,
-    1,
-  );
-  assert.equal(
-    posted.view!.budget.transactions.find(({ id }) => id === "purchase")!
-      .status,
-    "posted",
-  );
+  const purchase = onlyActivity(posted.view!.budget.transactions);
+  assert.equal(purchase.id, "purchase");
+  assert.equal(purchase.providerId, "posted-edit");
+  assert.equal(purchase.status, "posted");
 });
 
 void test("an edited pending import posts to the same transaction and keeps the user's payee and category", async () => {
@@ -1996,19 +2014,12 @@ void test("an edited pending import posts to the same transaction and keeps the 
     if (requestUrl(url).pathname === "/transactions/sync")
       return Response.json({
         added: [
-          {
+          plaidTransaction({
             transaction_id: "posted-edit",
-            account_id: "provider-checking",
             pending_transaction_id: "pending-edit",
-            pending: false,
             amount: 24,
-            iso_currency_code: "USD",
-            unofficial_currency_code: null,
-            date: "2026-10-20",
-            authorized_date: null,
             name: "Coffee shop final",
-            merchant_name: null,
-          },
+          }),
         ],
         modified: [],
         removed: [
@@ -2021,27 +2032,13 @@ void test("an edited pending import posts to the same transaction and keeps the 
     return Response.json(accountsResponse());
   });
   await syncBanks(h.db, alice);
-  const transactions = (await h.state()).view!.budget.transactions.filter(
-    ({ id }) => id === "purchase",
-  );
-  assert.equal(transactions.length, 1);
-  assert.equal(
-    transactions.find(({ id }) => id === "purchase")!.id,
-    "purchase",
-  );
-  assert.equal(
-    transactions.find(({ id }) => id === "purchase")!.status,
-    "posted",
-  );
-  assert.equal(transactions.find(({ id }) => id === "purchase")!.amount, -2400);
-  assert.equal(
-    transactions.find(({ id }) => id === "purchase")!.payee,
-    "Neighborhood cafe",
-  );
-  assert.equal(
-    transactions.find(({ id }) => id === "purchase")!.categoryId,
-    "dining",
-  );
+  const purchase = onlyActivity((await h.state()).view!.budget.transactions);
+  assert.equal(purchase.id, "purchase");
+  assert.equal(purchase.providerId, "posted-edit");
+  assert.equal(purchase.status, "posted");
+  assert.equal(purchase.amount, -2400);
+  assert.equal(purchase.payee, "Neighborhood cafe");
+  assert.equal(purchase.categoryId, "dining");
   assert.deepEqual(await bankInbox(h.db, alice), []);
 });
 
@@ -2163,19 +2160,12 @@ void test("pending edits retain bank status and reject account changes or duplic
 
 void test("entering two identical pending bank transactions records both, since each has its own bank identity", async () => {
   const h = await linkedHarness();
-  const records = applyTransactionSync(
-    [],
-    {
-      added: [
-        importFact("first-transfer", true),
-        importFact("second-transfer", true),
-      ],
-      modified: [],
-      removed: [],
-    },
+  const records = importRecords(
     h.connection.id,
-  ).records;
-  await h.setImports({ records, resolved: {}, errors: {}, reviews: {} });
+    importFact("first-transfer", true),
+    importFact("second-transfer", true),
+  );
+  await h.setImports({ records });
   for (const [index, record] of records.entries())
     await resolveImport(h.db, alice, {
       connectionId: h.connection.id,
@@ -2209,31 +2199,26 @@ void test("entering two identical pending bank transactions records both, since 
 });
 
 void test("a hand-entered record already linked to one bank transaction does not block entering its identical twin", async () => {
-  const h = await pendingImport();
-  const [first, second] = applyTransactionSync(
-    [],
-    {
-      added: [importFact("linked-purchase"), importFact("twin-purchase")],
-      modified: [],
-      removed: [],
-    },
+  const h = await linkedHarness();
+  const records = importRecords(
     h.connection.id,
-  ).records;
-  await h.setImports({
-    records: [first!, second!],
-    resolved: {},
-    errors: {},
-    reviews: {},
-  });
+    importFact("linked-purchase"),
+    importFact("twin-purchase"),
+  );
+  const [first, second] = records;
+  await h.setImports({ records });
+  const purchase = {
+    ...purchaseCommand,
+    amount: -2000,
+    date: "2026-10-20",
+    payee: "Coffee shop",
+    status: "posted" as const,
+  };
   await h.setBook(
     execute(await h.book(), alice, {
-      ...h.input.command,
+      ...purchase,
       id: "by-hand",
       transactionId: "by-hand",
-      amount: -2000,
-      date: "2026-10-20",
-      payee: "Coffee shop",
-      status: "posted",
     }),
   );
   await resolveImport(h.db, alice, {
@@ -2250,13 +2235,9 @@ void test("a hand-entered record already linked to one bank transaction does not
     expectedRevision: await h.revision(),
     ignore: false,
     command: {
-      ...h.input.command,
+      ...purchase,
       id: "enter-twin",
       transactionId: "twin",
-      amount: -2000,
-      date: "2026-10-20",
-      payee: "Coffee shop",
-      status: "posted",
     },
   });
   assert.deepEqual(
@@ -2312,12 +2293,7 @@ void test("first-connect inbox excludes unrecorded tombstones while preserving o
     },
     h.connection.id,
   );
-  await h.setImports({
-    records: updated.records,
-    resolved: {},
-    errors: {},
-    reviews: {},
-  });
+  await h.setImports({ records: updated.records });
   const inbox = await bankInbox(h.db, alice);
   assert.equal(inbox.length, 1);
   assert.equal(
@@ -2338,15 +2314,26 @@ void test("first-connect inbox excludes unrecorded tombstones while preserving o
 
 void test("first-connect opening history ignores payee-only changes for saved legacy snapshots", async () => {
   const h = await harness();
-  const initial = applyTransactionSync(
-    [],
-    { added: [importFact("opening")], modified: [], removed: [] },
-    h.connection.id,
-  ).records;
-  const snapshot = openingSnapshot(initial, "provider-checking");
+  const original = {
+    provider: "plaid" as const,
+    providerTransactionId: "opening",
+    providerAccountId: "provider-checking",
+    pendingTransactionId: null,
+    amountCents: 2000,
+    currency: "USD" as const,
+    date: "2026-10-20",
+    authorizedDate: null,
+    name: "Coffee shop",
+    merchantName: null,
+    pending: false,
+  };
+  const initial = importRecords(h.connection.id, original);
+  const id = initial[0]!.id;
   const legacySnapshot = {
-    postedImportIds: snapshot.postedImportIds,
-    fingerprints: snapshot.fingerprints,
+    postedImportIds: [id],
+    fingerprints: {
+      [id]: "0490a2aa31d5b080a5d4b8a0d9d72ca3df20f0fe029339ff82849db13a408693",
+    },
   };
   await h.setMappings({
     "provider-checking": {
@@ -2370,27 +2357,17 @@ void test("first-connect opening history ignores payee-only changes for saved le
     },
     h.connection.id,
   ).records;
-  await h.setImports({
-    records: updated,
-    resolved: {},
-    errors: {},
-    reviews: {},
-  });
+  await h.setImports({ records: updated });
   assert.deepEqual(await bankInbox(h.db, alice), []);
   updated[0]!.current.amountCents += 100;
-  await h.setImports({
-    records: updated,
-    resolved: {},
-    errors: {},
-    reviews: {},
-  });
+  await h.setImports({ records: updated });
   assert.equal(
     (await bankInbox(h.db, alice))[0]!.eligibility,
     "opening_snapshot_changed",
   );
 });
 
-void test("inbox categories come from the linked ledger category, and normal posting has no discrepancy", async () => {
+async function pendingCoffeePurchase() {
   const h = await harness();
   let book = execute(await h.book(), alice, {
     type: "account.add",
@@ -2419,11 +2396,15 @@ void test("inbox categories come from the linked ledger category, and normal pos
     categoryId: "dining",
   });
   await h.setBook(book);
-  const initial = applyTransactionSync(
-    [],
-    { added: [importFact("pending", true)], modified: [], removed: [] },
-    h.connection.id,
-  ).records;
+  const initial = importRecords(h.connection.id, importFact("pending", true));
+  await h.setMappings({
+    "provider-checking": { accountId: "cash", startDate: "2026-10-20" },
+  });
+  return { h, initial };
+}
+
+void test("inbox categories come from the linked ledger category, and normal posting has no discrepancy", async () => {
+  const { h, initial } = await pendingCoffeePurchase();
   const posted = applyTransactionSync(
     initial,
     {
@@ -2439,9 +2420,6 @@ void test("inbox categories come from the linked ledger category, and normal pos
     h.connection.id,
   ).records;
   posted[0]!.categoryId = "outdated-import-category";
-  await h.setMappings({
-    "provider-checking": { accountId: "cash", startDate: "2026-10-20" },
-  });
   await h.setImports({
     records: posted,
     resolved: {
@@ -2450,8 +2428,6 @@ void test("inbox categories come from the linked ledger category, and normal pos
         transactionId: "purchase",
       },
     },
-    errors: {},
-    reviews: {},
   });
   const inbox = await bankInbox(h.db, alice);
   assert.equal(inbox.length, 1);
@@ -2485,34 +2461,7 @@ for (const delivery of [
   "user deletion",
 ] as const)
   void test(`explicit pending posting (${delivery}) preserves one categorized purchase and respects user deletion`, async () => {
-    const h = await harness();
-    let book = execute(await h.book(), alice, {
-      type: "account.add",
-      id: "cash",
-      accountId: "cash",
-      name: "Cash",
-      kind: "cash",
-      openingBalance: 10000,
-      date: "2026-10-19",
-    });
-    book = execute(book, alice, {
-      type: "category.add",
-      id: "category",
-      categoryId: "dining",
-      name: "Dining out",
-    });
-    book = execute(book, alice, {
-      type: "transaction.upsert",
-      id: "purchase",
-      transactionId: "purchase",
-      accountId: "cash",
-      date: "2026-10-20",
-      amount: -2000,
-      payee: "Coffee shop",
-      status: "pending",
-      categoryId: "dining",
-    });
-    await h.setBook(book);
+    const { h, initial } = await pendingCoffeePurchase();
     if (delivery === "user deletion")
       await h.setBook(
         execute(await h.book(), alice, {
@@ -2521,14 +2470,6 @@ for (const delivery of [
           transactionId: "purchase",
         }),
       );
-    const initial = applyTransactionSync(
-      [],
-      { added: [importFact("pending", true)], modified: [], removed: [] },
-      h.connection.id,
-    ).records;
-    await h.setMappings({
-      "provider-checking": { accountId: "cash", startDate: "2026-10-20" },
-    });
     await h.setImports({
       records: initial,
       resolved: {
@@ -2537,8 +2478,6 @@ for (const delivery of [
           transactionId: "purchase",
         },
       },
-      errors: {},
-      reviews: {},
     });
     let syncCount = 0;
     mockPlaid(async (url: string | URL | Request) => {
@@ -2549,19 +2488,11 @@ for (const delivery of [
           added: removalOnly
             ? []
             : [
-                {
+                plaidTransaction({
                   transaction_id: "posted",
-                  account_id: "provider-checking",
                   pending_transaction_id: "pending",
-                  pending: false,
                   amount: 20,
-                  iso_currency_code: "USD",
-                  unofficial_currency_code: null,
-                  date: "2026-10-20",
-                  authorized_date: null,
-                  name: "Coffee shop",
-                  merchant_name: null,
-                },
+                }),
               ],
           modified: [],
           removed: [
@@ -2576,7 +2507,7 @@ for (const delivery of [
       return Response.json(accountsResponse());
     });
     if (delivery !== "same sync") {
-      assert.deepEqual(counts(await syncBanks(h.db, alice)), {
+      assert.deepEqual(await h.sync(), {
         imported: 0,
         updated: delivery === "user deletion" ? 0 : 1,
       });
@@ -2589,19 +2520,16 @@ for (const delivery of [
       if (delivery !== "user deletion")
         assert.deepEqual(await bankInbox(h.db, alice), []);
     }
-    assert.deepEqual(counts(await syncBanks(h.db, alice)), {
+    assert.deepEqual(await h.sync(), {
       imported: 0,
       updated: delivery === "user deletion" ? 0 : 1,
     });
+    const purchase = onlyActivity((await h.state()).view!.budget.transactions);
+    assert.equal(purchase.id, "purchase");
     assert.equal(
-      (await h.state()).view!.budget.transactions.filter(
-        ({ id }) => id === "purchase",
-      ).length,
-      1,
+      purchase.providerId,
+      delivery === "user deletion" ? undefined : "posted",
     );
-    const purchase = (await h.state()).view!.budget.transactions.find(
-      ({ id }) => id === "purchase",
-    )!;
     assert.equal(
       purchase.status,
       delivery === "user deletion" ? "pending" : "posted",
@@ -2612,59 +2540,50 @@ for (const delivery of [
     assert.equal(Boolean(purchase.removed), delivery === "user deletion");
     if (delivery !== "user deletion")
       assert.deepEqual(await bankInbox(h.db, alice), []);
-    assert.deepEqual(counts(await syncBanks(h.db, alice)), {
+    assert.deepEqual(await h.sync(), {
       imported: 0,
       updated: 0,
     });
   });
 
-void test("an older reconnect response cannot overwrite a newer bank refresh", async () => {
-  const h = await linkedHarness();
+function requestGate(expected = 1) {
+  let arrived = 0;
   let started!: () => void;
-  const firstStarted = new Promise<void>((resolve) => {
+  const ready = new Promise<void>((resolve) => {
     started = resolve;
   });
   let release!: () => void;
-  const firstRelease = new Promise<void>((resolve) => {
+  const released = new Promise<void>((resolve) => {
     release = resolve;
   });
-  let calls = 0;
-  mockPlaid(async (url: string | URL | Request) => {
-    assert.equal(requestUrl(url).pathname, "/accounts/get");
-    const first = ++calls === 1;
-    if (first) {
-      started();
-      await firstRelease;
-    }
-    const response = accountsResponse();
-    response.accounts[0]!.balances.current = first ? 100 : 200;
-    return Response.json(response);
-  });
-  const earlier = Promise.allSettled([
-    reconnectBank(db, alice, h.connection.id),
-  ]);
-  await firstStarted;
-  try {
-    await reconnectBank(db, alice, h.connection.id);
-  } finally {
-    release();
-  }
-  await earlier;
-  assert.equal((await h.details()).accounts[0]!.currentBalance, 200);
-});
+  test.after(release);
+  return {
+    async pause() {
+      if (++arrived === expected) started();
+      await released;
+    },
+    async whilePending<T>(
+      operation: Promise<unknown>,
+      concurrent?: () => Promise<T>,
+    ) {
+      try {
+        const pending = await Promise.race([
+          ready.then(() => true),
+          operation.then(() => false),
+        ]);
+        assert.ok(pending, "Bank operation finished before reaching Plaid");
+        return await concurrent?.();
+      } finally {
+        release();
+      }
+    },
+  };
+}
 
-void test("an older transaction sync cannot overwrite a completed reconnect", async () => {
-  const h = await linkedHarness();
-  let started!: () => void;
-  const firstStarted = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  let release!: () => void;
-  const firstRelease = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+function mockOverlappingBalances() {
+  const gate = requestGate();
   let calls = 0;
-  mockPlaid(async (url: string | URL | Request) => {
+  mockPlaid(async (url) => {
     if (requestUrl(url).pathname === "/transactions/sync")
       return Response.json({
         added: [],
@@ -2677,77 +2596,96 @@ void test("an older transaction sync cannot overwrite a completed reconnect", as
       });
     assert.equal(requestUrl(url).pathname, "/accounts/get");
     const first = ++calls === 1;
-    if (first) {
-      started();
-      await firstRelease;
-    }
+    if (first) await gate.pause();
     const response = accountsResponse();
     response.accounts[0]!.balances.current = first ? 100 : 200;
     return Response.json(response);
   });
-  const earlier = Promise.allSettled([syncBanks(db, alice)]);
-  await firstStarted;
-  let current;
-  try {
-    await reconnectBank(db, alice, h.connection.id);
-    current = await h.details();
-  } finally {
-    release();
-  }
-  await earlier;
-  assert.deepEqual(await h.details(), current);
-});
+  return gate;
+}
 
-void test("concurrent initial Link completions cannot exchange the same bank twice", async () => {
-  const h = await harness();
-  let started!: () => void;
-  const firstStarted = new Promise<void>((resolve) => {
-    started = resolve;
-  });
-  let release!: () => void;
-  const firstRelease = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let exchanges = 0;
-  mockPlaid(async (url: string | URL | Request) => {
-    if (requestUrl(url).pathname === "/item/public_token/exchange") {
-      const number = ++exchanges;
-      if (number === 1) {
-        started();
-        await firstRelease;
+void test(
+  "an older reconnect response cannot overwrite a newer bank refresh",
+  { timeout: 30_000 },
+  async () => {
+    const h = await linkedHarness();
+    const gate = mockOverlappingBalances();
+    const earlier = reconnectBank(db, alice, h.connection.id);
+    await gate.whilePending(earlier, () =>
+      reconnectBank(db, alice, h.connection.id),
+    );
+    await assert.rejects(earlier, {
+      code: "CONFLICT",
+      message: /Another bank update finished first/,
+    });
+    assert.equal((await h.details()).accounts[0]!.currentBalance, 200);
+  },
+);
+
+void test(
+  "an older transaction sync cannot overwrite a completed reconnect",
+  { timeout: 30_000 },
+  async () => {
+    const h = await linkedHarness();
+    const gate = mockOverlappingBalances();
+    const earlier = syncBanks(db, alice);
+    const current = await gate.whilePending(earlier, async () => {
+      await reconnectBank(db, alice, h.connection.id);
+      return h.details();
+    });
+    const { outcomes } = await earlier;
+    assert.deepEqual(
+      outcomes.map(({ connectionId, kind }) => [connectionId, kind]),
+      [[h.connection.id, "deferred"]],
+    );
+    assert.deepEqual(await h.details(), current);
+  },
+);
+
+void test(
+  "concurrent initial Link completions cannot exchange the same bank twice",
+  { timeout: 30_000 },
+  async () => {
+    const h = await harness();
+    const gate = requestGate();
+    let exchanges = 0;
+    mockPlaid(async (url: string | URL | Request) => {
+      if (requestUrl(url).pathname === "/item/public_token/exchange") {
+        const number = ++exchanges;
+        if (number === 1) await gate.pause();
+        return Response.json({
+          access_token: `concurrent-token-${number}`,
+          item_id: `concurrent-${run}-${number}`,
+        });
       }
-      return Response.json({
-        access_token: `concurrent-token-${number}`,
-        item_id: `concurrent-${run}-${number}`,
-      });
-    }
-    assert.equal(requestUrl(url).pathname, "/accounts/get");
-    return Response.json(accountsResponse());
-  });
-  const earlier = Promise.allSettled([
-    exchangeBankToken(db, alice, "first-public", linkMetadata()),
-  ]);
-  await firstStarted;
-  let later;
-  try {
-    later = await Promise.allSettled([
-      exchangeBankToken(db, alice, "second-public", linkMetadata()),
-    ]);
-  } finally {
-    release();
-  }
-  const results = [...(await earlier), ...later];
-  assert.equal(
-    (await h.state()).connections.filter((c) => c.institutionId === "ins-chase")
-      .length,
-    1,
-  );
-  assert.equal(
-    results.filter((result) => result.status === "fulfilled").length,
-    1,
-  );
-  assert.equal(exchanges, 1);
-});
+      assert.equal(requestUrl(url).pathname, "/accounts/get");
+      return Response.json(accountsResponse());
+    });
+    const earlier = exchangeBankToken(
+      db,
+      alice,
+      "first-public",
+      linkMetadata(),
+    );
+    await gate.whilePending(earlier, () =>
+      assert.rejects(
+        exchangeBankToken(db, alice, "second-public", linkMetadata()),
+        {
+          code: "CONFLICT",
+          message: /Another bank connection is being saved/,
+        },
+      ),
+    );
+    await earlier;
+    assert.equal(
+      (await h.state()).connections.filter(
+        (c) => c.institutionId === "ins-chase",
+      ).length,
+      1,
+    );
+    assert.equal(exchanges, 1);
+  },
+);
 
 void test("missing identity for a cash account does not block adding a new credit card", async () => {
   const h = await linkedHarness();
@@ -2800,7 +2738,7 @@ void test("missing identity for a cash account does not block adding a new credi
   assert.equal(after.filter((account) => account.kind === "credit").length, 1);
 });
 
-void test("Add accounts cannot duplicate a mapped card whose Plaid ID changed after its cached identity was lost", async () => {
+void test("Add accounts cannot duplicate a mapped checking account whose Plaid ID changed after its cached identity was lost", async () => {
   const h = await linkedHarness();
   await h.setImports({
     institutionId: "ins-chase",
@@ -2824,9 +2762,9 @@ void test("Add accounts cannot duplicate a mapped card whose Plaid ID changed af
     return Response.json(response);
   });
   await reconnectBank(db, alice, h.connection.id);
-  await syncBanks(db, alice);
+  await h.sync();
   const before = await h.state();
-  const [attempt] = await Promise.allSettled([
+  await assert.rejects(
     h.api.budget.setupBankAccounts({
       connectionId: h.connection.id,
       operationId: randomUUID(),
@@ -2839,17 +2777,13 @@ void test("Add accounts cannot duplicate a mapped card whose Plaid ID changed af
         },
       ],
     }),
-  ]);
+    /link this bank account to its existing budget account/i,
+  );
   const after = await h.state();
   assert.equal(
     after.view!.budget.accounts.filter((a) => a.kind === "cash").length,
     1,
-    "the returned card must not create a second budget account",
-  );
-  assert.equal(
-    attempt.status,
-    "rejected",
-    "missing identity must require review, not guess a new account",
+    "the returned checking account must not create a second budget account",
   );
   assert.deepEqual(after.view, before.view);
   assert.deepEqual(
@@ -2895,17 +2829,7 @@ void test("a partial reconnect merges fresh details without forgetting other map
     "provider-savings": { accountId: "savings", startDate: "2026-10-01" },
   };
   await h.setMappings(mappings);
-  const checking = {
-    accountId: "provider-checking",
-    name: "Chase checking",
-    officialName: null,
-    mask: "1234",
-    type: "depository",
-    subtype: "checking",
-    currentBalance: 100,
-    availableBalance: 100,
-    currency: "USD",
-  };
+  const checking = storedChecking("Chase checking");
   const savings = {
     ...checking,
     accountId: "provider-savings",
@@ -2988,19 +2912,7 @@ void test("a partial reconnect merges fresh details without forgetting other map
 // persistent id its institution assigns, and recorded history on it.
 async function persistentHarness(persistentAccountId?: string) {
   const h = await linkedHarness();
-  await h.setBook(
-    execute(await h.book(), alice, {
-      type: "transaction.upsert",
-      id: randomUUID(),
-      transactionId: "history",
-      accountId: "cash",
-      date: "2026-10-10",
-      amount: -500,
-      payee: "Recorded purchase",
-      categoryId: "dining",
-      status: "posted",
-    }),
-  );
+  await recordPurchase(h);
   await h.setImports({
     accounts: [
       {
@@ -3021,7 +2933,7 @@ async function persistentHarness(persistentAccountId?: string) {
     transactionStatus: "HISTORICAL_UPDATE_COMPLETE",
     synchronizedAccountIds: ["provider-checking"],
   });
-  const today = bankSetupDate("America/Los_Angeles");
+  const today = "2026-10-31";
   let later = false;
   const response = () => ({
     ...accountsResponse(),
@@ -3050,19 +2962,13 @@ async function persistentHarness(persistentAccountId?: string) {
         return Response.json({
           added: later
             ? [
-                {
+                plaidTransaction({
                   transaction_id: "new-purchase",
                   account_id: "provider-checking-reissued",
-                  pending_transaction_id: null,
-                  pending: false,
                   amount: 2,
-                  iso_currency_code: "USD",
-                  unofficial_currency_code: null,
                   date: today,
-                  authorized_date: null,
                   name: "New purchase",
-                  merchant_name: null,
-                },
+                }),
               ]
             : [],
           modified: [],
@@ -3079,14 +2985,13 @@ async function persistentHarness(persistentAccountId?: string) {
   const state = await h.state();
   return {
     ...h,
-    before: { ...state.view!.budget, revision: state.revision },
+    before: state.view!.budget,
     newActivity: () => {
       later = true;
     },
   };
 }
 
-// The identity decisions recorded on Alice's operations of one type.
 async function recordedDecisions(type: string) {
   const workspaceId = (await readHouseholdRevision(db, alice))!.workspaceId;
   const operations = (await recentOperations(db, workspaceId, 100)).filter(
@@ -3125,7 +3030,8 @@ void test("reconnect records rung 1 when the same provider account retains its l
   assert.deepEqual((await h.state()).view!.budget, before);
 });
 
-void test("a re-shared account with a new Plaid id and the same persistent id keeps its budget account without a question", async () => {
+void test("a re-shared account with a new Plaid id and the same persistent id keeps its budget account without a question", async (t) => {
+  pinSetupDay(t);
   const h = await persistentHarness("persistent-checking");
   const followed = {
     "provider-checking-reissued": {
@@ -3143,13 +3049,14 @@ void test("a re-shared account with a new Plaid id and the same persistent id ke
   );
   assert.deepEqual(details.unavailableAccountIds ?? [], []);
   await h.api.budget.sync();
-  details = await h.details();
+  const state = await h.state();
+  details = state.connections[0]!;
   assert.deepEqual(details.accountMappings, followed);
   assert.deepEqual(
     details.accounts.map((a) => [a.accountId, a.currentBalance]),
     [["provider-checking-reissued", 93]],
   );
-  const after = (await h.state()).view!.budget;
+  const after = state.view!.budget;
   assert.deepEqual(after.accounts, h.before.accounts);
   assert.deepEqual(after.transactions, h.before.transactions);
   assert.deepEqual(await bankInbox(db, alice), []);
@@ -3194,7 +3101,8 @@ void test("a re-shared account with a new Plaid id and the same persistent id ke
   assert.equal(inbox[0]!.amount, -200);
 });
 
-void test("a new Plaid id without a persistent id still needs the user to confirm recovery", async () => {
+void test("a new Plaid id without a persistent id still needs the user to confirm recovery", async (t) => {
+  pinSetupDay(t);
   const h = await persistentHarness();
   await h.api.budget.plaidReconnect({ connectionId: h.connection.id });
   await h.api.budget.sync();
@@ -3212,16 +3120,7 @@ void test("a new Plaid id without a persistent id still needs the user to confir
     name: "Checking",
     expectedBalance: 93,
   };
-  const expectedRevision = await h.revision();
-  const attempt = (existingAccountId?: string) =>
-    h.api.budget.setupBankAccounts({
-      connectionId: h.connection.id,
-      operationId: randomUUID(),
-      expectedRevision,
-      accounts: [{ ...selected, existingAccountId }],
-    });
-  await assert.rejects(attempt(), /existing.*account/i);
-  await assert.rejects(attempt("cash"), /reconcile/i);
+  await assertRecoveryRequiresReconciliation(h, h.connection.id, selected);
   const after = (await h.state()).view!.budget;
   assert.deepEqual(after.accounts, h.before.accounts);
   assert.deepEqual(after.transactions, h.before.transactions);
@@ -3242,15 +3141,10 @@ void test("update mode reuses the private Item token, registers the webhook, and
   await h.setMappings({
     "provider-checking": { accountId: "cash", startDate: "2026-10-01" },
   });
-  const records = applyTransactionSync(
-    [],
-    { added: [importFact("earlier")], modified: [], removed: [] },
-    h.connection.id,
-  ).records;
+  const records = importRecords(h.connection.id, importFact("earlier"));
   const earlier = records[0]!.id;
   const savedHistory = {
     records,
-    resolved: {},
     errors: { [earlier]: "Review an earlier import" },
     reviews: { [earlier]: [{ message: "Original review evidence" }] },
     synchronizedAccountIds: ["provider-checking"],
@@ -3260,33 +3154,34 @@ void test("update mode reuses the private Item token, registers the webhook, and
   const priorInbox = await bankInbox(h.db, alice);
   assert.equal(priorInbox.length, 1);
   assert.equal(priorInbox[0]!.error, "Review an earlier import");
-  const paths: string[] = [];
-  mockPlaid(async (url: string | URL | Request, init?: RequestInit) => {
-    const path = requestUrl(url).pathname;
-    paths.push(path);
-    const request = JSON.parse(init?.body as string) as Record<string, unknown>;
-    assert.equal(request.access_token, "private-access-token");
-    if (path === "/item/webhook/update") {
-      assert.equal(
-        request.webhook,
-        "https://caishen.example/api/webhooks/plaid",
-      );
-      return Response.json({ item: {}, request_id: "webhook-registration" });
-    }
-    if (path === "/link/token/create") {
-      assert.deepEqual(paths, ["/item/webhook/update", "/link/token/create"]);
-      assert.equal(request.products, undefined);
-      assert.deepEqual(request.update, { account_selection_enabled: true });
-      assert.equal(request.redirect_uri, process.env.PLAID_REDIRECT_URI);
-      assert.equal(request.webhook, undefined);
-      return Response.json({
-        link_token: "link-update",
-        expiration: "2026-10-20T12:00:00Z",
-      });
-    }
-    assert.equal(path, "/accounts/get");
-    return Response.json(accountsResponse());
-  });
+  const fetcher = mockPlaid(
+    async (url: string | URL | Request, init?: RequestInit) => {
+      const path = requestUrl(url).pathname;
+      const request = JSON.parse(init?.body as string) as Record<
+        string,
+        unknown
+      >;
+      if (path === "/item/webhook/update") {
+        assert.equal(
+          request.webhook,
+          "https://caishen.example/api/webhooks/plaid",
+        );
+        return Response.json({ item: {}, request_id: "webhook-registration" });
+      }
+      if (path === "/link/token/create") {
+        assert.equal(request.products, undefined);
+        assert.deepEqual(request.update, { account_selection_enabled: true });
+        assert.equal(request.redirect_uri, process.env.PLAID_REDIRECT_URI);
+        assert.equal(request.webhook, undefined);
+        return Response.json({
+          link_token: "link-update",
+          expiration: "2026-10-20T12:00:00Z",
+        });
+      }
+      assert.equal(path, "/accounts/get");
+      return Response.json(accountsResponse());
+    },
+  );
   const link = await linkBankToken(h.db, alice, h.connection.id);
   assert.deepEqual(link, {
     linkToken: "link-update",
@@ -3295,10 +3190,10 @@ void test("update mode reuses the private Item token, registers the webhook, and
   });
   const result = await reconnectBank(h.db, alice, h.connection.id);
   assert.deepEqual(result, { id: h.connection.id });
-  assert.deepEqual(paths, [
-    "/item/webhook/update",
-    "/link/token/create",
-    "/accounts/get",
+  assert.deepEqual(plaidRequests(fetcher), [
+    ["/item/webhook/update", "private-access-token"],
+    ["/link/token/create", "private-access-token"],
+    ["/accounts/get", "private-access-token"],
   ]);
   const registration = await db.bankProviderEvent.findFirstOrThrow({
     where: {
@@ -3309,27 +3204,25 @@ void test("update mode reuses the private Item token, registers the webhook, and
   });
   assert.equal(registration.requestId, "webhook-registration");
   assert.equal(registration.errorCode, null);
-  assert.equal((await h.details()).error, null);
-  assert.equal((await h.details()).status, "connected");
-  assert.equal((await h.details()).newAccountsAvailable, false);
+  assert.ok(!JSON.stringify(registration).includes("private-access-token"));
+  const state = await h.state();
+  const details = state.connections[0]!;
+  assert.equal(details.error, null);
+  assert.equal(details.status, "connected");
+  assert.equal(details.newAccountsAvailable, false);
   assert.deepEqual(await bankInbox(h.db, alice), priorInbox);
   assert.deepEqual(
-    (await h.details()).accounts.map((a) => [a.name, a.currentBalance]),
+    details.accounts.map((a) => [a.name, a.currentBalance]),
     [["Chase checking", 123.45]],
   );
   assert.deepEqual(
-    (await h.state()).view!.budget.accounts.filter(
-      (account) => !isCounterparty(account),
-    ),
+    state.view!.budget.accounts.filter((account) => !isCounterparty(account)),
     [],
   );
-  assert.deepEqual((await h.details()).synchronizedAccountIds, []);
-  assert.equal((await h.details()).transactionStatus, null);
-  assert.ok(!JSON.stringify({ link, result }).includes("private-access-token"));
+  assert.deepEqual(details.synchronizedAccountIds, []);
+  assert.equal(details.transactionStatus, null);
   mock.restoreAll();
-  const failedPaths: string[] = [];
-  mockPlaid(async (url) => {
-    failedPaths.push(requestUrl(url).pathname);
+  const failedFetch = mockPlaid(async () => {
     return Response.json(
       {
         error_code: "INVALID_FIELD",
@@ -3342,7 +3235,9 @@ void test("update mode reuses the private Item token, registers the webhook, and
     linkBankToken(h.db, alice, h.connection.id),
     /INVALID_FIELD/,
   );
-  assert.deepEqual(failedPaths, ["/item/webhook/update"]);
+  assert.deepEqual(plaidRequests(failedFetch), [
+    ["/item/webhook/update", "private-access-token"],
+  ]);
   const failed = await db.bankProviderEvent.findFirstOrThrow({
     where: { clerkUserId: alice, requestId: "webhook-registration-failed" },
   });
@@ -3373,7 +3268,7 @@ void test("exchange refuses an Item already owned by another user without replac
   assert.equal((await h.saved()).encryptedToken, before);
 });
 
-void test("Link metadata rejects duplicate cards before exchanging a public token", async () => {
+async function storedGoldCard() {
   const h = await harness();
   await h.setImports({
     institutionId: "ins-amex",
@@ -3392,10 +3287,13 @@ void test("Link metadata rejects duplicate cards before exchanging a public toke
       },
     ],
   });
-  const requests: string[] = [];
-  mockPlaid(async (url: string | URL | Request) => {
+  return h;
+}
+
+void test("Link metadata rejects duplicate cards before exchanging a public token", async () => {
+  const h = await storedGoldCard();
+  const fetcher = mockPlaid(async (url: string | URL | Request) => {
     const path = requestUrl(url).pathname;
-    requests.push(path);
     if (path === "/item/public_token/exchange")
       return Response.json({
         access_token: "duplicate-token",
@@ -3431,7 +3329,7 @@ void test("Link metadata rejects duplicate cards before exchanging a public toke
     }),
     /already connected.*Choose shared accounts/i,
   );
-  assert.deepEqual(requests, []);
+  assert.equal(fetcher.mock.callCount(), 0);
   assert.equal((await h.state()).connections.length, 1);
   await assert.rejects(
     h.api.budget.plaidExchange({
@@ -3449,7 +3347,7 @@ void test("Link metadata rejects duplicate cards before exchanging a public toke
     }),
     /already connected.*Choose shared accounts/i,
   );
-  assert.deepEqual(requests, []);
+  assert.equal(fetcher.mock.callCount(), 0);
   await h.api.budget.plaidExchange({
     publicToken: "separate-bank-login",
     metadata: {
@@ -3463,29 +3361,15 @@ void test("Link metadata rejects duplicate cards before exchanging a public toke
       ],
     },
   });
-  assert.deepEqual(requests, ["/item/public_token/exchange", "/accounts/get"]);
+  assert.deepEqual(plaidRequests(fetcher), [
+    ["/item/public_token/exchange", undefined],
+    ["/accounts/get", "duplicate-token"],
+  ]);
   assert.equal((await h.state()).connections.length, 2);
 });
 
 void test("Link completion treats a same-named card with a different account type as a different account", async () => {
-  const h = await harness();
-  await h.setImports({
-    institutionId: "ins-amex",
-    institutionName: "American Express",
-    accounts: [
-      {
-        accountId: "old-gold",
-        name: "American Express Gold Card",
-        officialName: null,
-        mask: "1234",
-        type: "credit",
-        subtype: "credit card",
-        currentBalance: 435.08,
-        availableBalance: null,
-        currency: "USD",
-      },
-    ],
-  });
+  const h = await storedGoldCard();
   const requests: string[] = [];
   mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
     const path = requestUrl(url).pathname;
@@ -3541,9 +3425,10 @@ void test("Link completion treats a same-named card with a different account typ
   assert.equal((await h.state()).connections.length, 2);
 });
 
-void test("a second Plaid connection cannot add the same Amex card to the budget again", async () => {
+void test("a second Plaid connection cannot add the same Amex card to the budget again", async (t) => {
+  pinSetupDay(t);
   const h = await harness();
-  let secondLink = false;
+  let exchanges = 0;
   const card = (newConnection: boolean) => ({
     ...accountsResponse().accounts[0]!,
     account_id: newConnection ? "amex-gold-new" : "amex-gold-old",
@@ -3575,9 +3460,10 @@ void test("a second Plaid connection cannot add the same Amex card to the budget
     const newConnection = request.access_token === "fixture-amex-new";
     switch (requestUrl(url).pathname) {
       case "/item/public_token/exchange":
+        assert.equal(++exchanges, 1);
         return Response.json({
-          access_token: secondLink ? "fixture-amex-new" : "fixture-amex-old",
-          item_id: secondLink ? `amex-new-${run}` : h.connection.itemId,
+          access_token: "fixture-amex-old",
+          item_id: h.connection.itemId,
         });
       case "/accounts/get":
         return Response.json({
@@ -3633,7 +3519,6 @@ void test("a second Plaid connection cannot add the same Amex card to the budget
       expectedBalance: 435.08,
     },
   ]);
-  secondLink = true;
   // A duplicate connection saved before the Link guard was introduced.
   const second = await db.bankConnection.create({
     data: {
@@ -3662,9 +3547,7 @@ void test("a second Plaid connection cannot add the same Amex card to the budget
     ]),
     /already.*linked|already.*added/i,
   );
-  const saved = await h.api.budget.state({
-    month: bankSetupDate("America/Los_Angeles").slice(0, 7),
-  });
+  const saved = await h.state();
   assert.deepEqual(
     saved
       .view!.accounts.filter((account) => !isCounterparty(account))
@@ -3672,9 +3555,7 @@ void test("a second Plaid connection cannot add the same Amex card to the budget
     [{ name: "My Gold Card", balance: -43508 }],
   );
   await setup(second.id, [platinum]);
-  const withPlatinum = await h.api.budget.state({
-    month: bankSetupDate("America/Los_Angeles").slice(0, 7),
-  });
+  const withPlatinum = await h.state();
   assert.deepEqual(
     withPlatinum
       .view!.accounts.filter((account) => !isCounterparty(account))
@@ -3767,21 +3648,19 @@ void test("bank sync updates cached account details without creating ledger acco
     assert.equal(requestUrl(url).pathname, "/accounts/get");
     return Response.json(accountsResponse());
   });
-  assert.deepEqual(counts(await syncBanks(h.db, alice)), {
+  assert.deepEqual(await h.sync(), {
     imported: 0,
     updated: 0,
   });
-  assert.equal((await h.details()).error, null);
-  assert.equal((await h.details()).accounts[0]!.availableBalance, 100);
+  const state = await h.state();
+  const details = state.connections[0]!;
+  assert.equal(details.error, null);
+  assert.equal(details.accounts[0]!.availableBalance, 100);
   assert.deepEqual(
-    (await h.state()).view!.budget.accounts.filter(
-      (account) => !isCounterparty(account),
-    ),
+    state.view!.budget.accounts.filter((account) => !isCounterparty(account)),
     [],
   );
-  assert.deepEqual((await h.details()).synchronizedAccountIds, [
-    "provider-checking",
-  ]);
+  assert.deepEqual(details.synchronizedAccountIds, ["provider-checking"]);
 });
 
 void test("opening metadata uses the balance paired with sync activity rather than a newer accounts/get balance", async () => {
@@ -3828,15 +3707,15 @@ void test("a prior sync balance is retained only when its cursor and account act
     result.accounts[0]!.balances.current = 80;
     return Response.json(result);
   });
-  await syncBanks(h.db, alice);
-  await syncBanks(h.db, alice);
-  assert.equal((await h.details()).accounts[0]!.currentBalance, 123.45);
-  assert.deepEqual((await h.details()).synchronizedAccountIds, [
-    "provider-checking",
-  ]);
-  await syncBanks(h.db, alice);
-  assert.equal((await h.details()).accounts[0]!.currentBalance, 80);
-  assert.deepEqual((await h.details()).synchronizedAccountIds, []);
+  await h.sync();
+  await h.sync();
+  const retained = await h.details();
+  assert.equal(retained.accounts[0]!.currentBalance, 123.45);
+  assert.deepEqual(retained.synchronizedAccountIds, ["provider-checking"]);
+  await h.sync();
+  const refreshed = await h.details();
+  assert.equal(refreshed.accounts[0]!.currentBalance, 80);
+  assert.deepEqual(refreshed.synchronizedAccountIds, []);
 });
 
 void test("an account delta without its matching sync balance invalidates the prior balance source", async () => {
@@ -3868,38 +3747,37 @@ void test("an account delta without its matching sync balance invalidates the pr
   assert.deepEqual((await h.details()).synchronizedAccountIds, []);
 });
 
-const plaidTransaction = (overrides: Record<string, unknown> = {}) => ({
-  transaction_id: "usd-coffee",
-  account_id: "provider-checking",
-  pending_transaction_id: null,
-  pending: false,
-  amount: 4.5,
-  iso_currency_code: "USD",
-  unofficial_currency_code: null,
-  date: "2026-10-20",
-  authorized_date: null,
-  name: "Coffee shop",
-  merchant_name: null,
-  ...overrides,
-});
-
-function syncPages(pages: Record<string, unknown>[]) {
-  let call = 0;
+function syncPages(
+  pages: Record<string, unknown>[],
+  response = accountsResponse(),
+) {
   const requests: Record<string, unknown>[] = [];
-  mockPlaid(async (url: string | URL | Request, init?: RequestInit) => {
-    if (requestUrl(url).pathname !== "/transactions/sync")
-      return Response.json(accountsResponse());
+  const fetcher = mockPlaid(async (url, init) => {
+    const path = requestUrl(url).pathname;
+    if (path === "/accounts/get") return Response.json(response);
+    assert.equal(path, "/transactions/sync");
+    const page = pages[requests.length];
     requests.push(JSON.parse(init!.body as string) as Record<string, unknown>);
-    const page = pages[Math.min(call++, pages.length - 1)]!;
+    assert.ok(page, "Unexpected transaction sync");
     return Response.json({
       added: [],
       modified: [],
       removed: [],
-      accounts: accountsResponse().accounts,
+      accounts: response.accounts,
       has_more: false,
       transactions_update_status: "HISTORICAL_UPDATE_COMPLETE",
       ...page,
     });
+  });
+  test.after(() => {
+    assert.deepEqual(
+      fetcher.mock.calls
+        .map(({ arguments: [url] }) => requestUrl(url).pathname)
+        .sort(),
+      pages
+        .flatMap(() => ["/item/get", "/transactions/sync", "/accounts/get"])
+        .sort(),
+    );
   });
   return requests;
 }
@@ -3925,7 +3803,7 @@ void test("a non-USD transaction is quarantined for review while the rest of the
     },
     { next_cursor: "after-eur" },
   ]);
-  assert.deepEqual(counts(await syncBanks(h.db, alice)), {
+  assert.deepEqual(await h.sync(), {
     imported: 1,
     updated: 0,
   });
@@ -3953,7 +3831,7 @@ void test("a non-USD transaction is quarantined for review while the rest of the
     ),
     "logs leave out merchant details",
   );
-  assert.deepEqual(counts(await syncBanks(h.db, alice)), {
+  assert.deepEqual(await h.sync(), {
     imported: 0,
     updated: 0,
   });
@@ -3989,28 +3867,30 @@ void test("malformed sync records are quarantined or skipped without blocking th
     },
     { next_cursor: "after-malformed" },
   ]);
-  assert.deepEqual(counts(await syncBanks(h.db, alice)), {
+  assert.deepEqual(await h.sync(), {
     imported: 1,
     updated: 0,
   });
   const quarantined = (await bankInbox(h.db, alice)).filter(
     (item) => item.quarantined,
   );
-  assert.deepEqual(quarantined.map((item) => item.payee).sort(), [
-    "Coffee shop",
-    "Coffee shop",
-    "Coffee shop",
-    "Unreadable bank transaction",
-  ]);
-  assert.match(
-    quarantined.find((item) => item.logicalId.includes("crypto"))!.error ?? "",
-    /BTC/,
-  );
-  assert.equal(
-    quarantined.find((item) => item.logicalId.includes("bad-date"))!.date,
-    "2026-11-05",
-  );
-  assert.deepEqual(counts(await syncBanks(h.db, alice)), {
+  assert.equal(quarantined.length, 4);
+  for (const [id, payee, date, reason] of [
+    ["crypto", "Coffee shop", "2026-10-20", /BTC.*US dollars/],
+    ["fraction", "Coffee shop", "2026-10-20", /can't read/],
+    ["bad-date", "Coffee shop", "2026-11-05", /can't read/],
+    ["nameless", "Unreadable bank transaction", "2026-10-20", /can't read/],
+  ] as const) {
+    const item = quarantined.find(
+      (entry) =>
+        entry.logicalId === `plaid-quarantine:${h.connection.id}:${id}`,
+    );
+    assert.ok(item, id);
+    assert.equal(item.payee, payee);
+    assert.equal(item.date, date);
+    assert.match(item.error ?? "", reason);
+  }
+  assert.deepEqual(await h.sync(), {
     imported: 0,
     updated: 0,
   });
@@ -4036,15 +3916,16 @@ void test("a posted purchase authorized near a pending one at the same merchant 
     },
     {
       added: [
-        // Posted nine days after the pending charge, authorized one day after.
-        plaidTransaction({
-          transaction_id: "deli-posted",
-          amount: 12.5,
-          date: "2026-10-29",
-          authorized_date: "2026-10-21",
-          name: "CORNER DELI SAN FRANCISCO",
-          merchant_name: "Corner Deli",
-        }),
+        ...["2026-10-21", "2026-10-28"].map((authorized_date) =>
+          plaidTransaction({
+            transaction_id: `deli-${authorized_date}`,
+            amount: 12.5,
+            date: "2026-10-29",
+            authorized_date,
+            name: "CORNER DELI SAN FRANCISCO",
+            merchant_name: "Corner Deli",
+          }),
+        ),
       ],
       next_cursor: "posted",
     },
@@ -4052,14 +3933,33 @@ void test("a posted purchase authorized near a pending one at the same merchant 
   await syncBanks(h.db, alice);
   await syncBanks(h.db, alice);
   assert.deepEqual(
-    (await bankInbox(h.db, alice)).map((item) => [
-      item.payee,
-      item.date,
-      item.needsMatchReview,
-    ]),
+    (await bankInbox(h.db, alice))
+      .map((item) => [
+        item.logicalId,
+        item.payee,
+        item.date,
+        item.needsMatchReview,
+      ])
+      .sort(),
     [
-      ["Corner Deli", "2026-10-20", false],
-      ["Corner Deli", "2026-10-29", true],
+      [
+        `plaid:${h.connection.id}:deli-2026-10-21`,
+        "Corner Deli",
+        "2026-10-29",
+        true,
+      ],
+      [
+        `plaid:${h.connection.id}:deli-2026-10-28`,
+        "Corner Deli",
+        "2026-10-29",
+        false,
+      ],
+      [
+        `plaid:${h.connection.id}:deli-pending`,
+        "Corner Deli",
+        "2026-10-20",
+        false,
+      ],
     ],
   );
 });
@@ -4115,7 +4015,7 @@ void test("a quarantined transaction leaves review once the bank fixes, removes,
     ignore: true,
   });
   assert.deepEqual(await quarantinedIds(), []);
-  await syncBanks(h.db, alice);
+  await h.sync();
   assert.deepEqual(await quarantinedIds(), [], "the same fact stays dismissed");
   await syncBanks(h.db, alice);
   assert.deepEqual(
@@ -4192,20 +4092,7 @@ async function cardPaymentHarness(pages: Record<string, unknown>[]) {
     type: "credit",
     subtype: "credit card",
   });
-  let call = 0;
-  mockPlaid(async (url) =>
-    requestUrl(url).pathname === "/transactions/sync"
-      ? Response.json({
-          added: [],
-          modified: [],
-          removed: [],
-          accounts: response.accounts,
-          has_more: false,
-          transactions_update_status: "HISTORICAL_UPDATE_COMPLETE",
-          ...pages[Math.min(call++, pages.length - 1)]!,
-        })
-      : Response.json(response),
-  );
+  syncPages(pages, response);
   return h;
 }
 
@@ -4226,9 +4113,9 @@ const cardPaymentFacts = () => [
 ];
 
 void test("a card payment across posting months consumes its reserve when cash leaves", async () => {
-  for (const [cashDate, cardDate] of [
-    ["2026-10-31", "2026-11-01"],
-    ["2026-11-01", "2026-10-31"],
+  for (const [cashDate, cardDate, october, november] of [
+    ["2026-10-31", "2026-11-01", 5_000, 5_000],
+    ["2026-11-01", "2026-10-31", 10_000, 5_000],
   ] as const) {
     const facts = cardPaymentFacts();
     const h = await cardPaymentHarness([
@@ -4253,7 +4140,10 @@ void test("a card payment across posting months consumes its reserve when cash l
       }),
     );
     await syncBanks(h.db, alice);
-    for (const month of ["2026-10", "2026-11"]) {
+    for (const [month, available] of [
+      ["2026-10", october],
+      ["2026-11", november],
+    ] as const) {
       const view = (await h.api.budget.state({ month })).view!;
       assert.equal(
         view.readyToAssign,
@@ -4262,11 +4152,22 @@ void test("a card payment across posting months consumes its reserve when cash l
       );
       assert.equal(
         view.categories.find((item) => item.id === category.id)!.available,
-        cashDate.startsWith(month) || month === "2026-11" ? 5_000 : 10_000,
+        available,
       );
     }
   }
 });
+
+function visaPayment(payments: Transaction[], debitId: string) {
+  const paid = payments.find((payment) => payment.providerId === debitId);
+  assert.ok(paid?.linkedId, `Missing payment link for ${debitId}`);
+  assert.equal(paid.accountId, "cash");
+  const pair = payments.filter((payment) => payment.linkedId === paid.linkedId);
+  assert.equal(pair.length, 2);
+  const received = pair.find((payment) => payment.accountId === "visa");
+  assert.ok(received);
+  return { paid, received };
+}
 
 void test("bank sync recognizes a card payment's original checking source and links both imports once", async () => {
   const h = await cardPaymentHarness([
@@ -4279,20 +4180,13 @@ void test("bank sync recognizes a card payment's original checking source and li
     (item) => item.kind === "card-payment" && !item.removed,
   );
   assert.equal(payments.length, 2);
-  const paid = payments.find((item) => item.accountId === "cash")!;
-  const received = payments.find((item) => item.accountId === "visa")!;
-  assert.equal(paid.kind, "card-payment");
-  assert.equal(received.kind, "card-payment");
-  assert.equal(paid.linkedId, received.linkedId);
+  const { paid, received } = visaPayment(payments, "checking-payment");
   assert.deepEqual([paid.amount, received.amount], [-5_000, 5_000]);
   assert.deepEqual([paid.date, received.date], ["2026-10-25", "2026-10-26"]);
-  assert.deepEqual(
-    [paid.providerId, received.providerId],
-    ["checking-payment", "visa-payment"],
-  );
+  assert.equal(received.providerId, "visa-payment");
   assert.deepEqual([paid.reviewed, received.reviewed], [false, false]);
   assert.deepEqual(await bankInbox(h.db, alice), []);
-  await syncBanks(h.db, alice);
+  await h.sync();
   assert.deepEqual(
     (await h.state()).view!.budget.transactions.filter(
       ({ kind }) => kind === "card-payment",
@@ -4337,7 +4231,14 @@ void test("two distinct card payments of the same amount both link on successive
     (item) => item.kind === "card-payment" && !item.removed,
   );
   assert.equal(payments.length, 4);
-  assert.equal(new Set(payments.map((item) => item.linkedId)).size, 2);
+  assert.equal(
+    visaPayment(payments, "checking-payment").received.providerId,
+    "visa-payment",
+  );
+  assert.equal(
+    visaPayment(payments, "second-checking").received.providerId,
+    "second-visa",
+  );
   assert.deepEqual(await bankInbox(h.db, alice), []);
 });
 
@@ -4365,9 +4266,10 @@ void test("bank entries attach to an existing manual card payment without creati
   await h.setBook(manual);
   await syncBanks(h.db, alice);
   let transactions = (await h.state()).view!.budget.transactions.filter(
-    ({ linkedId }) => linkedId === "manual-payment",
+    ({ kind }) => kind === "card-payment",
   );
   assert.equal(transactions.length, 2);
+  assert.ok(transactions.every((item) => item.linkedId === "manual-payment"));
   assert.equal(
     transactions.find((item) => item.id === "manual-cash")!.providerId,
     "checking-payment",
@@ -4380,7 +4282,7 @@ void test("bank entries attach to an existing manual card payment without creati
   assert.deepEqual(await bankInbox(h.db, alice), []);
   await syncBanks(h.db, alice);
   transactions = (await h.state()).view!.budget.transactions.filter(
-    ({ linkedId }) => linkedId === "manual-payment",
+    ({ kind }) => kind === "card-payment",
   );
   assert.equal(transactions.length, 2);
   assert.deepEqual(
@@ -4431,7 +4333,12 @@ void test("explicitly linking payment imports attaches their bank identities to 
     baseRevision: await h.revision(),
     clientId: "manual-payment",
   });
-  for (const item of await bankInbox(h.db, alice)) {
+  const inbox = await bankInbox(h.db, alice);
+  assert.deepEqual(inbox.map((item) => item.logicalId).sort(), [
+    `plaid:${h.connection.id}:checking-payment`,
+    `plaid:${h.connection.id}:visa-payment`,
+  ]);
+  for (const item of inbox) {
     const transaction = (await h.state()).view!.budget.transactions.find(
       (entry) =>
         entry.accountId === item.accountId &&
@@ -4534,12 +4441,11 @@ void test("linking an existing tracking transfer preserves its spending or Ready
       after.categories.find((category) => category.id === "dining")!.available,
       before.categories.find((category) => category.id === "dining")!.available,
     );
-    assert.equal(
-      after.budget.transactions.find(
-        (transaction) => transaction.id === "tracking-cash",
-      )!.providerId,
-      "tracking-bank",
-    );
+    const linked = after.budget.transactions.find(
+      (transaction) => transaction.id === "tracking-cash",
+    )!;
+    assert.equal(linked.providerId, "tracking-bank");
+    assert.equal(linked.categoryId, amount < 0 ? "dining" : undefined);
     assert.deepEqual(await bankInbox(h.db, alice), []);
   }
 });
@@ -4569,17 +4475,61 @@ void test("an awaiting manual payment does not steal the bank entry of a second 
     }),
   );
   await syncBanks(h.db, alice);
+  assert.equal(
+    (await h.state()).view!.budget.transactions.find(
+      (item) => item.id === "manual-first-cash",
+    )!.providerId,
+    "checking-payment",
+  );
   await syncBanks(h.db, alice);
   const transactions = (await h.state()).view!.budget.transactions.filter(
     ({ kind }) => kind === "card-payment",
   );
   assert.equal(transactions.length, 2);
   assert.equal(
+    transactions.find((item) => item.id === "manual-first-cash")!.providerId,
+    "checking-payment",
+  );
+  assert.equal(
     transactions.find((item) => item.accountId === "visa")!.providerId,
     undefined,
   );
-  assert.equal((await bankInbox(h.db, alice)).length, 2);
+  assert.deepEqual(
+    (await bankInbox(h.db, alice)).map((item) => item.logicalId).sort(),
+    [
+      `plaid:${h.connection.id}:second-card`,
+      `plaid:${h.connection.id}:second-cash`,
+    ],
+  );
 });
+
+async function savePayment(
+  h: Harness,
+  payment: {
+    id: string;
+    transactionId: string;
+    accountId: string;
+    transferAccountId: string;
+  },
+) {
+  const [item] = await bankInbox(h.db, alice);
+  assert.ok(item);
+  assert.equal(item.accountId, payment.accountId);
+  await resolveImport(h.db, alice, {
+    connectionId: item.connectionId,
+    logicalId: item.logicalId,
+    expectedRevision: await h.revision(),
+    expectedFingerprint: item.fingerprint,
+    ignore: false,
+    command: {
+      type: "transaction.upsert",
+      ...payment,
+      date: item.date,
+      amount: item.amount,
+      payee: item.payee,
+    },
+  });
+}
 
 void test("a saved payment destination recognizes the next bank payee before its counterpart arrives", async () => {
   const facts = cardPaymentFacts();
@@ -4615,35 +4565,20 @@ void test("a saved payment destination recognizes the next bank payee before its
     },
   ]);
   await syncBanks(h.db, alice);
-  const [item] = await bankInbox(h.db, alice);
-  await resolveImport(h.db, alice, {
-    connectionId: item!.connectionId,
-    logicalId: item!.logicalId,
-    expectedRevision: await h.revision(),
-    expectedFingerprint: item!.fingerprint,
-    ignore: false,
-    command: {
-      type: "transaction.upsert",
-      id: "choose-payment",
-      transactionId: "chosen-cash",
-      accountId: "cash",
-      transferAccountId: "visa",
-      date: item!.date,
-      amount: item!.amount,
-      payee: item!.payee,
-    },
+  await savePayment(h, {
+    id: "choose-payment",
+    transactionId: "chosen-cash",
+    accountId: "cash",
+    transferAccountId: "visa",
   });
   await syncBanks(h.db, alice);
   let transactions = (await h.state()).view!.budget.transactions.filter(
     (entry) => entry.kind === "card-payment" && !entry.removed,
   );
-  const next = transactions.find((entry) => entry.providerId === "next-cash");
-  assert.ok(next, "the established bank payee should create a linked payment");
-  assert.equal(next.kind, "card-payment");
-  const counterpart = transactions.find(
-    (entry) => entry.id !== next.id && entry.linkedId === next.linkedId,
-  )!;
-  assert.equal(counterpart.accountId, "visa");
+  const { paid: next, received: counterpart } = visaPayment(
+    transactions,
+    "next-cash",
+  );
   assert.equal(counterpart.providerId, undefined);
   assert.equal(
     counterpart.cleared,
@@ -4745,33 +4680,34 @@ async function pendingPaymentDebit() {
         cleared,
       }))
       .sort((a, b) => a.amount - b.amount);
-  const [cashSide, cardSide] = await payment();
+  const entries = await payment();
   assert.deepEqual(
-    [cashSide, cardSide],
+    entries.map(({ accountId, amount, providerId, cleared }) => [
+      accountId,
+      amount,
+      providerId,
+      cleared,
+    ]),
     [
-      {
-        id: cashSide!.id,
-        accountId: "cash",
-        amount: -2_000,
-        providerId: undefined,
-        cleared: false,
-      },
-      {
-        id: cardSide!.id,
-        accountId: "visa",
-        amount: 2_000,
-        providerId: "next-card",
-        cleared: true,
-      },
+      ["cash", -2_000, undefined, false],
+      ["visa", 2_000, "next-card", true],
     ],
   );
-  const [pending] = await bankInbox(h.db, alice);
+  const [cashSide, cardSide] = entries;
+  assert.ok(cashSide?.id && cardSide?.id);
+  assert.notEqual(cashSide.id, cardSide.id);
+  const inbox = await bankInbox(h.db, alice);
+  assert.deepEqual(
+    inbox.map((item) => [item.logicalId, item.pending]),
+    [[`plaid:${h.connection.id}:next-cash-pending`, true]],
+  );
+  const pending = inbox[0]!;
   const enter = async (review?: "enter" | "unmatch") =>
     resolveImport(h.db, alice, {
-      connectionId: pending!.connectionId,
-      logicalId: pending!.logicalId,
+      connectionId: pending.connectionId,
+      logicalId: pending.logicalId,
       expectedRevision: await h.revision(),
-      expectedFingerprint: pending!.fingerprint,
+      expectedFingerprint: pending.fingerprint,
       ignore: false,
       review,
       command: {
@@ -4779,9 +4715,9 @@ async function pendingPaymentDebit() {
         id: `enter-pending-debit-${review}`,
         transactionId: "own-activity",
         accountId: "cash",
-        date: pending!.date,
-        amount: pending!.amount,
-        payee: pending!.payee,
+        date: pending.date,
+        amount: pending.amount,
+        payee: pending.payee,
         categoryId: "dining",
         status: "pending",
       },
@@ -4789,8 +4725,8 @@ async function pendingPaymentDebit() {
   return {
     h,
     payment,
-    cashSide: cashSide!,
-    cardSide: cardSide!,
+    cashSide,
+    cardSide,
     pending,
     enter,
   };
@@ -4799,8 +4735,7 @@ async function pendingPaymentDebit() {
 void test("the pending bank debit of a recorded card payment is matched with it, can't be recorded again, and links when it posts", async () => {
   const { h, payment, cashSide, cardSide, pending, enter } =
     await pendingPaymentDebit();
-  assert.equal(pending!.pending, true);
-  assert.equal(pending!.matchedTransactionId, cashSide.id);
+  assert.equal(pending.matchedTransactionId, cashSide.id);
   for (const review of [undefined, "enter"] as const)
     await assert.rejects(
       enter(review),
@@ -4886,23 +4821,11 @@ void test("a card's established payment source wins over an unrelated checking o
     }),
   );
   await syncBanks(h.db, alice);
-  const [item] = await bankInbox(h.db, alice);
-  await resolveImport(h.db, alice, {
-    connectionId: item!.connectionId,
-    logicalId: item!.logicalId,
-    expectedFingerprint: item!.fingerprint,
-    expectedRevision: await h.revision(),
-    ignore: false,
-    command: {
-      type: "transaction.upsert",
-      id: "choose-source",
-      transactionId: "chosen-card",
-      accountId: "visa",
-      transferAccountId: "other-checking",
-      date: item!.date,
-      amount: item!.amount,
-      payee: item!.payee,
-    },
+  await savePayment(h, {
+    id: "choose-source",
+    transactionId: "chosen-card",
+    accountId: "visa",
+    transferAccountId: "other-checking",
   });
   await syncBanks(h.db, alice);
   const transactions = (await h.state()).view!.budget.transactions;
@@ -4967,28 +4890,13 @@ void test("a bank payee used for multiple cards waits for an unambiguous importe
       date: "2026-10-01",
     }),
   );
-  {
-    const card = "visa";
-    await syncBanks(h.db, alice);
-    const [item] = await bankInbox(h.db, alice);
-    await resolveImport(h.db, alice, {
-      connectionId: item!.connectionId,
-      logicalId: item!.logicalId,
-      expectedRevision: await h.revision(),
-      expectedFingerprint: item!.fingerprint,
-      ignore: false,
-      command: {
-        type: "transaction.upsert",
-        id: `choose-${card}`,
-        transactionId: `cash-${card}`,
-        accountId: "cash",
-        transferAccountId: card,
-        date: item!.date,
-        amount: item!.amount,
-        payee: item!.payee,
-      },
-    });
-  }
+  await syncBanks(h.db, alice);
+  await savePayment(h, {
+    id: "choose-visa",
+    transactionId: "cash-visa",
+    accountId: "cash",
+    transferAccountId: "visa",
+  });
   await syncBanks(h.db, alice);
   const second = (await h.state()).view!.budget.transactions.find(
     (item) => item.providerId === "amex-cash",
@@ -5022,14 +4930,8 @@ void test("a bank payee used for multiple cards waits for an unambiguous importe
     (item) => item.kind === "card-payment" && !item.removed,
   );
   assert.equal(transactions.length, 6);
-  const paid = transactions.find(
-    (item) => item.providerId === "uncertain-cash",
-  )!;
-  const received = transactions.find(
-    (item) => item.providerId === "certain-card",
-  )!;
-  assert.equal(paid.linkedId, received.linkedId);
-  assert.equal(received.accountId, "visa");
+  const { received } = visaPayment(transactions, "uncertain-cash");
+  assert.equal(received.providerId, "certain-card");
   assert.deepEqual(await bankInbox(h.db, alice), []);
 });
 
@@ -5311,22 +5213,28 @@ void test("a remembered expense category does not consume a card payment before 
       payee: "CHASE CREDIT CARD AUTOPAY",
     }),
   );
+  const before = (await h.state()).view!.budget.transactions;
+  const expense = before.find((item) => item.id === "old-category");
+  assert.ok(expense);
   await syncBanks(h.db, alice);
-  assert.equal(
-    (await h.state()).view!.budget.transactions.filter(
-      ({ id, providerId }) =>
-        id === "old-category" ||
-        providerId === "checking-payment" ||
-        providerId === "visa-payment",
-    ).length,
-    1,
+  const waiting = await h.state();
+  assert.deepEqual(waiting.view!.budget.transactions, before);
+  assert.deepEqual(
+    waiting.imports.map((item) => item.logicalId),
+    [`plaid:${h.connection.id}:checking-payment`],
   );
-  assert.equal((await bankInbox(h.db, alice)).length, 1);
   await syncBanks(h.db, alice);
-  const payments = (await h.state()).view!.budget.transactions.filter(
-    (item) => item.kind === "card-payment",
+  const transactions = (await h.state()).view!.budget.transactions;
+  assert.deepEqual(
+    transactions.find((item) => item.id === "old-category"),
+    expense,
   );
+  const payments = transactions.filter((item) => item.kind === "card-payment");
   assert.equal(payments.length, 2);
+  assert.equal(
+    visaPayment(payments, "checking-payment").received.providerId,
+    "visa-payment",
+  );
   assert.deepEqual(await bankInbox(h.db, alice), []);
 });
 
@@ -5502,7 +5410,6 @@ void test("a deposit naming a person who owes you is recorded as their repayment
       next_cursor: "repaid",
     },
   ]);
-  // The repayment is the one change this update made to the budget.
   assert.equal((await syncBanks(h.db, alice)).updated, 1);
 
   const view = (await h.state()).view!;
@@ -5589,7 +5496,7 @@ void test("a bank update fills existing uncategorized Mom outflows and preserves
   for (const command of commands) book = execute(book, alice, command);
   await h.setBook(book);
   const before = (await h.state()).view!;
-  syncPages([{ next_cursor: "empty" }]);
+  syncPages([{ next_cursor: "empty" }, { next_cursor: "empty" }]);
   await syncBanks(h.db, alice);
   const after = (await h.state()).view!;
   assert.deepEqual(
@@ -5610,7 +5517,7 @@ void test("a bank update fills existing uncategorized Mom outflows and preserves
     before.accounts.find((item) => item.id === "cash")!.balance,
   );
   assert.deepEqual(after.budget.assignments, before.budget.assignments);
-  await syncBanks(h.db, alice);
+  await h.sync();
   assert.deepEqual(
     (await h.state()).view!.budget.transactions,
     after.budget.transactions,
@@ -5635,7 +5542,8 @@ void test("an import from a payee the user categorized arrives categorized and c
   await saveImport(h, first.logicalId, "dining");
 
   await syncBanks(h.db, alice);
-  const second = (await h.state()).view!.budget.transactions.find(
+  const view = (await h.state()).view!;
+  const second = view.budget.transactions.find(
     (transaction) => transaction.providerId === "second-run",
   );
   assert.ok(second, "the remembered payee's import became a transaction");
@@ -5644,7 +5552,10 @@ void test("an import from a payee the user categorized arrives categorized and c
   assert.equal(second.payee, "Trader Joe's");
   assert.equal(second.status, "posted");
   assert.equal(second.reviewed, false);
-  // A payee with no memory waits in the inbox as before.
+  assert.equal(
+    view.categories.find((category) => category.id === "dining")!.activity,
+    -8_420,
+  );
   assert.deepEqual(
     (await bankInbox(h.db, alice)).map((item) => item.payee),
     ["Corner Deli"],
@@ -5714,19 +5625,23 @@ void test("a remembered pending import waits outside the register until posting,
   ]);
   await syncBanks(h.db, alice);
   await saveImport(h, (await bankInbox(h.db, alice))[0]!.logicalId, "dining");
-  const runs = async () =>
-    (await h.state()).view!.budget.transactions.filter(
+  const runs = (transactions: Transaction[]) =>
+    transactions.filter(
       (transaction) =>
         !transaction.removed && transaction.payee === "Trader Joe's",
     );
   await syncBanks(h.db, alice);
+  const state = await h.state();
   assert.deepEqual(
-    (await runs()).map((item) => [item.status, item.categoryId, item.reviewed]),
+    runs(state.view!.budget.transactions).map((item) => [
+      item.status,
+      item.categoryId,
+      item.reviewed,
+    ]),
     [["posted", "dining", false]],
   );
   const pending = (await bankInbox(h.db, alice))[0]!;
   assert.equal(pending.pending, true);
-  const state = await h.state();
   const staged = toShellData({ ...state, view: state.view! });
   assert.equal(staged.accounts.find(({ id }) => id === "cash")!.balance, 5_790);
   assert.equal(
@@ -5734,16 +5649,31 @@ void test("a remembered pending import waits outside the register until posting,
     false,
   );
   await syncBanks(h.db, alice);
+  const posted = (await h.state()).view!;
+  assert.equal(posted.accounts.find(({ id }) => id === "cash")!.balance, 1_580);
   assert.deepEqual(
-    (await runs()).map((item) => [item.status, item.date, item.categoryId]),
+    runs(posted.budget.transactions).map(
+      ({ providerId, status, date, categoryId, reviewed }) => [
+        providerId,
+        status,
+        date,
+        categoryId,
+        reviewed,
+      ],
+    ),
     [
-      ["posted", "2026-10-02", "dining"],
-      ["posted", "2026-10-19", "dining"],
+      ["first-run", "posted", "2026-10-02", "dining", false],
+      ["posted-run", "posted", "2026-10-19", "dining", false],
     ],
   );
   assert.deepEqual(await bankInbox(h.db, alice), []);
   await syncBanks(h.db, alice);
-  assert.equal((await runs()).length, 1);
+  assert.deepEqual(
+    runs((await h.state()).view!.budget.transactions).map(
+      (item) => item.providerId,
+    ),
+    ["first-run"],
+  );
   assert.deepEqual(await bankInbox(h.db, alice), []);
 });
 
@@ -6075,10 +6005,6 @@ void test("a received webhook is recorded with its type, code, and verification 
       },
     })
   )
-    .filter(
-      (event) =>
-        event.connectionId === h.connection.id || event.connectionId === null,
-    )
     .map(({ method, connectionId, clerkUserId, errorCode, detail }) => ({
       method,
       connectionId,
@@ -6113,39 +6039,27 @@ void test("a received webhook is recorded with its type, code, and verification 
   ]);
 });
 
+const newChecking = () => ({
+  id: "new-checking",
+  name: "Chase checking",
+  mask: "1234",
+  type: "depository",
+  subtype: "checking",
+});
+
 void test("Link review reports all connected accounts with masks without receiving or exchanging a token", async () => {
   const h = await linkedHarness();
   await h.setImports({
     institutionId: "ins-chase",
     institutionName: "Chase",
-    accounts: [
-      {
-        accountId: "provider-checking",
-        name: "Chase checking",
-        officialName: null,
-        mask: "1234",
-        type: "depository",
-        subtype: "checking",
-        currentBalance: 100,
-        availableBalance: 100,
-        currency: "USD",
-      },
-    ],
+    accounts: [storedChecking("Chase checking")],
   });
   const fetcher = mock.method(globalThis, "fetch", async () => {
     throw new Error("Review must not call Plaid");
   });
   const metadata = {
     institution: { institution_id: "ins-chase" },
-    accounts: [
-      {
-        id: "new-checking",
-        name: "Chase checking",
-        mask: "1234",
-        type: "depository",
-        subtype: "checking",
-      },
-    ],
+    accounts: [newChecking()],
   };
   const review = await h.api.budget.plaidLinkReview({ metadata });
   assert.equal(review.verdict, "all");
@@ -6172,30 +6086,12 @@ void test("a reviewed partial duplicate exchanges only after Connect anyway", as
   await h.setImports({
     institutionId: "ins-chase",
     institutionName: "Chase",
-    accounts: [
-      {
-        accountId: "provider-checking",
-        name: "Chase checking",
-        officialName: null,
-        mask: "1234",
-        type: "depository",
-        subtype: "checking",
-        currentBalance: 100,
-        availableBalance: 100,
-        currency: "USD",
-      },
-    ],
+    accounts: [storedChecking("Chase checking")],
   });
   const metadata = {
     institution: { institution_id: "ins-chase" },
     accounts: [
-      {
-        id: "new-checking",
-        name: "Chase checking",
-        mask: "1234",
-        type: "depository",
-        subtype: "checking",
-      },
+      newChecking(),
       {
         id: "new-savings",
         name: "Chase savings",
@@ -6218,12 +6114,22 @@ void test("a reviewed partial duplicate exchanges only after Connect anyway", as
   });
   const review = await h.api.budget.plaidLinkReview({ metadata });
   assert.equal(review.verdict, "some");
-  assert.deepEqual(requests, []);
-  const result = await h.api.budget.plaidExchange({
-    publicToken: "held-public-token",
-    metadata,
-    reviewId: review.reviewId,
+  const otherReview = await h.api.budget.plaidLinkReview({
+    metadata: { ...metadata, accounts: [newChecking()] },
+    recordCompletion: false,
   });
+  const exchange = (reviewId: string) =>
+    h.api.budget.plaidExchange({
+      publicToken: "held-public-token",
+      metadata,
+      reviewId,
+    });
+  await assert.rejects(exchange(otherReview.reviewId), {
+    code: "CONFLICT",
+    message: /Review the connection again/,
+  });
+  assert.deepEqual(requests, []);
+  const result = await exchange(review.reviewId);
   assert.ok(result.id);
   assert.equal((await h.state()).connections.length, 2);
   assert.equal(
@@ -6234,17 +6140,7 @@ void test("a reviewed partial duplicate exchanges only after Connect anyway", as
 
 void test("Link reviews preserve unknown and no-match outcomes and audit a completion even when no token is exchanged", async () => {
   const h = await linkedHarness();
-  const account = {
-    accountId: "provider-checking",
-    name: "Checking",
-    officialName: null,
-    mask: "1234",
-    type: "depository",
-    subtype: "checking",
-    currentBalance: 100,
-    availableBalance: 100,
-    currency: "USD",
-  };
+  const account = storedChecking("Checking");
   await h.setImports({
     institutionId: "ins-chase",
     institutionName: "Chase",
@@ -6269,7 +6165,7 @@ void test("Link reviews preserve unknown and no-match outcomes and audit a compl
     (await h.api.budget.plaidLinkReview({ metadata })).verdict,
     "unknown",
   );
-  await db.bankConnection.create({
+  const other = await db.bankConnection.create({
     data: {
       clerkUserId: alice,
       itemId: `ambiguous-${run}`,
@@ -6295,10 +6191,24 @@ void test("Link reviews preserve unknown and no-match outcomes and audit a compl
   const events = await db.bankProviderEvent.findMany({
     where: { clerkUserId: alice, kind: "link", method: "success" },
   });
-  assert.equal(events.length, 3);
-  assert.ok(
-    events.every((event) => !JSON.stringify(event).includes("other-token")),
+  assert.deepEqual(
+    events
+      .map((event) => event.detail)
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+    [
+      { institutionId: "ins-chase", accountCount: 1 },
+      { institutionId: "ins-chase", accountCount: 1 },
+      { institutionId: "ins-new-bank", accountCount: 1 },
+    ],
   );
+  const audit = JSON.stringify(events);
+  for (const token of [
+    "other-token",
+    other.encryptedToken,
+    "private-access-token",
+    h.connection.encryptedToken,
+  ])
+    assert.ok(!audit.includes(token), "Link audit leaked a bank credential");
 });
 
 void test("a revoked Item does not block Link again as an all-connected duplicate", async () => {
@@ -6306,19 +6216,7 @@ void test("a revoked Item does not block Link again as an all-connected duplicat
   await h.setImports({
     institutionId: "ins-chase",
     institutionName: "Chase",
-    accounts: [
-      {
-        accountId: "provider-checking",
-        name: "Checking",
-        officialName: null,
-        mask: "1234",
-        type: "depository",
-        subtype: "checking",
-        currentBalance: 100,
-        availableBalance: 100,
-        currency: "USD",
-      },
-    ],
+    accounts: [storedChecking("Checking")],
   });
   await db.bankConnection.update({
     where: { id: h.connection.id },
@@ -6348,11 +6246,10 @@ void test("a revoked Item does not block Link again as an all-connected duplicat
 
 void test("row-backed provider accounts show the same linked accounts and inbox as legacy JSON", async () => {
   const h = await linkedHarness();
-  const record = applyTransactionSync(
-    [],
-    { added: [importFact("row-reader-purchase")], modified: [], removed: [] },
+  const records = importRecords(
     h.connection.id,
-  ).records[0]!;
+    importFact("row-reader-purchase"),
+  );
   const account = {
     accountId: "provider-checking",
     persistentAccountId: "persistent-checking",
@@ -6372,9 +6269,31 @@ void test("row-backed provider accounts show the same linked accounts and inbox 
     accounts: [account],
     synchronizedAccountIds: [account.accountId],
   };
-  await h.setImports({ ...details, records: [record] });
-  const legacy = await h.state();
-  assert.equal(legacy.imports.length, 1);
+  await h.setImports({ ...details, records });
+  const migrated = await h.state();
+  const connection = migrated.connections[0]!;
+  assert.deepEqual(connection.accounts, [account]);
+  assert.deepEqual(connection.synchronizedAccountIds, ["provider-checking"]);
+  assert.equal(connection.transactionStatus, "HISTORICAL_UPDATE_COMPLETE");
+  assert.deepEqual(connection.accountMappings, {
+    "provider-checking": { accountId: "cash", startDate: "2026-10-01" },
+  });
+  assert.deepEqual(
+    migrated.imports.map((item) => [
+      item.logicalId,
+      item.accountId,
+      item.amount,
+      item.payee,
+    ]),
+    [
+      [
+        `plaid:${h.connection.id}:row-reader-purchase`,
+        "cash",
+        -2000,
+        "Coffee shop",
+      ],
+    ],
+  );
   await db.bankAccount.update({
     where: {
       connectionId_providerAccountId: {
@@ -6392,13 +6311,42 @@ void test("row-backed provider accounts show the same linked accounts and inbox 
     },
   });
   const rows = await h.state();
-  assert.deepEqual(rows.connections, legacy.connections);
-  assert.deepEqual(rows.imports, legacy.imports);
-  assert.deepEqual(rows.view, legacy.view);
+  assert.deepEqual(rows.connections, migrated.connections);
+  assert.deepEqual(rows.imports, migrated.imports);
+  assert.deepEqual(rows.view, migrated.view);
 });
+
+async function withHealthySibling(h: Harness) {
+  const account = {
+    ...storedChecking("Healthy checking"),
+    accountId: "healthy-checking",
+  };
+  const sibling = await db.bankConnection.create({
+    data: {
+      clerkUserId: alice,
+      itemId: randomUUID(),
+      encryptedToken: encryptBankToken("healthy-token", alice),
+      imports: { accounts: [account] },
+    },
+  });
+  return async () => {
+    const result = await h.state();
+    assert.equal(result.status, "ready");
+    const damaged = result.connections.find(
+      ({ id }) => id === h.connection.id,
+    )!;
+    const healthy = result.connections.find(({ id }) => id === sibling.id)!;
+    assert.match(damaged.error!, /under maintenance/);
+    assert.deepEqual(damaged.accounts, []);
+    assert.equal(healthy.error, null);
+    assert.deepEqual(healthy.accounts, [account]);
+    return result;
+  };
+}
 
 void test("an unreadable provider account puts only its connection under maintenance", async () => {
   const h = await linkedHarness();
+  const checkIsolation = await withHealthySibling(h);
   await db.bankAccount.create({
     data: {
       connectionId: h.connection.id,
@@ -6408,10 +6356,7 @@ void test("an unreadable provider account puts only its connection under mainten
       status: "not-a-readable-state",
     },
   });
-  const result = await h.state();
-  assert.equal(result.status, "ready");
-  assert.match(result.connections[0]!.error!, /under maintenance/);
-  assert.deepEqual(result.connections[0]!.accounts, []);
+  const result = await checkIsolation();
   assert.equal(
     result.view.budget.accounts.some((account) => account.id === "cash"),
     true,
@@ -6420,17 +6365,16 @@ void test("an unreadable provider account puts only its connection under mainten
     where: { connectionId: h.connection.id },
     data: { status: "shared", name: "x".repeat(1025) },
   });
-  assert.match((await h.state()).connections[0]!.error!, /under maintenance/);
+  await checkIsolation();
 });
 
 void test("imports follow retired provider chains across connections while preserving their original opening boundary", async () => {
   const h = await linkedHarness();
   const before = await h.state();
-  const opening = applyTransactionSync(
-    [],
-    { added: [importFact("opening-purchase")], modified: [], removed: [] },
+  const opening = importRecords(
     h.connection.id,
-  ).records;
+    importFact("opening-purchase"),
+  );
   const records = applyTransactionSync(
     opening,
     {
@@ -6447,31 +6391,20 @@ void test("imports follow retired provider chains across connections while prese
   await h.setMappings({});
   const workspaceId = (await readHouseholdRevision(db, alice))!.workspaceId;
   const sourceLink = {
-    workspaceId,
-    userId: alice,
-    accountId: "cash",
     startDate: "2026-10-10",
     openingSnapshot: openingSnapshot(opening, "provider-checking"),
     unlinkedAt: new Date(),
   };
-  const source = await db.bankAccount.upsert({
+  const source = await db.bankAccount.update({
     where: {
       connectionId_providerAccountId: {
         connectionId: h.connection.id,
         providerAccountId: "provider-checking",
       },
     },
-    create: {
-      connectionId: h.connection.id,
-      providerAccountId: "provider-checking",
-      name: "Checking",
-      type: "depository",
+    data: {
       status: "retired",
-      link: { create: sourceLink },
-    },
-    update: {
-      status: "retired",
-      link: { upsert: { create: sourceLink, update: sourceLink } },
+      link: { update: sourceLink },
     },
   });
   const intermediateConnection = await db.bankConnection.create({
@@ -6544,6 +6477,10 @@ void test("imports follow retired provider chains across connections while prese
   );
   assert.deepEqual(result.view, before.view);
   assert.equal(result.imports.length, 1);
+  assert.equal(
+    result.imports[0]?.logicalId,
+    `plaid:${h.connection.id}:retired-id-purchase`,
+  );
   assert.equal(result.imports[0]?.accountId, "cash");
   assert.equal(result.imports[0]?.providerAccountId, "provider-checking");
   assert.deepEqual(
@@ -6624,6 +6561,7 @@ void test("a provider link owned by another budget is refused by the connection 
 
 void test("broken provider supersession raises an alert and isolates the connection", async () => {
   const h = await linkedHarness();
+  const checkIsolation = await withHealthySibling(h);
   const row = await db.bankAccount.create({
     data: {
       connectionId: h.connection.id,
@@ -6641,9 +6579,7 @@ void test("broken provider supersession raises an alert and isolates the connect
   mock.method(console, "error", (message: string) => {
     alerts.push(message);
   });
-  const cyclic = await h.state();
-  assert.equal(cyclic.status, "ready");
-  assert.match(cyclic.connections[0]!.error!, /under maintenance/);
+  await checkIsolation();
   assert.ok(
     alerts.some(
       (message) =>
@@ -6674,9 +6610,7 @@ void test("broken provider supersession raises an alert and isolates the connect
     data: { supersededById: outside.id },
   });
   alerts.length = 0;
-  const missing = await h.state();
-  assert.equal(missing.status, "ready");
-  assert.match(missing.connections[0]!.error!, /under maintenance/);
+  await checkIsolation();
   assert.ok(
     alerts.some(
       (message) =>
@@ -6721,6 +6655,12 @@ void test("first bank read copies legacy links once even when their cached ident
   assert.deepEqual(await h.book(), before);
 });
 
+function assertNoAccountLists(imports: unknown) {
+  assert.ok(imports && typeof imports === "object" && !Array.isArray(imports));
+  assert.equal(Object.hasOwn(imports, "accounts"), false);
+  assert.equal(Object.hasOwn(imports, "synchronizedAccountIds"), false);
+}
+
 void test("reconnect writes provider rows and preserves a revoked account omitted by Plaid", async () => {
   const h = await linkedHarness();
   await h.state();
@@ -6749,8 +6689,9 @@ void test("reconnect writes provider rows and preserves a revoked account omitte
       ["second-account", "shared"],
     ],
   );
-  assert.deepEqual((await h.saved()).accountMappings, legacy.accountMappings);
-  assert.deepEqual(bankAccountDetails((await h.saved()).imports).accounts, []);
+  const saved = await h.saved();
+  assert.deepEqual(saved.accountMappings, legacy.accountMappings);
+  assertNoAccountLists(saved.imports);
   mock.restoreAll();
   mockPlaid(async () => Response.json(accountsResponse()));
   await h.api.budget.plaidReconnect({ connectionId: h.connection.id });
@@ -6769,7 +6710,25 @@ void test("reconnect writes provider rows and preserves a revoked account omitte
   );
 });
 
-void test("five Amex cards survive subset consent and explicit recovery of four changed ids", async () => {
+async function liveFeeds() {
+  const links = await db.bankAccountLink.findMany({
+    where: { userId: alice, unlinkedAt: null },
+    include: { bankAccount: true },
+  });
+  return links
+    .map(
+      ({ bankAccount, accountId }) =>
+        [
+          bankAccount.connectionId,
+          bankAccount.providerAccountId,
+          accountId,
+        ] as const,
+    )
+    .sort();
+}
+
+void test("five Amex cards survive subset consent and explicit recovery of four changed ids", async (t) => {
+  pinSetupDay(t);
   const h = await harness();
   await db.bankConnection.delete({ where: { id: h.connection.id } });
   let phase: "all" | "subset" | "reshared" = "all";
@@ -6847,17 +6806,19 @@ void test("five Amex cards survive subset consent and explicit recovery of four 
     (account) => account.kind === "credit",
   );
   assert.equal(original.length, 5);
-  const originalLinks = await db.bankAccountLink.findMany({
-    where: { userId: alice },
-    include: { bankAccount: true },
-  });
+  const originalLinks = new Map(
+    (await liveFeeds()).map(([, providerId, accountId]) => [
+      providerId,
+      accountId,
+    ]),
+  );
   let book = await h.book();
   for (const account of original)
     book = execute(book, alice, {
       type: "account.reconcile",
       id: randomUUID(),
       accountId: account.id,
-      date: bankSetupDate(book.budgets[alice]!.settings.timezone),
+      date: "2026-10-31",
       balance: -1000,
     });
   await h.setBook(book);
@@ -6880,9 +6841,7 @@ void test("five Amex cards survive subset consent and explicit recovery of four 
       providerAccountId: account.account_id,
       name: account.name,
       expectedBalance: 10,
-      existingAccountId: originalLinks.find(
-        (link) => link.bankAccount.providerAccountId === `card-${index + 1}`,
-      )!.accountId,
+      existingAccountId: originalLinks.get(`card-${index + 1}`)!,
     }));
   await h.api.budget.setupBankAccounts({
     connectionId: linked.id,
@@ -6893,33 +6852,44 @@ void test("five Amex cards survive subset consent and explicit recovery of four 
   const after = (await h.state()).view!.budget;
   assert.deepEqual(after.accounts, before.accounts);
   assert.deepEqual(after.transactions, before.transactions);
-  assert.equal(
-    await db.bankAccountLink.count({
-      where: { userId: alice, unlinkedAt: null },
-    }),
-    5,
-  );
+  assert.deepEqual(await liveFeeds(), [
+    [linked.id, "card-0", originalLinks.get("card-0")],
+    ...accounts.map(({ providerAccountId, existingAccountId }) => [
+      linked.id,
+      providerAccountId,
+      existingAccountId,
+    ]),
+  ]);
   const retired = await db.bankAccount.findMany({
     where: { connectionId: linked.id, status: "retired" },
+    include: { supersededBy: true },
+    orderBy: { providerAccountId: "asc" },
   });
-  assert.equal(retired.length, 4);
-  assert.ok(retired.every((account) => account.supersededById));
   assert.deepEqual(
-    bankAccountDetails(
-      (await db.bankConnection.findUniqueOrThrow({ where: { id: linked.id } }))
-        .imports,
-    ).accounts,
-    [],
+    retired.map(({ providerAccountId, supersededBy }) => [
+      providerAccountId,
+      supersededBy?.providerAccountId,
+    ]),
+    [
+      ["card-1", "new-1"],
+      ["card-2", "new-2"],
+      ["card-3", "new-3"],
+      ["card-4", "new-4"],
+    ],
   );
+  const saved = await db.bankConnection.findUniqueOrThrow({
+    where: { id: linked.id },
+  });
+  assertNoAccountLists(saved.imports);
 });
 
 void test("superseded ids keep their old inbox through a chain and cannot become live again", async () => {
   const h = await linkedHarness();
-  const record = applyTransactionSync(
-    [],
-    { added: [importFact("old-id-purchase")], modified: [], removed: [] },
+  const [record] = importRecords(
     h.connection.id,
-  ).records[0]!;
+    importFact("old-id-purchase"),
+  );
+  assert.ok(record);
   await h.setImports({
     institutionId: "ins-chase",
     institutionName: "Chase",
@@ -6987,19 +6957,7 @@ void test("superseded ids keep their old inbox through a chain and cannot become
 void test("table-backed update Link and disconnect keep feeds and history while stopping balances", async () => {
   const h = await linkedHarness();
   await h.setImports({
-    accounts: [
-      {
-        accountId: "provider-checking",
-        name: "Checking",
-        officialName: null,
-        mask: "1234",
-        type: "depository",
-        subtype: "checking",
-        currency: "USD",
-        currentBalance: 100,
-        availableBalance: 100,
-      },
-    ],
+    accounts: [storedChecking("Checking")],
     synchronizedAccountIds: ["provider-checking"],
   });
   await h.state();
@@ -7038,7 +6996,9 @@ void test("table-backed update Link and disconnect keep feeds and history while 
     (await h.state()).connections[0]!.accounts,
     bankAccountDetails(legacy.imports).accounts,
   );
-  assert.deepEqual((await h.saved()).accountMappings, legacy.accountMappings);
+  const disconnected = await h.saved();
+  assert.equal(disconnected.encryptedToken, "");
+  assert.deepEqual(disconnected.accountMappings, legacy.accountMappings);
   assert.deepEqual(await h.book(), before);
 });
 
@@ -7100,6 +7060,7 @@ void test("seeded bank lifecycles never create implicit budget accounts or dupli
       removed: boolean;
       name: string;
       connectionId?: string;
+      accountId?: string;
     };
     const items: Item[] = [];
     let current: Item | undefined;
@@ -7177,7 +7138,8 @@ void test("seeded bank lifecycles never create implicit budget accounts or dupli
     const trace: string[] = [];
     try {
       for (const action of ["link", "update", "add", ...shuffled] as const) {
-        const before = (await h.state()).view!.budget.accounts.length;
+        const before = (await h.state()).view!.budget.accounts;
+        let added: Item | undefined;
         trace.push(action);
         if (action === "link") {
           current = {
@@ -7221,20 +7183,27 @@ void test("seeded bank lifecycles never create implicit budget accounts or dupli
           }
           if (action === "add" && current.shared) {
             await h.api.budget.sync();
-            const details = (await h.state()).connections.find(
+            const synced = await h.state();
+            assert.deepEqual(synced.view!.budget.accounts, before);
+            const details = synced.connections.find(
               (connection) => connection.id === current!.connectionId,
             )!;
-            const mappings = details.accountMappings as Record<string, unknown>;
             const account = details.accounts.find(
               (candidate) =>
-                !mappings[candidate.accountId] &&
+                !Object.hasOwn(details.accountMappings, candidate.accountId) &&
                 !details.unavailableAccountIds?.includes(candidate.accountId),
             );
-            if (account)
+            assert.equal(
+              account?.accountId,
+              current.accountId
+                ? undefined
+                : response(current).accounts[0]!.account_id,
+            );
+            if (account) {
               await h.api.budget.setupBankAccounts({
                 connectionId: current.connectionId,
                 operationId: randomUUID(),
-                expectedRevision: await h.revision(),
+                expectedRevision: synced.revision,
                 accounts: [
                   {
                     providerAccountId: account.accountId,
@@ -7243,45 +7212,42 @@ void test("seeded bank lifecycles never create implicit budget accounts or dupli
                   },
                 ],
               });
+              added = current;
+            }
           }
+        } else {
+          trace[trace.length - 1] = `${action} (disconnected)`;
         }
-        const after = (await h.state()).view!.budget.accounts.length;
-        assert.ok(
-          action === "add"
-            ? after >= before && after <= before + 1
-            : after === before,
-        );
-        const links = await db.bankAccountLink.findMany({
-          where: { userId: alice, unlinkedAt: null },
-          include: { bankAccount: true },
-        });
-        assert.ok(
-          links.every((link) => link.bankAccount.id === link.bankAccountId),
-        );
-        assert.equal(
-          new Set(
-            links.map(
-              (link) => `${link.workspaceId}:${link.userId}:${link.accountId}`,
-            ),
-          ).size,
-          links.length,
+        const after = (await h.state()).view!.budget.accounts;
+        if (added) {
+          assert.equal(after.length, before.length + 1);
+          const created = after.filter(
+            (account) => !before.some((previous) => previous.id === account.id),
+          );
+          assert.equal(created.length, 1);
+          added.accountId = created[0]!.id;
+        } else {
+          if (action === "add" && !current?.removed)
+            trace[trace.length - 1] = "add (no new account)";
+          assert.deepEqual(after, before);
+        }
+        assert.deepEqual(
+          await liveFeeds(),
+          items
+            .filter((item) => item.accountId)
+            .map((item) => [
+              item.connectionId,
+              `provider-${item.number}-${item.version}`,
+              item.accountId,
+            ])
+            .sort(),
         );
         const connections = await db.bankConnection.findMany({
           where: { clerkUserId: alice },
         });
         for (const connection of connections) {
           assert.deepEqual(connection.accountMappings, {});
-          assert.equal(
-            Object.hasOwn(connection.imports as object, "accounts"),
-            false,
-          );
-          assert.equal(
-            Object.hasOwn(
-              connection.imports as object,
-              "synchronizedAccountIds",
-            ),
-            false,
-          );
+          assertNoAccountLists(connection.imports);
         }
       }
     } catch (error) {
@@ -7332,11 +7298,11 @@ void test("a provider identity uniqueness failure refuses the update with a frie
 
 void test("an ended provider feed preserves old import eligibility across a successor with a later start date", async () => {
   const h = await linkedHarness();
-  const record = applyTransactionSync(
-    [],
-    { added: [importFact("corrected-old-import")], modified: [], removed: [] },
+  const [record] = importRecords(
     h.connection.id,
-  ).records[0]!;
+    importFact("corrected-old-import"),
+  );
+  assert.ok(record);
   await h.setImports({ records: [record] });
   const before = await h.state();
   assert.equal(before.imports.length, 1);
@@ -7394,31 +7360,12 @@ void test("an ended provider feed preserves old import eligibility across a succ
   );
 });
 
-void test("cross-connection recovery retires each source and keeps original import boundaries through later replacements", async () => {
+void test("cross-connection recovery retires each source and keeps original import boundaries through later replacements", async (t) => {
+  pinSetupDay(t);
   const h = await linkedHarness();
-  const today = bankSetupDate("America/Los_Angeles");
-  await h.setBook(
-    execute(await h.book(), alice, {
-      type: "transaction.upsert",
-      id: randomUUID(),
-      transactionId: "recovery-history",
-      accountId: "cash",
-      date: "2026-10-10",
-      amount: -500,
-      payee: "Recorded purchase",
-      categoryId: "dining",
-      status: "posted",
-    }),
-  );
-  await h.setBook(
-    execute(await h.book(), alice, {
-      type: "account.reconcile",
-      id: randomUUID(),
-      accountId: "cash",
-      date: today,
-      balance: 9500,
-    }),
-  );
+  const today = "2026-10-31";
+  await recordPurchase(h, "recovery-history");
+  await reconcileChecking(h, today);
   const original = {
     accountId: "provider-checking",
     name: "Checking",
@@ -7458,8 +7405,7 @@ void test("cross-connection recovery retires each source and keeps original impo
         row.data?.connectionId === h.connection.id,
     );
   const originals = await originalImports();
-  let sourceId = h.connection.id;
-  const chain: string[] = [];
+  const chain = [h.connection.id];
   for (const providerId of ["replacement-checking", "final-checking"]) {
     const target = await db.bankConnection.create({
       data: {
@@ -7490,28 +7436,42 @@ void test("cross-connection recovery retires each source and keeps original impo
         },
       ],
     });
-    const source = await db.bankAccount.findFirstOrThrow({
-      where: { connectionId: sourceId },
+    chain.push(target.id);
+    const accounts = await db.bankAccount.findMany({
+      where: { connectionId: { in: chain } },
+      include: { supersededBy: true },
     });
-    const successor = await db.bankAccount.findFirstOrThrow({
-      where: { connectionId: target.id },
-    });
-    assert.equal(source.status, "retired");
-    assert.equal(source.supersededById, successor.id);
-    chain.push(source.id);
+    assert.deepEqual(
+      accounts
+        .map((account) => [
+          account.connectionId,
+          account.status,
+          account.supersededBy?.connectionId,
+        ])
+        .sort(),
+      chain
+        .map((id, index) => [
+          id,
+          id === target.id ? "shared" : "retired",
+          chain[index + 1],
+        ])
+        .sort(),
+    );
+    const successor = accounts.find(
+      (account) => account.connectionId === target.id,
+    )!;
     const after = await h.state();
     assert.deepEqual(after.view!.budget, before);
     assert.deepEqual(after.imports, []);
-    assert.ok(
-      after.connections.every((connection) => connection.error === null),
+    assert.deepEqual(
+      after.connections.map(({ id, error }) => [id, error]).sort(),
+      chain.map((id) => [id, null]).sort(),
     );
     await db.bankAccount.update({
       where: { id: successor.id },
       data: { status: "unavailable" },
     });
-    sourceId = target.id;
   }
-  assert.equal(chain.length, 2);
   assert.deepEqual(await originalImports(), originals);
   const eligible = applyTransactionSync(
     [historical],
@@ -7627,7 +7587,7 @@ void test("duplicate repair preserves older provider chains when it removes thei
     where: { id: ancestor.id },
     data: { status: "retired", supersededById: middleRetired.id },
   });
-  const requests = mockRepairPlaid(replacementLive);
+  const fetcher = mockRepairPlaid(replacementLive);
   const selection = {
     retiredConnectionId: middle.id,
     replacementConnectionId: h.replacement.id,
@@ -7638,7 +7598,7 @@ void test("duplicate repair preserves older provider chains when it removes thei
     operationId: randomUUID(),
     expectedPlanHash: plan.hash,
   });
-  assert.deepEqual(requests, [
+  assert.deepEqual(plaidRequests(fetcher), [
     ["/accounts/get", "replacement-access"],
     ["/item/remove", "intermediate-access"],
   ]);
@@ -7670,6 +7630,10 @@ void test("duplicate repair preserves older provider chains when it removes thei
   });
   const state = await h.state();
   assert.equal(state.imports.length, 1);
+  assert.equal(
+    state.imports[0]!.logicalId,
+    `plaid:${h.connection.id}:ancestor-post-start`,
+  );
   assert.equal(state.imports[0]!.accountId, "original-gold");
 });
 
@@ -7736,55 +7700,48 @@ void test("one institution failing leaves the user's other connections updating,
   assert.equal(synced.cursor, "next");
 });
 
-void test("two overlapping updates of one connection commit once; the later is deferred and imports nothing", async () => {
-  const h = await linkedHarness();
-  let arrived = 0;
-  let bothRead!: () => void;
-  const reads = new Promise<void>((resolve) => {
-    bothRead = resolve;
-  });
-  mockPlaid(async (url: string | URL | Request) => {
-    if (requestUrl(url).pathname === "/transactions/sync")
-      return Response.json({
-        added: [
-          {
-            transaction_id: "overlap-coffee",
-            account_id: "provider-checking",
-            pending_transaction_id: null,
-            pending: false,
-            amount: 4.5,
-            iso_currency_code: "USD",
-            unofficial_currency_code: null,
-            date: "2026-10-20",
-            authorized_date: null,
-            name: "Coffee",
-            merchant_name: null,
-          },
-        ],
-        modified: [],
-        removed: [],
-        next_cursor: "next",
-        has_more: false,
-        accounts: accountsResponse().accounts,
-        transactions_update_status: "HISTORICAL_UPDATE_COMPLETE",
-      });
-    assert.equal(requestUrl(url).pathname, "/accounts/get");
-    if (++arrived === 2) bothRead();
-    await reads;
-    return Response.json(accountsResponse());
-  });
-  const results = await Promise.all([
-    syncBanks(db, alice),
-    syncBanks(db, alice),
-  ]);
-  assert.deepEqual(results.map((result) => result.outcomes[0]!.kind).sort(), [
-    "deferred",
-    "synced",
-  ]);
-  assert.equal(results[0].imported + results[1].imported, 1);
-  assert.equal((await bankInbox(db, alice)).length, 1);
-  assert.equal((await h.saved()).cursor, "next");
-});
+void test(
+  "two overlapping updates of one connection commit once; the later is deferred and imports nothing",
+  { timeout: 30_000 },
+  async () => {
+    const h = await linkedHarness();
+    const gate = requestGate(2);
+    mockPlaid(async (url: string | URL | Request) => {
+      if (requestUrl(url).pathname === "/transactions/sync")
+        return Response.json({
+          added: [
+            plaidTransaction({
+              transaction_id: "overlap-coffee",
+              name: "Coffee",
+            }),
+          ],
+          modified: [],
+          removed: [],
+          next_cursor: "next",
+          has_more: false,
+          accounts: accountsResponse().accounts,
+          transactions_update_status: "HISTORICAL_UPDATE_COMPLETE",
+        });
+      assert.equal(requestUrl(url).pathname, "/accounts/get");
+      await gate.pause();
+      return Response.json(accountsResponse());
+    });
+    const updates = [syncBanks(db, alice), syncBanks(db, alice)];
+    await gate.whilePending(Promise.race(updates));
+    const results = await Promise.all(updates);
+    assert.deepEqual(
+      results
+        .map(({ outcomes, imported }) => [outcomes[0]!.kind, imported])
+        .sort(),
+      [
+        ["deferred", 0],
+        ["synced", 1],
+      ],
+    );
+    assert.equal((await bankInbox(db, alice)).length, 1);
+    assert.equal((await h.saved()).cursor, "next");
+  },
+);
 
 void test("an update limited to some connections leaves the member's others untouched", async () => {
   const h = await harness();
@@ -7798,12 +7755,7 @@ void test("an update limited to some connections leaves the member's others unto
       accountMappings: {},
     },
   });
-  const tokens = new Set<string>();
-  mockPlaid(async (url: string | URL | Request, init?: RequestInit) => {
-    tokens.add(
-      (JSON.parse(init!.body as string) as { access_token: string })
-        .access_token,
-    );
+  const fetcher = mockPlaid(async (url) => {
     if (requestUrl(url).pathname === "/transactions/sync")
       return Response.json({
         added: [],
@@ -7820,6 +7772,10 @@ void test("an update limited to some connections leaves the member's others unto
   assert.deepEqual(result.outcomes, [
     { connectionId: named.id, kind: "synced" },
   ]);
-  assert.deepEqual([...tokens], ["named-access-token"]);
+  assert.deepEqual(plaidRequests(fetcher), [
+    ["/item/get", "named-access-token"],
+    ["/transactions/sync", "named-access-token"],
+    ["/accounts/get", "named-access-token"],
+  ]);
   assert.equal((await h.saved()).lastSyncedAt, null);
 });

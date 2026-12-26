@@ -1,0 +1,59 @@
+{
+  "id": "plaid:item-sample:t-club",
+  "namespace": "item-sample",
+  "providerTransactionIds": [
+    "t-club"
+  ],
+  "current": {
+    "provider": "plaid",
+    "providerTransactionId": "t-club",
+    "providerAccountId": "plaid-card",
+    "pendingTransactionId": null,
+    "amountCents": 6000,
+    "currency": "USD",
+    "date": "2026-10-10",
+    "authorizedDate": null,
+    "name": "CLUB",
+    "merchantName": null,
+    "pending": false
+  },
+  "categoryId": null,
+  "removed": true,
+  "matchStatus": "confirmed",
+  "history": [
+    {
+      "kind": "added",
+      "before": null,
+      "after": {
+        "provider": "plaid",
+        "providerTransactionId": "t-club",
+        "providerAccountId": "plaid-card",
+        "pendingTransactionId": null,
+        "amountCents": 6000,
+        "currency": "USD",
+        "date": "2026-10-10",
+        "authorizedDate": null,
+        "name": "CLUB",
+        "merchantName": null,
+        "pending": false
+      }
+    },
+    {
+      "kind": "removed",
+      "before": {
+        "provider": "plaid",
+        "providerTransactionId": "t-club",
+        "providerAccountId": "plaid-card",
+        "pendingTransactionId": null,
+        "amountCents": 6000,
+        "currency": "USD",
+        "date": "2026-10-10",
+        "authorizedDate": null,
+        "name": "CLUB",
+        "merchantName": null,
+        "pending": false
+      },
+      "after": null
+    }
+  ]
+}

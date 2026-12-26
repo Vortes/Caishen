@@ -14,19 +14,16 @@ export interface DailyJobEndpointDependencies {
 
 const headers = { "Cache-Control": "no-store" };
 
-// A lost ping is the monitor's to notice; it never changes the run's answer.
 async function healthchecksPing(url: string, body: unknown) {
-  try {
-    await fetch(url, {
-      method: "POST",
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
+  const response = await fetch(url, {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok)
+    console.error("The daily job monitor rejected the ping", {
+      status: response.status,
     });
-  } catch (error) {
-    console.error("The daily job monitor could not be pinged", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
 }
 
 /**
@@ -65,7 +62,13 @@ export async function respondToDailyJob(
   }
   // A stale connection signals failure, which alerts at once; the body names
   // the connections.
-  if (pingUrl)
-    await ping(result.stale.length ? `${pingUrl}/fail` : pingUrl, result);
+  if (pingUrl) {
+    try {
+      await ping(result.stale.length ? `${pingUrl}/fail` : pingUrl, result);
+    } catch {
+      // The monitor URL contains a secret. A missed ping cannot undo the job.
+      console.error("The daily job monitor could not be pinged.");
+    }
+  }
   return Response.json(result, { headers });
 }

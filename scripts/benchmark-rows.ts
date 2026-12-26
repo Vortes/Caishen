@@ -7,6 +7,7 @@
 // Usage: npm run benchmark:rows -- [years...]
 import { randomUUID } from "node:crypto";
 import nextEnv from "@next/env";
+import { withPeople } from "../src/domain/people";
 import { bookToRows, rowsToBook } from "../src/domain/rows";
 import { PrismaClient } from "../src/generated/prisma";
 import { assertDevelopmentDatabase } from "../src/server/dev/development-database";
@@ -38,35 +39,30 @@ async function time(run: () => Promise<unknown>) {
   return samples.sort((a, b) => a - b)[2]!;
 }
 
-// The synthetic household's members need user records.
-const created = (
-  await Promise.all(
-    MEMBERS.map(async (clerkUserId) =>
-      (await db.user.findUnique({ where: { clerkUserId } }))
-        ? null
-        : db.user.create({ data: { clerkUserId } }),
-    ),
-  )
-).flatMap((user) => (user ? [user.clerkUserId] : []));
-
 // One command through the server's command path for Alex.
 async function command() {
   const household = (await readHouseholdRevision(db, "alex"))!;
+  const income = {
+    type: "income.expect" as const,
+    id: randomUUID(),
+    month: "2020-02",
+    amount: 100_000 + household.revision,
+  };
   await executeCommand(db, "alex", {
-    command: {
-      type: "income.expect",
-      id: randomUUID(),
-      month: "2020-02",
-      amount: Math.floor(Math.random() * 100_000),
-    },
-    submitted: {},
+    command: income,
+    submitted: income,
     baseRevision: household.revision,
   });
+  return income;
 }
 
+let created: { id: string }[] = [];
 try {
-  // Connecting is not part of a read.
-  await db.$queryRaw`SELECT 1`;
+  created = await db.user.createManyAndReturn({
+    data: MEMBERS.map((clerkUserId) => ({ clerkUserId })),
+    skipDuplicates: true,
+    select: { id: true },
+  });
   for (const year of years.length ? years : [1, 5]) {
     const book = syntheticBook({
       seed: 7,
@@ -75,7 +71,8 @@ try {
       transactionsPerMonth: 150,
       assignmentsPerMonth: 30,
     });
-    const rows = bookToRows(book);
+    // The first income command must not also migrate the partners' accounts.
+    const rows = bookToRows(withPeople(book));
     const workspaceId = `benchmark-rows-${randomUUID()}`;
     await db.workspace.create({
       data: {
@@ -105,10 +102,8 @@ try {
         "load one partner's rows",
         await time(() => loadRows(db, workspaceId, { viewerId: "alex" })),
       );
-      report(
-        "load rows changed since a revision",
-        await time(() => loadRows(db, workspaceId, { since: 1 })),
-      );
+      const changedRows = () => loadRows(db, workspaceId, { since: 1 });
+      report("load changes (no changes)", await time(changedRows));
       const loaded = await loadRows(db, workspaceId);
       report(
         "rows to household (in memory)",
@@ -126,6 +121,18 @@ try {
           }),
         ),
       );
+      const income = await command();
+      const changes = await changedRows();
+      const row = changes[0];
+      if (
+        changes.length !== 1 ||
+        row?.table !== "expectedIncome" ||
+        row.data?.userId !== "alex" ||
+        row.data.month !== income.month ||
+        row.data.amount !== income.amount
+      )
+        throw new Error("Expected one changed income row for Alex.");
+      report("load changes (one income row)", await time(changedRows));
       report(
         "command, household read whole (cold)",
         await time(async () => {
@@ -140,6 +147,12 @@ try {
     }
   }
 } finally {
-  await db.user.deleteMany({ where: { clerkUserId: { in: created } } });
-  await db.$disconnect();
+  try {
+    if (created.length)
+      await db.user.deleteMany({
+        where: { id: { in: created.map(({ id }) => id) } },
+      });
+  } finally {
+    await db.$disconnect();
+  }
 }

@@ -23,6 +23,7 @@ async function main() {
   }
   process.exitCode = await withTestPostgres((databaseUrl) =>
     run("npx", ["playwright", "test", ...args], {
+      CAISHEN_E2E_TEMPORARY_POSTGRES: new URL(databaseUrl).host,
       DATABASE_URL: databaseUrl,
       DATABASE_URL_UNPOOLED: databaseUrl,
     }),

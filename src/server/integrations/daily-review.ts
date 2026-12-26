@@ -163,6 +163,40 @@ export function buildDailyReviewMessage(input: DailyReviewMessageInput): {
   };
 }
 
+export const deliveryFields = {
+  from: z
+    .string()
+    .min(3)
+    .max(320)
+    .refine((value) => !/[\r\n]/.test(value)),
+  to: z.string().email().max(320),
+  dedupeKey: z
+    .string()
+    .min(1)
+    .max(256)
+    .regex(/^[\x21-\x7e]+$/),
+  message: z
+    .object({
+      subject: z
+        .string()
+        .min(1)
+        .max(200)
+        .refine((value) => !/[\r\n]/.test(value)),
+      text: z.string().min(1).max(10_000),
+    })
+    .strict(),
+};
+
+const invitationSchema = z
+  .object({
+    to: deliveryFields.to,
+    idempotencyKey: deliveryFields.dedupeKey,
+    subject: deliveryFields.message.shape.subject,
+    html: z.string().min(1).max(50_000),
+    text: deliveryFields.message.shape.text,
+  })
+  .strict();
+
 export function createResendClient(
   config: { apiKey: string; from: string },
   fetcher: typeof fetch = fetch,
@@ -173,12 +207,38 @@ export function createResendClient(
       "NOT_CONFIGURED",
       "A Resend API key and verified sender address are required.",
     );
-  const from = z
-    .string()
-    .min(3)
-    .max(320)
-    .refine((value) => !/[\r\n]/.test(value))
-    .parse(config.from);
+  const from = deliveryFields.from.parse(config.from);
+  async function sendEmail(
+    to: string,
+    idempotencyKey: string,
+    message: z.infer<typeof deliveryFields.message> & {
+      html?: string;
+      scheduled_at?: string;
+      headers?: Record<string, string>;
+    },
+  ) {
+    const response = await fetcher("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${config.apiKey}`,
+        "Content-Type": "application/json",
+        "Idempotency-Key": idempotencyKey,
+      },
+      body: JSON.stringify({ from, to: [to], ...message }),
+      signal: AbortSignal.timeout(20_000),
+      cache: "no-store",
+    });
+    if (!response.ok)
+      throw new IntegrationError(
+        "Email",
+        "REQUEST_FAILED",
+        `Email delivery failed (HTTP ${response.status}).`,
+      );
+    return z
+      .object({ id: providerIdSchema })
+      .parse(await readJsonResponse(response, "Email", 20_000));
+  }
+
   return {
     async cancelEmail(emailId: string): Promise<{ id: string }> {
       const id = providerIdSchema.regex(/^[A-Za-z0-9_-]+$/).parse(emailId);
@@ -223,57 +283,9 @@ export function createResendClient(
         .object({ id: z.literal(id) })
         .parse(await readJsonResponse(response, "Email", 20_000));
     },
-    async sendInvitation(input: {
-      to: string;
-      idempotencyKey: string;
-      subject: string;
-      html: string;
-      text: string;
-    }): Promise<{ id: string }> {
-      const message = z
-        .object({
-          to: z.string().email().max(320),
-          idempotencyKey: z
-            .string()
-            .min(1)
-            .max(256)
-            .regex(/^[\x21-\x7e]+$/),
-          subject: z
-            .string()
-            .min(1)
-            .max(200)
-            .refine((value) => !/[\r\n]/.test(value)),
-          html: z.string().min(1).max(50_000),
-          text: z.string().min(1).max(10_000),
-        })
-        .strict()
-        .parse(input);
-      const response = await fetcher("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${config.apiKey}`,
-          "Content-Type": "application/json",
-          "Idempotency-Key": message.idempotencyKey,
-        },
-        body: JSON.stringify({
-          from,
-          to: [message.to],
-          subject: message.subject,
-          html: message.html,
-          text: message.text,
-        }),
-        signal: AbortSignal.timeout(20_000),
-        cache: "no-store",
-      });
-      if (!response.ok)
-        throw new IntegrationError(
-          "Email",
-          "REQUEST_FAILED",
-          `Email delivery failed (HTTP ${response.status}).`,
-        );
-      return z
-        .object({ id: z.string().min(1).max(256) })
-        .parse(await readJsonResponse(response, "Email", 20_000));
+    async sendInvitation(input: z.infer<typeof invitationSchema>) {
+      const { to, idempotencyKey, ...message } = invitationSchema.parse(input);
+      return sendEmail(to, idempotencyKey, message);
     },
     async sendDailyReview(input: {
       to: string;
@@ -282,24 +294,9 @@ export function createResendClient(
       scheduledAt?: string;
       unsubscribeUrl?: string;
     }): Promise<{ id: string }> {
-      const recipient = z.string().email().max(320).parse(input.to);
-      const dedupeKey = z
-        .string()
-        .min(1)
-        .max(256)
-        .regex(/^[\x21-\x7e]+$/)
-        .parse(input.dedupeKey);
-      const message = z
-        .object({
-          subject: z
-            .string()
-            .min(1)
-            .max(200)
-            .refine((value) => !/[\r\n]/.test(value)),
-          text: z.string().min(1).max(10_000),
-        })
-        .strict()
-        .parse(input.message);
+      const recipient = deliveryFields.to.parse(input.to);
+      const dedupeKey = deliveryFields.dedupeKey.parse(input.dedupeKey);
+      const message = deliveryFields.message.parse(input.message);
       const scheduledAt = z
         .string()
         .datetime({ offset: true })
@@ -314,40 +311,18 @@ export function createResendClient(
             .max(2048)
             .parse(input.unsubscribeUrl)
         : undefined;
-      const response = await fetcher("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${config.apiKey}`,
-          "Content-Type": "application/json",
-          "Idempotency-Key": dedupeKey,
-        },
-        body: JSON.stringify({
-          from,
-          to: [recipient],
-          subject: message.subject,
-          text: message.text,
-          ...(scheduledAt ? { scheduled_at: scheduledAt } : {}),
-          ...(unsubscribeUrl
-            ? {
-                headers: {
-                  "List-Unsubscribe": `<${unsubscribeUrl}>`,
-                  "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-                },
-              }
-            : {}),
-        }),
-        signal: AbortSignal.timeout(20_000),
-        cache: "no-store",
+      return sendEmail(recipient, dedupeKey, {
+        ...message,
+        ...(scheduledAt ? { scheduled_at: scheduledAt } : {}),
+        ...(unsubscribeUrl
+          ? {
+              headers: {
+                "List-Unsubscribe": `<${unsubscribeUrl}>`,
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+              },
+            }
+          : {}),
       });
-      if (!response.ok)
-        throw new IntegrationError(
-          "Email",
-          "REQUEST_FAILED",
-          `Email delivery failed (HTTP ${response.status}).`,
-        );
-      return z
-        .object({ id: z.string().min(1).max(256) })
-        .parse(await readJsonResponse(response, "Email", 20_000));
     },
   };
 }

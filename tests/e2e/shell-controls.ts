@@ -4,8 +4,19 @@ import { monthNavigation } from "./calendar";
 
 export const available = (page: Page, category: string) =>
   page.getByRole("button", { name: new RegExp(`available in ${category}\\.`) });
-export const transactionRow = (page: Page, payee: string) =>
-  transactions(page).filter({ hasText: payee });
+const payeeCell = (page: Page, payee: string | RegExp) =>
+  page.locator('[data-column="payee"]').getByText(payee, { exact: true });
+
+export function transactionRow(
+  page: Page,
+  payee: string | RegExp,
+  amount?: string,
+) {
+  const rows = transactions(page).filter({ has: payeeCell(page, payee) });
+  return amount
+    ? rows.filter({ has: page.getByText(amount, { exact: true }) })
+    : rows;
+}
 
 export const assigned = (page: Page, category: string) =>
   page.getByRole("button", {
@@ -25,7 +36,7 @@ export const transactions = (page: Page) =>
     .locator("[data-transaction-row]");
 // An account's rows besides the Starting Balance every account opens with.
 export const entries = (page: Page) =>
-  transactions(page).filter({ hasNotText: "Starting Balance" });
+  transactions(page).filter({ hasNot: payeeCell(page, "Starting Balance") });
 export const accountBalance = (page: Page) =>
   page
     .locator("dl > div")
@@ -68,21 +79,19 @@ export async function saved(page: Page) {
   ).toBeEnabled();
 }
 
-/**
- * Counts the changes the server has saved from here on. Undo and redo show
- * no confirmation, so their saves are seen only in the server's answers.
- */
-export function countSaves(page: Page) {
-  let saves = 0;
-  page.on("response", (response) => {
-    if (
-      response.request().method() === "POST" &&
-      /\/api\/trpc\/budget\.execute(?:\?|$)/.test(response.url()) &&
-      response.ok()
-    )
-      saves++;
+export async function savePersonalCategory(page: Page, name: string) {
+  const editor = page.getByRole("form", {
+    name: "Edit transaction",
+    exact: true,
   });
-  return () => saves;
+  const category = editor.getByRole("combobox", {
+    name: "Category",
+    exact: true,
+  });
+  await category.fill(name);
+  await category.press("Enter");
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editor).toHaveCount(0);
 }
 
 export async function editAssigned(page: Page, category: string) {

@@ -7,20 +7,27 @@ import {
   type BudgetClient,
 } from "~/components/sync/budget-client";
 import {
-  budgetDatabaseName,
   deleteStoredBudgets,
   IndexedDbPersistence,
   openPersistence,
-  STORE_SCHEMA_VERSION,
 } from "~/components/sync/indexed-db";
+import {
+  budgetDatabaseName,
+  STORE_SCHEMA_VERSION,
+} from "~/components/sync/stored-budget";
 import { rowsIn, toRowSet } from "~/domain/change-sets";
-import { projectBook, type Command } from "~/domain/engine";
-import { rowsToPersonalLedger, type WireRow } from "~/domain/rows";
+import type { WireRow } from "~/domain/rows";
 import { startBudget } from "~/components/sync/startup";
 import { clientBuild } from "~/components/sync/trpc-transport";
-import { FakeConnection, FakeServer, household } from "./fake-server";
+import {
+  assign,
+  FakeConnection,
+  FakeServer,
+  household,
+  month,
+  serverMonth,
+} from "./fake-server";
 
-const month = "2026-10";
 const clients: BudgetClient[] = [];
 
 beforeEach(() => {
@@ -44,21 +51,8 @@ function tab(server: FakeServer, userId = "alex") {
   return { client, connection, store: client.store };
 }
 
-const assign = (id: string, categoryId: string, amount: number): Command => ({
-  type: "assign",
-  id,
-  categoryId,
-  month,
-  amount,
-});
-
-function serverMonth(server: FakeServer) {
-  const ledger = rowsToPersonalLedger(rowsIn(server.rows), "alex");
-  return projectBook(ledger, "alex", month, month);
-}
-
 async function stored(userId = "alex") {
-  const persistence = await IndexedDbPersistence.open(userId, "test");
+  const persistence = await IndexedDbPersistence.open(userId);
   const result = await persistence.load();
   persistence.close();
   return result;
@@ -81,6 +75,7 @@ test("starting a saved Plan reads the confirmed rows early and never requests a 
   const rows = await startup.stored;
   expect(fetch).not.toHaveBeenCalled();
   expect(rows).toEqual(await stored());
+  const pulls = server.pulls.length;
   const connection = new FakeConnection(server, "alex");
   const second = openBudgetClient({
     userId: "alex",
@@ -91,6 +86,9 @@ test("starting a saved Plan reads the confirmed rows early and never requests a 
   clients.push(second);
   expect(second.store.month(month)).toEqual(first.store.month(month));
   await second.ready;
+  const resumed = server.pulls.slice(pulls).map(({ input }) => input.since);
+  expect(resumed[0]).toBe(rows!.revision);
+  expect(resumed).not.toContain(null);
   expect(second.store.month(month)).toEqual(first.store.month(month));
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -192,7 +190,7 @@ test("a budget the server no longer has is wiped from storage, so no tab shows i
 test("storage never moves backward and takes every row when it is behind", async () => {
   const server = new FakeServer(household());
   const all = rowsIn(server.rows);
-  const persistence = await IndexedDbPersistence.open("alex", "test");
+  const persistence = await IndexedDbPersistence.open("alex");
   const commit = (
     since: number | null,
     revision: number,
@@ -225,6 +223,7 @@ test("storage never moves backward and takes every row when it is behind", async
   loaded = await persistence.load();
   expect(loaded?.revision).toBe(9);
   expect(loaded?.rows).toHaveLength(snapshot.length);
+  expect(toRowSet(loaded!.rows)).toEqual(toRowSet(snapshot));
   persistence.close();
 });
 
@@ -250,7 +249,7 @@ test("rows stored by an older storage schema are dropped", async () => {
 
 test("falls back to memory where IndexedDB is missing or won't open", async () => {
   async function checkFallback() {
-    const storage = await openPersistence("alex", "test");
+    const storage = await openPersistence("alex");
     const rows = rowsIn(new FakeServer(household()).rows);
     await storage.write({
       since: null,

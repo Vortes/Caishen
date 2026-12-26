@@ -2,49 +2,10 @@
    opens. The amount sits over the row's own Activity cell on a grid matching
    the row's columns, so it hides with the column on narrow plans. */
 
-.overlay {
-  position: absolute;
-  z-index: 1;
-  inset: 0;
-  pointer-events: none;
-}
-
 .cell {
   grid-column: 3;
   justify-self: end;
   pointer-events: auto;
-}
-
-/* Reads as the row's amount; a ring on hover says it opens something. Its
-   padding hangs past the column, so the figure keeps its right edge. */
-.amount,
-.property {
-  display: block;
-  height: var(--size-control-xs);
-  padding: 0 6px;
-  border: 0;
-  border-radius: var(--radius-row);
-  background: none;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  transition: box-shadow 150ms;
-}
-.amount {
-  margin-right: -6px;
-}
-.property {
-  margin: 0 -6px 0 auto;
-  color: inherit;
-  font: inherit;
-  font-variant-numeric: tabular-nums;
-}
-.amount:hover,
-.amount[data-state="open"],
-.property:hover,
-.property[data-state="open"] {
-  box-shadow: inset 0 0 0 1px var(--control-border-active);
-  color: var(--text-primary);
 }
 
 /* The list in its popover: the header stays while the rows scroll, within
@@ -134,17 +95,8 @@
 }
 
 @media (pointer: coarse) {
-  .amount,
-  .property,
   .row,
   .static {
     height: var(--size-row-lg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .amount,
-  .property {
-    transition: none;
   }
 }

@@ -1,8 +1,9 @@
-import type { Book } from "~/domain/engine";
+import { isBankConnectionDisconnected } from "~/lib/bank-connection-lifecycle";
+import { isDevelopmentSeedBank } from "~/server/dev/seed-banks";
 import { removePersonalData } from "~/server/storage/account-deletion";
-import { createPlaidClient } from "~/server/integrations/plaid";
-import { plaidRequestRecorder } from "./bank-provider-events";
 import { decryptBankToken } from "~/server/token-crypto";
+import { connectionColumnSchema } from "./bank-account-migration";
+import { bankClient } from "./bank-provider-events";
 import { openHousehold, type Database } from "./household";
 import { cancelScheduledDailyReviews } from "./daily-delivery";
 import { disconnectPartner } from "./household-operations";
@@ -17,36 +18,32 @@ export async function deletePersonalBudget(db: Database, userId: string) {
   const connections = await db.bankConnection.findMany({
     where: { clerkUserId: userId },
   });
-  if (connections.length) {
-    const config = {
-      clientId: process.env.PLAID_CLIENT_ID!,
-      secret: process.env.PLAID_SECRET!,
-      environment:
-        process.env.PLAID_ENV === "production" ? "production" : "sandbox",
-    } as const;
-    for (const connection of connections)
-      await createPlaidClient(
-        config,
-        undefined,
-        plaidRequestRecorder(db, { userId, connectionId: connection.id }),
-      ).removeItem(decryptBankToken(connection.encryptedToken, userId));
+  for (const connection of connections) {
+    const details = connectionColumnSchema.safeParse(connection.imports);
+    if (
+      isDevelopmentSeedBank(connection) ||
+      isBankConnectionDisconnected({
+        status: connection.status,
+        disconnectedAt: details.data?.disconnectedAt,
+      })
+    )
+      continue;
+    await bankClient(db, userId, connection.id).removeItem(
+      decryptBankToken(connection.encryptedToken, userId),
+    );
   }
   const opened = await openHousehold(db, userId);
   if (!opened) {
     await removePersonalData(db, userId);
     return;
   }
-  if (
-    opened.ledger.status !== "ready" ||
-    opened.ledger.personal ||
-    opened.ledger.failures.length
-  )
+  if (opened.ledger.status !== "ready" || opened.ledger.personal)
     throw new Error(
       "Account deletion is waiting for household maintenance to finish.",
     );
   // A partner keeps the shared ledger as it stood, as when either of them
   // disconnects, with the deleted member's name redacted.
-  if (Object.keys((opened.ledger.state as Book).budgets).length > 1) {
+  if (Object.keys(opened.ledger.state.budgets).length > 1) {
     await disconnectPartner(db, userId, { deleting: true });
     await removePersonalData(db, userId);
     return;

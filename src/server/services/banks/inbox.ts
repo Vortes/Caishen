@@ -1,15 +1,8 @@
-import { withBankAccountSuccessors } from "../bank-account-rows";
-/** Inbox projection: validates connection metadata and provider rows, then presents their account and import state to callers. It produces maintenance results for unreadable connections and the public inbox without writing budget data. */
-
 import {
   type importStateSchema,
   connectionColumnSchema,
   decodeLegacyBankAccounts,
   migrateBankAccounts,
-} from "../bank-account-migration";
-export {
-  importStateSchema,
-  connectionColumnSchema,
 } from "../bank-account-migration";
 
 import { type z } from "zod";
@@ -32,6 +25,7 @@ import {
   type BankAccountSuccessor,
   readBankAccountRows,
   bankAccountRowsSelection,
+  withBankAccountSuccessors,
 } from "../bank-account-rows";
 import {
   reportUnreadable,
@@ -45,12 +39,14 @@ import { TRPCError } from "@trpc/server";
 import { type Database, openHousehold } from "../household";
 import { type Budget } from "~/domain/engine";
 import {
-  matchesManualImport,
   pendingPaymentMatches,
   type ImportEligibility,
 } from "~/domain/register-entry";
-import { cardPaymentPairs, unrecordedImports } from "../bank-card-payments";
-import { rememberedPaymentDestinations } from "../bank-payment-memory";
+import {
+  cardPaymentPairs,
+  paymentHistory,
+  unrecordedImports,
+} from "../bank-card-payments";
 import {
   quarantinedTransactions,
   quarantineFingerprint,
@@ -95,7 +91,7 @@ export type ReadConnection<C extends StoredConnection = StoredConnection> =
       state: ImportState;
       mappings: Mappings;
       health: ConnectionHealth;
-      importMappings?: Mappings;
+      importMappings: Mappings;
     }
   | { status: "maintenance"; connection: C };
 
@@ -225,22 +221,19 @@ export function readBankConnection<C extends StoredConnection>(
     const providerRows = providerAccountProjection(connection);
     if (!providerRows) return { status: "maintenance", connection };
     const column = readConnectionColumn(connection, providerRows);
-    const mappings = providerRows?.mappings;
     const rows = imports.get(connection.id) ?? emptyState();
-    return column && mappings && health && rows !== "unreadable"
+    return column && health && rows !== "unreadable"
       ? {
           status: "ready",
-          connection: providerRows
-            ? {
-                ...connection,
-                unavailableAccountIds: providerRows.unavailableAccountIds,
-                revokedAccountIds: providerRows.revokedAccountIds,
-              }
-            : connection,
+          connection: {
+            ...connection,
+            unavailableAccountIds: providerRows.unavailableAccountIds,
+            revokedAccountIds: providerRows.revokedAccountIds,
+          },
           state: { ...connectionDetails(column), ...rows },
-          mappings,
+          mappings: providerRows.mappings,
           health,
-          importMappings: providerRows?.importMappings ?? mappings,
+          importMappings: providerRows.importMappings,
         }
       : { status: "maintenance", connection };
   } catch (error) {
@@ -300,10 +293,6 @@ export function readyConnection<C extends StoredConnection>(
   return read;
 }
 
-export function connectionMappings(connections: StoredConnection[]) {
-  return connections.map(mappings);
-}
-
 export function bankAccountDetails(value: unknown) {
   return connectionDetails(connectionColumnSchema.parse(value));
 }
@@ -346,103 +335,96 @@ export function bankInboxItems(
     : new Map<string, string>();
   const items = connections.flatMap((read) => {
     if (read.status === "maintenance") return [];
-    const { connection, state } = read;
-    const mappings = read.importMappings ?? read.mappings;
-    const imports = state.records
-      .filter((record) => {
-        const mapping = mappings[record.current.providerAccountId];
-        if (!mapping) return false;
-        const eligibility = bankImportEligibility(mapping, record);
-        const resolution = state.resolved[record.id];
-        return (
-          ["eligible", "opening_snapshot_changed"].includes(eligibility) &&
-          resolution?.fingerprint !== fingerprint(record) &&
-          !(
-            record.removed &&
-            eligibility === "eligible" &&
-            record.matchStatus === "confirmed" &&
-            !resolution?.transactionId
-          )
-        );
-      })
-      .map((record) => {
-        const mapping = mappings[record.current.providerAccountId];
-        const loanId = budget?.loans.find(
-          (loan) => loan.id === mapping?.accountId,
-        )?.id;
-        const transactionId = state.resolved[record.id]?.transactionId;
-        const cardPaymentAccountId = cardPayments.get(
-          `${connection.id}\u0000${record.id}`,
-        );
-        const transaction = transactionId
-          ? transactions.get(transactionId)
-          : undefined;
-        const categoryId = transaction
-          ? transaction.categoryId
-          : record.categoryId;
-        const category: { categoryName?: string | null } = {
-          categoryName: categoryId
-            ? (categories.get(categoryId) ?? null)
-            : null,
-        };
-        const eligibility: ImportEligibility = loanId
-          ? "loan_activity"
-          : !mapping
-            ? "unmapped"
-            : bankImportEligibility(mapping, record);
-        return {
-          ...category,
-          categoryId,
-          transactionId,
-          fingerprint: fingerprint(record),
-          connectionId: connection.id,
-          logicalId: record.id,
-          providerAccountId: record.current.providerAccountId,
-          accountId: loanId ? null : (mapping?.accountId ?? null),
-          ...(loanId ? { loanId } : {}),
-          // The account on the other side of the card payment this import
-          // becomes once its pending side posts.
-          ...(cardPaymentAccountId ? { cardPaymentAccountId } : {}),
-          date: record.current.date,
-          payee: record.current.merchantName ?? record.current.name,
-          amount: -record.current.amountCents,
-          pending: record.current.pending,
-          removed: record.removed,
-          needsMatchReview: record.matchStatus === "needs_review",
-          eligibility,
-          error: state.errors[record.id] ?? null,
-          history: record.history,
-          reviewEvidence: state.reviews[record.id] ?? [],
-          quarantined: false,
-        };
-      });
-    const quarantined = quarantinedTransactions(state.reviews)
-      .filter(
-        (review) =>
-          mappings[review.transaction.providerAccountId] &&
-          state.resolved[review.logicalTransactionId]?.fingerprint !==
-            quarantineFingerprint(review.transaction),
+    const { connection, state, importMappings } = read;
+    const imports = state.records.flatMap((record) => {
+      const mapping = importMappings[record.current.providerAccountId];
+      if (!mapping) return [];
+      const eligibility = bankImportEligibility(mapping, record);
+      if (
+        eligibility !== "eligible" &&
+        eligibility !== "opening_snapshot_changed"
       )
-      .map((review) => {
+        return [];
+      const resolution = state.resolved[record.id];
+      const current = fingerprint(record);
+      if (
+        resolution?.fingerprint === current ||
+        (record.removed &&
+          eligibility === "eligible" &&
+          record.matchStatus === "confirmed" &&
+          !resolution?.transactionId)
+      )
+        return [];
+      const loanId = budget?.loans.find(
+        (loan) => loan.id === mapping.accountId,
+      )?.id;
+      const transactionId = resolution?.transactionId;
+      const cardPaymentAccountId = cardPayments.get(
+        `${connection.id}\u0000${record.id}`,
+      );
+      const transaction = transactionId
+        ? transactions.get(transactionId)
+        : undefined;
+      const categoryId = transaction
+        ? transaction.categoryId
+        : record.categoryId;
+      const category: { categoryName?: string | null } = {
+        categoryName: categoryId ? (categories.get(categoryId) ?? null) : null,
+      };
+      const itemEligibility: ImportEligibility = loanId
+        ? "loan_activity"
+        : eligibility;
+      return {
+        ...category,
+        categoryId,
+        transactionId,
+        fingerprint: current,
+        connectionId: connection.id,
+        logicalId: record.id,
+        providerAccountId: record.current.providerAccountId,
+        accountId: loanId ? null : (mapping.accountId ?? null),
+        ...(loanId ? { loanId } : {}),
+        // The account on the other side of the card payment this import
+        // becomes once its pending side posts.
+        ...(cardPaymentAccountId ? { cardPaymentAccountId } : {}),
+        date: record.current.date,
+        payee: record.current.merchantName ?? record.current.name,
+        amount: -record.current.amountCents,
+        pending: record.current.pending,
+        removed: record.removed,
+        needsMatchReview: record.matchStatus === "needs_review",
+        eligibility: itemEligibility,
+        error: state.errors[record.id] ?? null,
+        history: record.history,
+        reviewEvidence: state.reviews[record.id] ?? [],
+        quarantined: false,
+      };
+    });
+    const quarantined = quarantinedTransactions(state.reviews).flatMap(
+      (review) => {
         const { transaction } = review;
-        const mapping = mappings[transaction.providerAccountId];
+        const mapping = importMappings[transaction.providerAccountId];
+        if (!mapping) return [];
+        const current = quarantineFingerprint(transaction);
+        if (
+          state.resolved[review.logicalTransactionId]?.fingerprint === current
+        )
+          return [];
         const loanId = budget?.loans.find(
-          (loan) => loan.id === mapping?.accountId,
+          (loan) => loan.id === mapping.accountId,
         )?.id;
         const eligibility: ImportEligibility = loanId
           ? "loan_activity"
-          : !mapping
-            ? "unmapped"
-            : "eligible";
+          : "eligible";
         return {
           categoryName: null,
           categoryId: null,
           transactionId: undefined,
-          fingerprint: quarantineFingerprint(transaction),
+          fingerprint: current,
           connectionId: connection.id,
           logicalId: review.logicalTransactionId,
           providerAccountId: transaction.providerAccountId,
-          accountId: loanId ? null : (mapping?.accountId ?? null),
+          accountId: loanId ? null : (mapping.accountId ?? null),
           ...(loanId ? { loanId } : {}),
           date: transaction.date ?? review.receivedOn,
           payee: transaction.name ?? "Unreadable bank transaction",
@@ -458,7 +440,8 @@ export function bankInboxItems(
           reviewEvidence: [review],
           quarantined: true,
         };
-      });
+      },
+    );
     return [...imports, ...quarantined];
   });
   // A pending import matched with the card payment already recorded for it.
@@ -477,30 +460,16 @@ function pendingCardPayments(connections: ReadConnection[], budget: Budget) {
   const ready = connections.flatMap((read) =>
     read.status === "ready" ? [read] : [],
   );
-  const destinations = rememberedPaymentDestinations(
+  const { destinationsOf, manualMatch } = paymentHistory(
     budget,
     ready.map((read) => read.state),
   );
-  const recorded = new Set(
-    ready.flatMap((read) =>
-      Object.values(read.state.resolved).flatMap((resolution) =>
-        resolution.transactionId ? [resolution.transactionId] : [],
-      ),
-    ),
-  );
   const pairs = cardPaymentPairs(
     ready.flatMap((read) => unrecordedImports(read, budget, { pending: true })),
+    destinationsOf,
     (candidate) =>
-      destinations(
-        candidate.accountId,
-        candidate.record.current.name,
-        candidate.amount,
-      ),
-    (candidate) =>
-      budget.transactions.some(
-        (transaction) =>
-          !recorded.has(transaction.id) &&
-          matchesManualImport(transaction, candidate),
+      budget.transactions.some((transaction) =>
+        manualMatch(transaction, candidate),
       ),
   );
   return new Map(

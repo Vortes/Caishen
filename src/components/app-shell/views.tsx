@@ -23,13 +23,7 @@ import { IconButton } from "~/components/ui/icon-button";
 import { Tag } from "~/components/ui/tag";
 import { useRowSelection } from "~/components/ui/use-row-selection";
 import selectionStyles from "~/components/ui/row-selection.module.css";
-import {
-  shortDay,
-  money,
-  type Category,
-  type Funding,
-  type Transaction,
-} from "./model";
+import { shortDay, money, type Category, type Transaction } from "./model";
 import { motion, MotionConfig } from "motion/react";
 import { newId } from "~/components/budget/format";
 import {
@@ -40,6 +34,7 @@ import {
   useAddCategory,
   type Added,
 } from "./add-category";
+import { reorderDirection, reorderVisible } from "./reorder";
 import { EASE, SETTLE_MS, useReorderDrag } from "./reorder-drag";
 import { ActivityCell, activityColumn, type ActivityJump } from "./activity";
 import { AssignedCell } from "./assigned";
@@ -49,17 +44,20 @@ import {
   editableCategory,
   editableGroup,
 } from "./category-edit";
-import { FundingBar } from "./funding-bar";
-import { useTransactionEntry, type DraftField } from "./transaction-entry";
+import { FundingBar, fundingLabels } from "./funding-bar";
+import { usePeople } from "./people";
+import type { DraftFieldKey } from "~/components/transactions/transaction-draft";
+import { useTransactionEntry } from "./transaction-entry";
 import { TransactionEditor } from "./transaction-form";
 import { RepaymentEditor } from "./repayment-editor";
 import { ShareCell } from "./share-cell";
 import { ClearedMark, clearedState } from "./cleared-mark";
 import { MoveMoneyPopover } from "./move-money";
-import { viewOf, type PlanView as PlanViewId } from "./plan-views";
+import { viewOf, type PlanView as PlanViewId } from "./plan-view";
 import moveStyles from "./move-money.module.css";
 import { useShellData } from "./shell-data";
 import { TransactionActions, useReviewSelection } from "./transaction-review";
+import { useFolds } from "./use-folds";
 import styles from "./shell.module.css";
 import editStyles from "./category-edit.module.css";
 import type { Way } from "~/components/ui/action-bar";
@@ -95,7 +93,7 @@ export function PlanView({
 }) {
   const shell = useShellData();
   const selectionStyle = useRowSelection(checked);
-  const [closed, setClosed] = useState<string[]>([]);
+  const { closed, setClosed, toggle } = useFolds();
   // The group whose rename popover is open.
   const [editingGroup, setEditingGroup] = useState<string | null>(null);
   // A category just dropped into a folded group, which opens to show it.
@@ -112,12 +110,6 @@ export function PlanView({
     const timer = setTimeout(() => setLanded(null), 1000);
     return () => clearTimeout(timer);
   }, [landed]);
-  const toggle = (id: string) =>
-    setClosed((values) =>
-      values.includes(id)
-        ? values.filter((value) => value !== id)
-        : [...values, id],
-    );
   // A new category's row, or a new group's header.
   const revealGroup =
     reveal?.type === "group"
@@ -141,7 +133,7 @@ export function PlanView({
     revealed.current = reveal;
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: "center" });
-  }, [reveal, revealGroup, closed]);
+  }, [reveal, revealGroup, closed, setClosed]);
   // A view keeps only its categories, and only the groups that still have
   // some; group totals add up what's showing.
   const focus = view ? viewOf(view) : null;
@@ -158,13 +150,7 @@ export function PlanView({
     ids: groups.map((group) => group.id),
     enabled: groups.length > 1,
     onDrop: (order, id, done) => {
-      // A view hides some groups; they keep their places around the ones
-      // showing.
-      const showing = new Set(order);
-      let next = 0;
-      const names = shell.groups.map((group) =>
-        showing.has(group.id) ? order[next++]! : group.id,
-      );
+      const names = reorderVisible(shell.groups, order);
       const blocked = send(
         { type: "group.reorder", id: newId(), names },
         // A group's id is its name.
@@ -356,7 +342,7 @@ export function PlanView({
   const everyId = groups.flatMap((group) =>
     group.categories.map((item) => item.id),
   );
-  const checkedCount = everyId.filter((id) => checked.includes(id)).length;
+  const checkedCount = everyId.filter(selectionStyle.isChecked).length;
   const anyOpen = groups.some(
     (group) => group.categories.length > 0 && !closed.includes(group.id),
   );
@@ -392,15 +378,11 @@ export function PlanView({
             document.activeElement instanceof HTMLElement
               ? document.activeElement
               : null;
-          // Alt+Up and Alt+Down move the focused group.
           const groupName = focused?.dataset.groupToggle;
-          if (
-            event.altKey &&
-            groupName &&
-            (event.key === "ArrowUp" || event.key === "ArrowDown")
-          ) {
-            event.preventDefault();
-            reorder.nudge(groupName, event.key === "ArrowUp" ? -1 : 1);
+          const id = focused?.dataset.id;
+          const direction = (groupName ?? id) && reorderDirection(event);
+          if (groupName && direction) {
+            reorder.nudge(groupName, direction);
             requestAnimationFrame(() =>
               document
                 .querySelector<HTMLElement>(
@@ -412,14 +394,8 @@ export function PlanView({
           }
           // Alt+Up and Alt+Down move the focused category, into the next
           // group from either end of its own.
-          const id = focused?.dataset.id;
-          if (
-            event.altKey &&
-            id &&
-            (event.key === "ArrowUp" || event.key === "ArrowDown")
-          ) {
-            event.preventDefault();
-            moving.nudge(id, event.key === "ArrowUp" ? -1 : 1);
+          if (id && direction) {
+            moving.nudge(id, direction);
             requestAnimationFrame(() =>
               moving.listRef.current
                 ?.querySelector<HTMLElement>(
@@ -432,7 +408,7 @@ export function PlanView({
           // x toggles the focused row's checkbox, like Linear.
           if (event.key === "x" && id) {
             event.preventDefault();
-            onCheck([id], !checked.includes(id));
+            onCheck([id], !selectionStyle.isChecked(id));
             return;
           }
           moveSelection(event);
@@ -505,7 +481,7 @@ export function PlanView({
           // when it's toggled.
           const expanded =
             ids.length > 0 ? open : !closed.includes(group.id) && !reorder.drag;
-          const count = ids.filter((id) => checked.includes(id)).length;
+          const count = ids.filter(selectionStyle.isChecked).length;
           const editable = editableGroup(group);
           return (
             <motion.div
@@ -725,7 +701,7 @@ function PlanCategoryList({
       {rows.map(({ id, kind }) => {
         const category = categories.get(id);
         if (!category) return null;
-        const isChecked = checked.includes(id);
+        const isChecked = selectionStyle.isChecked(id);
         if (kind === "placeholder")
           return (
             <motion.div
@@ -881,15 +857,6 @@ function PlanCategoryContents({
   );
 }
 
-const fundingLabel: Record<Funding, string> = {
-  funded: "Funded",
-  underfunded: "Underfunded",
-  overspent: "Overspent",
-  credit: "Overspent on credit",
-  snoozed: "Target snoozed",
-  empty: "No money assigned",
-};
-
 export function FundingRing({
   category,
   size = 14,
@@ -909,7 +876,7 @@ export function FundingRing({
       className={styles.ring}
       data-state={state}
       role="img"
-      aria-label={fundingLabel[state]}
+      aria-label={fundingLabels[state]}
     >
       {state === "funded" || state === "overspent" || state === "credit" ? (
         <>
@@ -951,7 +918,7 @@ export function FundingRing({
   );
 }
 
-export function AvailablePill({
+function AvailablePill({
   category,
 }: {
   category: Pick<Category, "funding" | "available">;
@@ -975,7 +942,7 @@ function matches(item: Transaction, query: string, accountName?: string) {
   ].some((value) => value?.toLowerCase().includes(text));
 }
 
-const registerEditFields: Record<string, DraftField> = {
+const registerEditFields: Record<string, DraftFieldKey> = {
   date: "date",
   payee: "payee",
   category: "categoryId",
@@ -1011,6 +978,12 @@ export function RegisterView({
   const { transactions, accounts } = useShellData();
   const entry = useTransactionEntry();
   const { session } = entry;
+  const { people, partner, nameOf } = usePeople();
+  const budgetTransactions = useMemo(
+    () =>
+      new Map(entry.view.budget.transactions.map((item) => [item.id, item])),
+    [entry.view.budget.transactions],
+  );
   const register = useRef<HTMLDivElement>(null);
   const revealSpace = useRef<HTMLDivElement>(null);
   const accountNames = useMemo(
@@ -1082,9 +1055,6 @@ export function RegisterView({
       space.style.height = "0px";
     };
   }, [revealId, canReveal]);
-  const entries = [...entered].sort(
-    (a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id),
-  );
   // A collapsed heading's rows can't be selected.
   const selection = useReviewSelection({
     rows: pendingOpen ? rows : entered,
@@ -1136,6 +1106,7 @@ export function RegisterView({
       review: item.needsReview ? "Needs review" : undefined,
       attributes: {
         "data-transaction-row": item.id,
+        title: item.reviewReason,
         "data-pending": mark === "pending" || undefined,
       },
       openColumns: Object.keys(registerEditFields).filter(
@@ -1213,7 +1184,19 @@ export function RegisterView({
       ),
       controls: (
         <>
-          <ShareCell row={item} accountColumn={accountColumn} />
+          {item.actions.share && (
+            <ShareCell
+              row={item}
+              transaction={
+                item.source === "budget"
+                  ? budgetTransactions.get(item.id)
+                  : undefined
+              }
+              usual={partner ?? people[0]}
+              nameOf={nameOf}
+              accountColumn={accountColumn}
+            />
+          )}
           {togglesCleared && (
             <div className={`${grid.columns} ${grid.clearedActions}`}>
               <span className={grid.clearedSlot}>
@@ -1277,7 +1260,7 @@ export function RegisterView({
       data-accounts={accountColumn || undefined}
       columns={registerColumns(accountColumn)}
       layout={registerLayout(accountColumn)}
-      rows={[...pending, ...entries]}
+      rows={rows}
       cells={cells}
       checkable={(row) => row.actions.select}
       selectedId={selectedId}
@@ -1359,49 +1342,22 @@ export function registerColumns(accountColumn: boolean): RegisterColumn[] {
     {
       key: "outflow",
       numeric: true,
-      label: (
-        <span
-          className={grid.numeric}
-          data-column="outflow"
-          data-wide
-          aria-hidden
-        >
-          Outflow
-        </span>
-      ),
+      label: <span data-wide>Outflow</span>,
     },
     {
       key: "inflow",
       numeric: true,
-      label: (
-        <span
-          className={grid.numeric}
-          data-column="inflow"
-          data-wide
-          aria-hidden
-        >
-          Inflow
-        </span>
-      ),
+      label: <span data-wide>Inflow</span>,
     },
     {
       key: "amount",
       numeric: true,
-      label: (
-        <span className={grid.numeric} data-narrow aria-hidden>
-          Amount
-        </span>
-      ),
+      label: <span data-narrow>Amount</span>,
     },
     {
       key: "status",
       label: (
-        <span
-          className={grid.statusCell}
-          data-column="status"
-          title="Cleared"
-          aria-hidden
-        >
+        <span className={grid.statusCell} title="Cleared">
           <CopyrightIcon size={14} />
         </span>
       ),

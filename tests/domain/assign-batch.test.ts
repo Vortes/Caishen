@@ -5,18 +5,13 @@ import {
   execute,
   projectBook,
   type Book,
-  type Command,
 } from "../../src/domain/engine";
-
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
+import type { CommandInput } from "./fixtures/command";
 
 function fixture(cash: number, start = "2026-10") {
   let book: Book = createBook("alan", "Alan", start);
   let sequence = 0;
-  const run = (
-    command: WithoutId<Command>,
-    source: "user" | "agent" = "user",
-  ) => {
+  const run = (command: CommandInput, source: "user" | "agent" = "user") => {
     book = execute(
       book,
       "alan",
@@ -42,35 +37,34 @@ function fixture(cash: number, start = "2026-10") {
 }
 
 void test("a batch applies every change at once, funding increases with released money", () => {
-  const setup = fixture(100_000);
-  setup.run({
-    type: "assign",
-    categoryId: "gifts",
-    month: "2026-10",
-    amount: 100_000,
-  });
-  setup.run({
-    type: "assign.batch",
-    month: "2026-10",
-    changes: [
-      { categoryId: "gifts", amount: -60_000 },
-      { categoryId: "rent", amount: 50_000 },
-      { categoryId: "food", amount: 10_000 },
-    ],
-  });
-  const view = setup.view();
-  const assigned = (id: string) =>
-    view.categories.find((category) => category.id === id)!.assigned;
-  assert.deepEqual(
-    [assigned("gifts"), assigned("rent"), assigned("food")],
-    [40_000, 50_000, 10_000],
-  );
-  assert.equal(view.readyToAssign, 0);
+  const changes = [
+    { categoryId: "gifts", amount: -60_000 },
+    { categoryId: "rent", amount: 50_000 },
+    { categoryId: "food", amount: 10_000 },
+  ];
+  for (const order of [changes, [...changes].reverse()]) {
+    const setup = fixture(100_000);
+    setup.run({
+      type: "assign",
+      categoryId: "gifts",
+      month: "2026-10",
+      amount: 100_000,
+    });
+    setup.run({ type: "assign.batch", month: "2026-10", changes: order });
+    const view = setup.view();
+    const assigned = (id: string) =>
+      view.categories.find((category) => category.id === id)!.assigned;
+    assert.deepEqual(
+      [assigned("gifts"), assigned("rent"), assigned("food")],
+      [40_000, 50_000, 10_000],
+    );
+    assert.equal(view.readyToAssign, 0);
+  }
 });
 
 void test("a batch that overspends Ready to Assign or a category changes nothing", () => {
   const setup = fixture(50_000);
-  const before = setup.view();
+  const before = structuredClone(setup.book());
   assert.throws(
     () =>
       setup.run({
@@ -83,6 +77,7 @@ void test("a batch that overspends Ready to Assign or a category changes nothing
       }),
     /Ready to Assign/,
   );
+  assert.deepEqual(setup.book(), before);
   assert.throws(
     () =>
       setup.run({
@@ -92,6 +87,7 @@ void test("a batch that overspends Ready to Assign or a category changes nothing
       }),
     /does not hold/,
   );
+  assert.deepEqual(setup.book(), before);
   assert.throws(
     () =>
       setup.run({
@@ -104,7 +100,7 @@ void test("a batch that overspends Ready to Assign or a category changes nothing
       }),
     /only once/,
   );
-  assert.deepEqual(setup.view().categories, before.categories);
+  assert.deepEqual(setup.book(), before);
 });
 
 void test("only the user can run a batch", () => {
@@ -167,13 +163,16 @@ void test("setting a month's total assigns the difference and keeps one assignme
   });
   assert.equal(assigned("rent"), 70_000);
   assert.equal(setup.view().readyToAssign, 30_000);
-  // Setting the same total again, as a retried or rebased edit would, changes nothing.
+  const assignments = structuredClone(setup.book().budgets.alan!.assignments);
+  assert.equal(assignments.length, 1);
   setup.run({
     type: "assign.set",
     categoryId: "rent",
     month: "2026-10",
     amount: 70_000,
   });
+  assert.deepEqual(setup.book().budgets.alan!.assignments, assignments);
+  assert.equal(setup.view().readyToAssign, 30_000);
   setup.run({
     type: "assign.set",
     categoryId: "rent",

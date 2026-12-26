@@ -9,6 +9,8 @@ import { PrismaClient } from "../../src/generated/prisma";
 import { formatTRPCError } from "../../src/server/api/error-formatter";
 import {
   createDatabaseCaller as createCaller,
+  pullAll,
+  deleteWorkspaces,
   databaseClientBuild as build,
   invitationFrom,
 } from "./fixtures";
@@ -40,7 +42,7 @@ const month = "2026-10";
 function caller(userId: string) {
   const revision = new ObservedRevision();
   return {
-    api: createCaller({ db, userId, headers: new Headers(), revision }),
+    api: createCaller({ db, userId, revision }),
     revision,
   };
 }
@@ -69,24 +71,6 @@ const refusalOf = async (promise: Promise<unknown>) => {
   assert.fail("expected a refusal");
 };
 
-// Every page of a pull, as the browser's sync controller reads them.
-async function pullAll(
-  api: ReturnType<typeof caller>["api"],
-  since: number | null,
-) {
-  const rows: WireRow[] = [];
-  let first;
-  let cursor: string | undefined;
-  do {
-    const page = await api.sync.pull({ since, cursor, clientBuild: build });
-    if (first) assert.equal(page.revision, first.revision);
-    first ??= page;
-    rows.push(...page.rows);
-    cursor = page.nextCursor;
-  } while (cursor);
-  return { ...first, rows };
-}
-
 const execute = (
   who: ReturnType<typeof caller>,
   command: LedgerCommand,
@@ -111,28 +95,19 @@ test.beforeEach(async () => {
 });
 
 test.after(async () => {
-  const memberships = await db.workspaceMember.findMany({
-    where: { clerkUserId: { in: users } },
-  });
-  await db.workspace.deleteMany({
-    where: {
-      OR: [
-        { id: { in: memberships.map((member) => member.workspaceId) } },
-        { budgetMembers: { some: { userId: { in: users } } } },
-      ],
-    },
-  });
+  await deleteWorkspaces(db, users);
   await db.user.deleteMany({ where: { clerkUserId: { in: users } } });
   await db.$disconnect();
 });
 
 void test("a browser downloads its rows once, then only what changed, deleted rows included, and the revision comes with every answer", async () => {
-  const start = await pullAll(alex.api, null);
+  const initial = caller(alexId);
+  const start = await pullAll(initial.api);
   assert.equal(start.reset, false);
   assert.deepEqual(start.confirmedOperationIds, []);
   assert.ok(start.rows.some((row) => row.table === "budgetSettings"));
   assert.ok(start.rows.every((row) => !row.deleted));
-  assert.equal(alex.revision.value, start.revision);
+  assert.equal(initial.revision.value, start.revision);
 
   const added = await execute(
     alex,
@@ -289,14 +264,24 @@ void test("joining resets every browser, and partners see only their own rows", 
     },
     latest,
   );
+  const own = await pullAll(alex.api, revision);
+  for (const rows of [own.rows, purchase.changeSet!.after]) {
+    assert.ok(
+      rows.some(
+        (row) =>
+          row.table === "transaction" &&
+          row.id === rowKey(alexId, "groceries") &&
+          !row.deleted &&
+          row.data?.amount === -4_000,
+      ),
+    );
+  }
   const facts = await pullAll(jordan.api, revision);
   assert.ok(!facts.rows.some((row) => row.table === "transaction"));
   // Alex's payee memory stays in Alex's browser.
   const remembered = (rows: WireRow[]) =>
     rows.filter((row) => row.table === "payeeMemory").map((row) => row.id);
-  assert.deepEqual(remembered((await pullAll(alex.api, revision)).rows), [
-    rowKey(alexId, "market"),
-  ]);
+  assert.deepEqual(remembered(own.rows), [rowKey(alexId, "market")]);
   assert.deepEqual(remembered(facts.rows), []);
   assert.ok(
     purchase.changeSet!.after.every((row) => rowVisibleTo(row, alexId)),
@@ -328,7 +313,7 @@ void test("a command made against an older revision runs again when it changes o
   assert.equal(own.revision, base + 2);
 });
 
-void test("undo restores what an operation changed, in any order", async () => {
+void test("undoing successive edits to the same month restores the previous amount, then removes it", async () => {
   const revision = (await readHouseholdRevision(db, alexId))!.revision;
   const first = await execute(
     alex,
@@ -347,6 +332,10 @@ void test("undo restores what an operation changed, in any order", async () => {
       base,
     );
   const undoSecond = await undo(second.changeSet!.operationId, second.revision);
+  const restored = undoSecond.changeSet!.after.find(
+    (row) => row.table === "expectedIncome",
+  );
+  assert.equal(restored?.data?.amount, 100);
   const undoFirst = await undo(
     first.changeSet!.operationId,
     undoSecond.revision,

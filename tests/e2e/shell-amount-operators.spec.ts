@@ -13,12 +13,6 @@ test("on a phone, the operator row splits a receipt in a register line's outflow
   budget,
 }) => {
   await openRegister(page, budget.account);
-  const panelWidths = page.getByRole("button", {
-    name: "Panel widths",
-    exact: true,
-    expanded: true,
-  });
-  if (await panelWidths.isVisible()) await panelWidths.click();
   const form = await fillPurchase(page, budget, "Dinner for three", "84.20");
   const outflow = form.getByLabel("Outflow", { exact: true });
   await expect(outflow).toBeFocused();

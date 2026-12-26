@@ -1,5 +1,6 @@
 import type { LedgerCommand } from "~/domain/engine";
 import type { ChangeSet, WireRow } from "~/domain/rows";
+import type { SyncErrorKind as RefusalKind } from "~/domain/sync-refusal";
 
 // What the browser's sync layer needs from the server (the sync contract in
 // ADR 0006). The live app implements it over tRPC; tests implement it over
@@ -63,13 +64,7 @@ export type SyncTransport = {
  * - signedOut: the user is signed out or may no longer use Caishen;
  *   syncing stops and unsaved commands stay pending.
  */
-export type SyncErrorKind =
-  | "rejected"
-  | "conflict"
-  | "revertRefused"
-  | "staleClient"
-  | "noBudget"
-  | "signedOut";
+export type SyncErrorKind = RefusalKind | "signedOut";
 
 export class SyncError extends Error {
   constructor(

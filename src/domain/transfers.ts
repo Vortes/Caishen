@@ -25,6 +25,17 @@ export function settledBudget(budget: Budget): Budget {
   return copy;
 }
 
+export function indexTransfers(transactions: Transaction[]) {
+  const links = new Map<string, Transaction[]>();
+  for (const item of transactions) {
+    if (!item.linkedId || item.removed || !isTransfer(item)) continue;
+    const found = links.get(item.linkedId);
+    if (found) found.push(item);
+    else links.set(item.linkedId, [item]);
+  }
+  return links;
+}
+
 function linked(
   budget: Pick<Budget, "transactions">,
   linkedId: string,
@@ -32,13 +43,7 @@ function linked(
   if (!settled.has(budget)) return budget.transactions;
   let links = settled.get(budget);
   if (!links) {
-    links = new Map();
-    for (const item of budget.transactions) {
-      if (!item.linkedId) continue;
-      const found = links.get(item.linkedId);
-      if (found) found.push(item);
-      else links.set(item.linkedId, [item]);
-    }
+    links = indexTransfers(budget.transactions);
     settled.set(budget, links);
   }
   return links.get(linkedId) ?? [];
@@ -81,27 +86,44 @@ export function transferImportCommand(
   };
 }
 
-export function transferPayee(
+export function transferDirection(
   account: Account,
   other: Account,
   amount: number,
 ) {
   const sending = amount < 0 ? account : other;
   const receiving = amount < 0 ? other : account;
-  const payment = sending.kind === "cash" && receiving.kind === "credit";
-  return `${payment ? "Payment" : "Transfer"} ${amount < 0 ? "to" : "from"} ${other.name}`;
+  return {
+    sending,
+    receiving,
+    kind:
+      sending.kind === "cash" && receiving.kind === "credit"
+        ? "card-payment"
+        : "transfer",
+  } as const;
+}
+
+export function transferPayee(
+  account: Account,
+  other: Account,
+  amount: number,
+) {
+  const { kind } = transferDirection(account, other, amount);
+  return `${kind === "card-payment" ? "Payment" : "Transfer"} ${amount < 0 ? "to" : "from"} ${other.name}`;
 }
 
 export function registerPayee(budget: Budget, transaction: Transaction) {
   const counterpart = transferCounterparts(budget, transaction)[0];
-  const account = budget.accounts.find(
-    (item) => item.id === transaction.accountId,
-  );
-  const other = budget.accounts.find(
-    (item) => item.id === counterpart?.accountId,
-  );
-  if (account && other)
-    return transferPayee(account, other, transaction.amount);
+  if (counterpart) {
+    const account = budget.accounts.find(
+      (item) => item.id === transaction.accountId,
+    );
+    const other = budget.accounts.find(
+      (item) => item.id === counterpart.accountId,
+    );
+    if (account && other)
+      return transferPayee(account, other, transaction.amount);
+  }
   if (transaction.kind === "loan-payment") {
     const loan = budget.loans.find((item) =>
       item.payments.some((payment) => payment.id === transaction.linkedId),

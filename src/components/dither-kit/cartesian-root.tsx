@@ -1,28 +1,21 @@
 "use client";
 
-import {
-  Children,
-  type ComponentType,
-  isValidElement,
-  type ReactNode,
-} from "react";
+import type { ComponentType, ReactNode } from "react";
 import {
   type ChartConfig,
   ChartContext,
-  type ChartType,
   type Margins,
   useChartController,
 } from "./chart-context";
-import { CommonChartContext } from "./common-context";
+import {
+  type ChartRow,
+  CommonChartContext,
+  partitionChartChildren,
+} from "./common-context";
 import type { BloomInput } from "./dither-paint";
 import { cn } from "./lib";
 import type { StackType } from "./scales";
 import { useChartDimensions } from "./use-chart-dimensions";
-
-// `object` rather than `Record<string, unknown>`: interfaces don't get an
-// implicit index signature, so interface-typed rows failed to satisfy the
-// generic. Internal layers still index rows through their own Row type.
-type Row = object;
 
 const DEFAULT_MARGINS: Margins = {
   top: 10,
@@ -31,7 +24,7 @@ const DEFAULT_MARGINS: Margins = {
   left: 36,
 };
 
-export type CartesianChartProps<TData extends Row> = {
+export type CartesianChartProps<TData extends ChartRow> = {
   data: TData[];
   config: ChartConfig;
   children: ReactNode;
@@ -44,9 +37,6 @@ export type CartesianChartProps<TData extends Row> = {
   /** Set false for a decorative sparkline: keeps the hover lift but no scrub
    * crosshair / tooltip. */
   interactive?: boolean;
-  /** Controlled crosshair position (e.g. a committed point) — overrides the
-   * internal hover when set. */
-  markerIndex?: number | null;
   /** Parent-driven hover (e.g. the whole card/row) — lifts the fill. */
   hovered?: boolean;
   /** Glow on the dither fill. */
@@ -59,23 +49,7 @@ export type CartesianChartProps<TData extends Row> = {
   onSelectionChange?: (key: string | null) => void;
 };
 
-/** Which render layer a composed part targets — defaults to the front SVG. */
-function layerOf(node: ReactNode): "back" | "dom" | "svg" {
-  if (!isValidElement(node) || typeof node.type === "string") return "svg";
-  return (node.type as { chartLayer?: "back" | "dom" }).chartLayer ?? "svg";
-}
-
-/**
- * Shared root for the cartesian dither charts (area, line, bar). Owns the
- * measured size, the shared context, and pointer interaction; every visual is
- * composed as children. Back chrome (grid) sits behind the dither canvas; the
- * canvas paints the fill/line/bars + stars; front chrome (axes, dots) and DOM
- * legend/tooltip layer on top. `chartType` drives the scales/interaction and the
- * `Canvas` prop supplies the family's painter (continuous for area/line, bars for
- * bar) — so each chart ships only its own canvas.
- */
-export function CartesianRoot<TData extends Row>({
-  chartType,
+export function CartesianRoot<TData extends ChartRow>({
   Canvas,
   data,
   config,
@@ -83,52 +57,27 @@ export function CartesianRoot<TData extends Row>({
   stackType = "default",
   margins: marginsProp,
   className,
-  animate = true,
-  animationDuration = 900,
-  replayToken = 0,
   interactive = true,
-  markerIndex = null,
-  hovered = false,
-  bloom = "off",
-  bloomOnHover = false,
   onHoverChange,
-  defaultSelectedDataKey = null,
-  onSelectionChange,
+  ...options
 }: CartesianChartProps<TData> & {
-  chartType: ChartType;
   Canvas: ComponentType;
 }) {
   const { ref, size } = useChartDimensions<HTMLDivElement>();
   const margins = { ...DEFAULT_MARGINS, ...marginsProp };
 
   const ctx = useChartController({
-    chartType,
     // Safe: the controller only reads row[key] for the configured series keys.
     data: data as Record<string, unknown>[],
     config,
     stackType,
     dimensions: size,
     margins,
-    animate,
-    animationDuration,
-    replayToken,
-    markerIndex,
-    hovered,
-    bloom,
-    bloomOnHover,
-    defaultSelectedDataKey,
-    onSelectionChange,
+    ...options,
   });
 
-  const backChildren: ReactNode[] = [];
-  const svgChildren: ReactNode[] = [];
-  const domChildren: ReactNode[] = [];
-  Children.forEach(children, (child) => {
-    const layer = layerOf(child);
-    if (layer === "back") backChildren.push(child);
-    else if (layer === "dom") domChildren.push(child);
-    else svgChildren.push(child);
-  });
+  const { backChildren, svgChildren, domChildren } =
+    partitionChartChildren(children);
 
   const onMove = (clientX: number) => {
     const el = ref.current;

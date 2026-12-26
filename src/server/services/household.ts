@@ -133,6 +133,32 @@ export type OperationResult = {
 export const PARTNER_MAINTENANCE_MESSAGE =
   "This change also needs your partner’s plan, which is under maintenance. Try again in a few minutes.";
 
+async function bankConnections(db: Database, actorId: string) {
+  await migrateBankAccounts(db, actorId);
+  return withBankAccountSuccessors(
+    db,
+    db.bankConnection.findMany({
+      where: { clerkUserId: actorId },
+      select: {
+        id: true,
+        clerkUserId: true,
+        imports: true,
+        accountMappings: true,
+        bankAccounts: bankAccountRowsSelection,
+      },
+    }),
+  );
+}
+
+function checkedBankAccountRows(
+  connection: Awaited<ReturnType<typeof bankConnections>>[number],
+) {
+  const rows = readBankAccountRows(connection);
+  if (!rows && !decodeLegacyBankAccounts(connection))
+    throw connectionMaintenance();
+  return rows;
+}
+
 /**
  * An undo can remove an account or transaction a bank connection still
  * names: an account its bank account is linked to, or the transaction a
@@ -155,25 +181,9 @@ async function ensureBankReferencesKept(
   const accounts = removed("account");
   const transactions = removed("transaction");
   if (!accounts.size && !transactions.size) return;
-  await migrateBankAccounts(db, actorId);
-  const linked = (
-    await withBankAccountSuccessors(
-      db,
-      db.bankConnection.findMany({
-        where: { clerkUserId: actorId },
-        select: {
-          id: true,
-          clerkUserId: true,
-          imports: true,
-          accountMappings: true,
-          bankAccounts: bankAccountRowsSelection,
-        },
-      }),
-    )
-  ).some((connection) => {
-    const rows = readBankAccountRows(connection);
-    if (!rows && !decodeLegacyBankAccounts(connection))
-      throw connectionMaintenance();
+  const connections = await bankConnections(db, actorId);
+  const linked = connections.some((connection) => {
+    const rows = checkedBankAccountRows(connection);
     return Object.values(rows?.mappings ?? {}).some((mapping) =>
       accounts.has(mapping.accountId),
     );
@@ -233,25 +243,10 @@ async function commandChangeSet(
     return reverted.changeSet;
   }
   if (command.type === "account.reconcile") {
-    await migrateBankAccounts(db, actorId);
-    const connections = await withBankAccountSuccessors(
-      db,
-      db.bankConnection.findMany({
-        where: { clerkUserId: actorId },
-        select: {
-          id: true,
-          clerkUserId: true,
-          imports: true,
-          accountMappings: true,
-          bankAccounts: bankAccountRowsSelection,
-        },
-      }),
-    );
+    const connections = await bankConnections(db, actorId);
     const imports = readImportStates(household.rows, actorId);
     for (const connection of connections) {
-      const rows = readBankAccountRows(connection);
-      if (!rows && !decodeLegacyBankAccounts(connection))
-        throw connectionMaintenance();
+      const rows = checkedBankAccountRows(connection);
       const mappings = rows?.importMappings ?? {};
       if (
         !Object.values(mappings).some(
@@ -460,9 +455,8 @@ const isZodError = (error: unknown) =>
   error instanceof Error && error.name === "ZodError";
 
 /**
- * Writes one of the server's own operations (bank updates, imports,
- * joining, setup) at the household's next revision. Its change set comes
- * back filtered to the actor's browser.
+ * Writes a server operation at the household's next revision. Its change
+ * set comes back filtered to the actor's browser.
  */
 export async function writeServerOperation(
   db: Database,

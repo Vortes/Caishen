@@ -20,7 +20,6 @@ import {
 // transaction and is skipped when storage already holds its revision or a
 // newer one, so tabs never move it backward and need no leader.
 
-export { budgetDatabaseName, STORE_SCHEMA_VERSION } from "./stored-budget";
 const knownDatabases = new Set<string>();
 
 function userDatabaseNames(userId: string) {
@@ -36,21 +35,15 @@ function userDatabaseNames(userId: string) {
 export class IndexedDbPersistence implements Persistence {
   private closed = false;
 
-  private constructor(
-    private readonly db: IDBPDatabase<BudgetDatabase>,
-    private readonly build: string,
-  ) {
+  private constructor(private readonly db: IDBPDatabase<BudgetDatabase>) {
     // Another tab is deleting this database (sign-out): let it.
     db.addEventListener("versionchange", () => this.close());
   }
 
-  static async open(
-    userId: string,
-    build: string,
-  ): Promise<IndexedDbPersistence> {
+  static async open(userId: string): Promise<IndexedDbPersistence> {
     for (const name of userDatabaseNames(userId)) knownDatabases.add(name);
     const db = await openRows(userId);
-    return new IndexedDbPersistence(db, build);
+    return new IndexedDbPersistence(db);
   }
 
   async load(): Promise<StoredBudget | null> {
@@ -83,7 +76,6 @@ export class IndexedDbPersistence implements Persistence {
           {
             revision: commit.revision,
             storeSchemaVersion: STORE_SCHEMA_VERSION,
-            build: this.build,
           },
           "meta",
         ),
@@ -114,14 +106,11 @@ export class IndexedDbPersistence implements Persistence {
  * keeps one person's budget at a time. Falls back to memory where
  * IndexedDB is missing or refuses to open (some private windows).
  */
-export async function openPersistence(
-  userId: string,
-  build: string,
-): Promise<Persistence> {
+export async function openPersistence(userId: string): Promise<Persistence> {
   if (typeof indexedDB === "undefined") return new MemoryPersistence();
   try {
     await deleteStoredBudgets({ except: userId });
-    return await IndexedDbPersistence.open(userId, build);
+    return await IndexedDbPersistence.open(userId);
   } catch (error) {
     console.error(
       "Budget storage is unavailable; keeping rows in memory",

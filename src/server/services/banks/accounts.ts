@@ -1,10 +1,6 @@
-import { withBankAccountSuccessors } from "../bank-account-rows";
-/** Account identity and links: resolves provider identities, validates explicit account setup and recovery, and plans or applies conservative duplicate repairs. It preserves budget history while row writers enforce one live feed per budget account. */
-
 import {
   sameBankAccount,
   resolveBankAccountIdentity,
-  bankAccountNeedsRecovery,
   isBankAccountLive,
   bankRecoveryCandidates,
 } from "~/lib/bank-account-identity";
@@ -22,7 +18,7 @@ import {
 import { budgetMaintenance, connectionMaintenance } from "../stored-data";
 import {
   bankAccountRowsSelection,
-  readBankAccountRows,
+  withBankAccountSuccessors,
   lockBankConnections,
 } from "../bank-account-rows";
 import { readImportStates } from "../bank-import-rows";
@@ -68,28 +64,16 @@ import {
   type StoredConnection,
   readyConnection,
   bankInboxItems,
-  connectionMappings,
+  mappings as connectionMappings,
+  providerAccountProjection,
   readConnectionColumn,
   connectionMetadata,
 } from "./inbox";
-import { migrateBankAccounts } from "../bank-account-migration";
+import {
+  decodeLegacyBankAccounts,
+  migrateBankAccounts,
+} from "../bank-account-migration";
 import { bankClient as client } from "../bank-provider-events";
-
-function overlappingBankAccount(
-  incoming: Pick<ConnectionDetails, "institutionId" | "accounts">,
-  existing: Pick<ConnectionDetails, "institutionId" | "accounts">,
-) {
-  return incoming.accounts.find((account) =>
-    existing.accounts.some((saved) =>
-      sameBankAccount(
-        account,
-        saved,
-        incoming.institutionId,
-        existing.institutionId,
-      ),
-    ),
-  );
-}
 
 // Missing provider accounts retain their identity for display and duplicate checks.
 // Only a response from Plaid can make their balances current again.
@@ -98,20 +82,14 @@ function mergeAccountCatalog(
   reported: ConnectionDetails["accounts"],
   mappings: Mappings,
 ) {
-  const reportedIds = new Set(reported.map((account) => account.accountId));
-  return {
-    accounts: [
-      ...new Map(
-        [
-          ...previous.filter((account) => mappings[account.accountId]),
-          ...reported,
-        ].map((account) => [account.accountId, account]),
-      ).values(),
-    ],
-    unavailableAccountIds: Object.keys(mappings).filter(
-      (id) => !reportedIds.has(id),
-    ),
-  };
+  return [
+    ...new Map(
+      [
+        ...previous.filter((account) => mappings[account.accountId]),
+        ...reported,
+      ].map((account) => [account.accountId, account]),
+    ).values(),
+  ];
 }
 
 /** An automatic identity decision, recorded on the operation that made it. */
@@ -160,7 +138,7 @@ export function followAccountIdentities(
   return {
     mappings: next,
     decisions,
-    ...mergeAccountCatalog(previous, reported, next),
+    accounts: mergeAccountCatalog(previous, reported, next),
   };
 }
 
@@ -200,8 +178,6 @@ async function prepareDuplicateBankRepair(
   userId: string,
   selection: DuplicateRepairSelection,
 ) {
-  await migrateBankAccounts(db, userId);
-  selection = duplicateRepairSelectionSchema.parse(selection);
   const sameConnection = "connectionId" in selection ? selection : undefined;
   if (
     sameConnection &&
@@ -224,9 +200,24 @@ async function prepareDuplicateBankRepair(
     }),
   );
   const imports = readImportStates(opened.household.rows, userId);
+  // An unmigrated link on another connection can still own a duplicate.
+  const savedLinks = (connection: (typeof connections)[number]) => {
+    if (connection.bankAccounts.length) return connectionMappings(connection);
+    const legacy = decodeLegacyBankAccounts(connection);
+    if (!legacy) throw connectionMaintenance();
+    return legacy.links;
+  };
   const read = (id: string) => {
     const connection = connections.find((item) => item.id === id);
     if (!connection) throw new TRPCError({ code: "NOT_FOUND" });
+    // The plan hash needs persisted provider and link IDs.
+    if (
+      !connection.bankAccounts.length &&
+      Object.keys(savedLinks(connection)).length
+    )
+      throw new Error(
+        "Open the bank inbox to migrate saved account links, then preview the repair again.",
+      );
     return readyConnection(connection, imports);
   };
   const retired = read(
@@ -234,11 +225,10 @@ async function prepareDuplicateBankRepair(
       ? selection.connectionId
       : selection.retiredConnectionId,
   );
-  const replacement = read(
+  const replacement =
     "connectionId" in selection
-      ? selection.connectionId
-      : selection.replacementConnectionId,
-  );
+      ? retired
+      : read(selection.replacementConnectionId);
   if (
     !retired.state.institutionId ||
     retired.state.institutionId !== replacement.state.institutionId ||
@@ -360,7 +350,7 @@ async function prepareDuplicateBankRepair(
           ![retired.connection.id, replacement.connection.id].includes(
             connection.id,
           ) &&
-          Object.values(connectionMappings([connection])[0]!).some((saved) =>
+          Object.values(savedLinks(connection)).some((saved) =>
             [keep.id, remove.id].includes(saved.accountId),
           ),
       )
@@ -416,7 +406,7 @@ async function prepareDuplicateBankRepair(
     throw new Error(
       "Review outstanding bank activity before repairing these duplicates.",
     );
-  const importMappings = replacement.importMappings ?? replacement.mappings;
+  const { importMappings } = replacement;
   const reviewedImport = replacement.state.records.some(
     (record) =>
       removedIds.has(
@@ -576,7 +566,8 @@ export async function previewDuplicateBankRepair(
   userId: string,
   selection: DuplicateRepairSelection,
 ) {
-  return (await prepareDuplicateBankRepair(db, userId, selection)).plan;
+  const parsed = duplicateRepairSelectionSchema.parse(selection);
+  return (await prepareDuplicateBankRepair(db, userId, parsed)).plan;
 }
 
 export async function repairDuplicateBankAccounts(
@@ -587,9 +578,10 @@ export async function repairDuplicateBankAccounts(
     expectedPlanHash: string;
   },
 ): Promise<OperationResult> {
-  const { operationId, expectedPlanHash, ...selection } = input;
+  const { operationId, expectedPlanHash, ...requested } = input;
+  const selection = duplicateRepairSelectionSchema.parse(requested);
   const parsed = {
-    ...duplicateRepairSelectionSchema.parse(selection),
+    ...selection,
     ...z
       .object({
         operationId: z.string().uuid(),
@@ -656,16 +648,17 @@ export async function repairDuplicateBankAccounts(
         replacement.connection.id,
         ...successorRedirects.map((row) => row.connectionId),
       ]);
-      const currentConnections = await withBankAccountSuccessors(
-        tx,
-        tx.bankConnection.findMany({
-          where: {
-            clerkUserId: userId,
-            id: { in: [retired.connection.id, replacement.connection.id] },
-          },
-          include: { bankAccounts: bankAccountRowsSelection },
-        }),
-      );
+      const currentConnections = await tx.bankConnection.findMany({
+        where: {
+          clerkUserId: userId,
+          id: { in: [retired.connection.id, replacement.connection.id] },
+        },
+        select: {
+          id: true,
+          updatedAt: true,
+          bankAccounts: bankAccountRowsSelection,
+        },
+      });
       if (
         [retired, replacement].some(({ connection }) => {
           const current = currentConnections.find(
@@ -822,15 +815,14 @@ function runCommands(
   state: AccountingState,
   actorId: string,
   commands: Command[],
-  source: "user" | "agent" = "user",
 ) {
   const changeSets: ChangeSet[] = [];
   for (const command of commands) {
-    const result = executeWithChanges(state, actorId, command, source);
+    const result = executeWithChanges(state, actorId, command);
     state = result.book;
     changeSets.push(result.changeSet);
   }
-  return { state, changeSets };
+  return changeSets;
 }
 
 export async function setupBankAccounts(
@@ -923,25 +915,24 @@ export async function setupBankAccounts(
         where: { clerkUserId: userId },
       }),
     );
-    const allMappings = connectionMappings(connections);
-    const remainingMappings = allMappings.map((mapping) => ({ ...mapping }));
-    const details = connections.map((saved) => {
-      const parsed = readConnectionColumn(saved);
-      if (!parsed) throw connectionMaintenance();
-      return parsed;
+    const identities = connections.map((saved) => {
+      const projection = providerAccountProjection(saved);
+      if (!projection) throw connectionMaintenance();
+      const details = readConnectionColumn(saved, projection);
+      if (!details) throw connectionMaintenance();
+      return {
+        ...details,
+        status: saved.status,
+        accountMappings: projection.mappings,
+        unavailableAccountIds: projection.unavailableAccountIds,
+      };
     });
-    const identities = connections.map((saved, index) => ({
-      ...details[index]!,
-      status: saved.status,
-      accountMappings: allMappings[index]!,
-      unavailableAccountIds:
-        readBankAccountRows(saved)?.unavailableAccountIds ?? [],
-    }));
+    const allMappings = identities.map((identity) => identity.accountMappings);
+    const remainingMappings = allMappings.map((mapping) => ({ ...mapping }));
     const activeMappings = allMappings.map((saved, index) =>
       Object.fromEntries(
-        Object.entries(saved).filter(
-          ([providerId]) =>
-            !bankAccountNeedsRecovery(identities[index]!, providerId),
+        Object.entries(saved).filter(([providerId]) =>
+          isBankAccountLive(identities[index]!, providerId),
         ),
       ),
     );
@@ -963,6 +954,15 @@ export async function setupBankAccounts(
       ...budget.accounts.map((account) => [account.id, account.kind] as const),
       ...budget.loans.map((loan) => [loan.id, "loan"] as const),
     ]);
+    const openingMapping = (providerAccountId: string, accountId: string) => ({
+      accountId,
+      startDate: today,
+      openingSnapshot: openingSnapshot(
+        state.records,
+        providerAccountId,
+        state.reviews,
+      ),
+    });
     const accountIds: string[] = [];
     const commands: Command[] = [];
     for (const selected of input.accounts) {
@@ -996,9 +996,13 @@ export async function setupBankAccounts(
         );
       if (
         linkedAccounts.some((saved) =>
-          overlappingBankAccount(
-            { institutionId: state.institutionId, accounts: [provider] },
-            saved,
+          saved.accounts.some((account) =>
+            sameBankAccount(
+              provider,
+              account,
+              state.institutionId,
+              saved.institutionId,
+            ),
           ),
         )
       )
@@ -1030,7 +1034,7 @@ export async function setupBankAccounts(
       const sources = allMappings.flatMap((saved, index) =>
         Object.entries(saved).flatMap(([providerId, mapping]) =>
           mapping.accountId === selected.existingAccountId &&
-          bankAccountNeedsRecovery(identities[index]!, providerId)
+          !isBankAccountLive(identities[index]!, providerId)
             ? [{ index, providerId }]
             : [],
         ),
@@ -1049,7 +1053,7 @@ export async function setupBankAccounts(
           sources.some(
             ({ index }) =>
               !state.institutionId ||
-              details[index]!.institutionId !== state.institutionId,
+              identities[index]!.institutionId !== state.institutionId,
           )
         )
           throw new Error("Choose the matching account from the same bank.");
@@ -1094,15 +1098,10 @@ export async function setupBankAccounts(
           throw new Error(
             "Update your bank accounts and wait for the complete history before linking this existing account.",
           );
-        mappings[provider.accountId] = {
-          accountId: existing.id,
-          startDate: today,
-          openingSnapshot: openingSnapshot(
-            state.records,
-            provider.accountId,
-            state.reviews,
-          ),
-        };
+        mappings[provider.accountId] = openingMapping(
+          provider.accountId,
+          existing.id,
+        );
         for (const { index, providerId } of sources) {
           if (connections[index]!.id === connection.id) {
             delete mappings[providerId];
@@ -1159,25 +1158,21 @@ export async function setupBankAccounts(
           );
         if (selected.startDate && selected.startDate !== today)
           throw new Error("New loans start with today's confirmed balance.");
-        const loanId = `bank:${input.operationId}:${commandHash(provider.accountId).slice(0, 32)}`;
+        const commandId = `${input.operationId}:${commandHash(provider.accountId).slice(0, 32)}`;
+        const loanId = `bank:${commandId}`;
         commands.push({
           type: "loan.add",
-          id: `${input.operationId}:${commandHash(provider.accountId).slice(0, 32)}`,
+          id: commandId,
           loanId,
           categoryId: `${loanId}:payment`,
           name: selected.name,
           ...selected.loan,
           effectiveDate: today,
         });
-        mappings[provider.accountId] = {
-          accountId: loanId,
-          startDate: today,
-          openingSnapshot: openingSnapshot(
-            state.records,
-            provider.accountId,
-            state.reviews,
-          ),
-        };
+        mappings[provider.accountId] = openingMapping(
+          provider.accountId,
+          loanId,
+        );
         usedAccountIds.add(loanId);
         accountIds.push(loanId);
         continue;
@@ -1213,29 +1208,25 @@ export async function setupBankAccounts(
           throw new Error(
             "New bank accounts start with today's current balance.",
           );
-        accountId = `bank:${input.operationId}:${commandHash(provider.accountId).slice(0, 32)}`;
+        const commandId = `${input.operationId}:${commandHash(provider.accountId).slice(0, 32)}`;
+        accountId = `bank:${commandId}`;
         commands.push({
           type: "account.add",
-          id: `${input.operationId}:${commandHash(provider.accountId).slice(0, 32)}`,
+          id: commandId,
           accountId,
           name: selected.name,
           ...opening,
           date: today,
         });
-        mappings[provider.accountId] = {
+        mappings[provider.accountId] = openingMapping(
+          provider.accountId,
           accountId,
-          startDate: today,
-          openingSnapshot: openingSnapshot(
-            state.records,
-            provider.accountId,
-            state.reviews,
-          ),
-        };
+        );
       }
       usedAccountIds.add(accountId);
       accountIds.push(accountId);
     }
-    const { changeSets } = runCommands(ledger.state, userId, commands);
+    const changeSets = runCommands(ledger.state, userId, commands);
     const written = await writeServerOperation(db, opened, {
       actorId: userId,
       operationId: input.operationId,

@@ -8,6 +8,21 @@ export function calendarAt(instant: Date) {
   return { month, date: `${month}-01` };
 }
 
+export function nextMonth(month: string) {
+  const next = new Date(`${month}-15T12:00:00Z`);
+  next.setUTCMonth(next.getUTCMonth() + 1);
+  return next.toISOString().slice(0, 7);
+}
+
+export function bankDate() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
 const months = [
   "January",
   "February",
@@ -22,7 +37,7 @@ const months = [
   "November",
   "December",
 ];
-export const monthLabelPattern = new RegExp(`^(${months.join("|")}) \\d{4}$`);
+const monthLabelPattern = new RegExp(`^(${months.join("|")}) \\d{4}$`);
 
 export function monthNavigation(displayed: string, target: string) {
   if (

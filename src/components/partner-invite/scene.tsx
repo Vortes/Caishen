@@ -1,17 +1,18 @@
 "use client";
 
+import { Volume2, VolumeOff } from "lucide-react";
 import {
   useEffect,
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
+import { IconButton } from "~/components/ui/icon-button";
 import { BannerPlane } from "./banner-plane";
 import { CardFace } from "./card-face";
-import { FlatCard, useWebGL } from "./flat-card";
+import { FlatCard, Reveal, useWebGL } from "./flat-card";
 import { inviteConfig } from "./config";
 import {
   CARD,
@@ -36,14 +37,13 @@ import {
   endingTrack,
   useScore,
 } from "./score";
-import { SignActions } from "./sign-actions";
+import { SignActions, useSigning } from "./sign-actions";
 import { Sky, type SkyTime, type Veil, type Words } from "./sky";
 import type { Sound } from "./sound";
-import { ending, timeline } from "./timeline";
+import { bonding, ending, timeline } from "./timeline";
 import { THEIRS_BOX, type CardFrame } from "./torn-card";
 import { useFrame } from "./use-frame";
 import { usePeel } from "./use-peel";
-import { usePen } from "./use-pen";
 import { useSize } from "./use-size";
 import styles from "./lab.module.css";
 
@@ -53,7 +53,6 @@ export type Phase =
   "invite" | "arrive" | "sign" | "bond" | "take" | "taking" | "done";
 
 const hh = CARD.height / 2;
-const PEN_AREA = INVITE.pen.to;
 // What's in view before the stage has a size.
 const WHOLE_SCENE: View = { x: 0, y: 0, ...SCENE };
 
@@ -81,6 +80,27 @@ export function Scene(props: SceneProps) {
   return webgl ? <Flight {...props} /> : <FlatCard {...props} />;
 }
 
+export function SoundToggle({
+  soundOn,
+  chooseSound,
+}: {
+  soundOn: boolean;
+  chooseSound: (on: boolean) => void;
+}) {
+  return (
+    <div className={styles.mute}>
+      <IconButton
+        variant="secondary"
+        label={soundOn ? "Mute" : "Unmute"}
+        pressed={!soundOn}
+        onClick={() => chooseSound(!soundOn)}
+      >
+        {soundOn ? <Volume2 /> : <VolumeOff />}
+      </IconButton>
+    </div>
+  );
+}
+
 // The scene renders when what's on the page changes: a step, a stroke of
 // the pen, a pull on the peel, or one of the moments in `stageAt`. All that
 // moves in between is drawn on the frame loop from the `...At(now)`
@@ -94,7 +114,6 @@ function Flight({
   next,
   onSettled,
 }: SceneProps) {
-  const svg = useRef<SVGSVGElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const stageSize = useSize(stage);
   const fit = stageSize ? sceneFit(stageSize.width, stageSize.height) : null;
@@ -106,7 +125,6 @@ function Flight({
   // The step as last set, ahead of the page catching up with it.
   const latestPhase = useRef(phase);
   const [bondAt, setBondAt] = useState<number | null>(null);
-  const [signing, setSigning] = useState(false);
   // A picture of the sender's half, for the Partner mark.
   const [mark, setMark] = useState<string | null>(null);
   useEffect(() => {
@@ -120,25 +138,17 @@ function Flight({
     setPhase(latestPhase.current);
   };
 
-  const toCard = (event: ReactPointerEvent): Point => {
-    const matrix = svg.current!.getScreenCTM()!.inverse();
-    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(
-      matrix,
-    );
-    return { x: point.x - LANDING.x, y: point.y - LANDING.y };
-  };
+  const { svg, toCard, strokes, card, actions, warningId } = useSigning({
+    invitation,
+    sound,
+    onSign,
+    onSigned: () => go("bond"),
+  });
   const toHalf = (event: ReactPointerEvent): Point => {
     const at = toCard(event);
     return { x: at.x + inviteConfig.seal.overlap / 2, y: at.y };
   };
-  const pen = usePen({ toCard, sound });
   const sender = firstName(invitation.from);
-  const sign = async () => {
-    setSigning(true);
-    if (!onSign || (await onSign())) go("bond");
-    else setSigning(false);
-  };
-  const { strokes } = pen;
   const peel = usePeel({
     active: phase.name === "take",
     startedAt: phase.at,
@@ -241,7 +251,7 @@ function Flight({
       // the sheet lies flat in exactly the same place.
       landed:
         phase.name === "arrive" &&
-        span(arrivalProgress(elapsed).open, 0.94, 1) > 0,
+        arrivalProgress(elapsed).open > timeline.unfold.handoff,
       // The 3D sheet has faded in over the printed card.
       sheetUp:
         phase.name === "bond" &&
@@ -279,8 +289,7 @@ function Flight({
         : null;
     const kept = free?.keep ?? null;
     const pouring = kept && sinceTaken >= genie.at;
-    const stampedAt =
-      tearSeconds + timeline.bond.stamp * timeline.bond.duration;
+    const stampedAt = reducedMotion ? bonding.stampDelay : bonding.stampAt;
     return {
       tear: phase.name === "bond" ? progress.tear : 1,
       bond: phase.name === "bond" ? progress.bond : 1,
@@ -308,15 +317,18 @@ function Flight({
   // Heard: each step's timeline, played against the time the scene is
   // drawn at.
   const arrival = useMemo(() => arrivalTrack(), []);
-  const bonding = useMemo(() => bondTrack(reducedMotion), [reducedMotion]);
+  const bondScore = useMemo(() => bondTrack(reducedMotion), [reducedMotion]);
   const curling = useMemo(() => curlTrack(), []);
   const flung = thrown?.velocity ?? 0;
   const parting = useMemo(() => endingTrack(flung), [flung]);
   const play = useScore(sound);
   useEffect(() => sound?.sky(sky === "night"), [sound, sky]);
   useEffect(() => perf?.phase(phase.name), [phase.name]);
+  const notified = useRef(false);
   useEffect(() => {
-    if (moment.settled) onSettled?.();
+    if (!moment.settled || notified.current) return;
+    notified.current = true;
+    onSettled?.();
   }, [moment.settled, onSettled]);
 
   useFrame((now) => {
@@ -328,7 +340,7 @@ function Flight({
     if (phase.name === "taking" && (reducedMotion || sinceClouds >= gather))
       go("done");
     if (phase.name === "arrive") play(arrival, elapsed);
-    else if (phase.name === "bond") play(bonding, elapsed);
+    else if (phase.name === "bond") play(bondScore, elapsed);
     else if (phase.name === "take")
       play(peel.curling ? curling : null, elapsed);
     else if (takenAt !== null) play(parting, sinceTaken);
@@ -360,48 +372,27 @@ function Flight({
       </g>
     );
   } else if (phase.name === "sign") {
+    body = card;
+  } else if (phase.name === "bond" && !moment.sheetUp) {
+    // The printed card, until the 3D sheet has faded in over it.
     body = (
       <g transform={`translate(${LANDING.x} ${LANDING.y})`}>
-        <CardFace
-          invitation={invitation}
-          strokes={strokes}
-          hint={strokes.length === 0}
-        />
-        <rect
-          className={styles.signZone}
-          x={PEN_AREA.x}
-          y={PEN_AREA.y}
-          width={PEN_AREA.width}
-          height={PEN_AREA.height}
-          fill="transparent"
-          {...(signing ? {} : pen.handlers)}
-        />
+        <CardFace invitation={invitation} strokes={strokes} />
       </g>
     );
-  } else if (
-    phase.name !== "invite" &&
-    phase.name !== "taking" &&
-    (!moment.filing || !mark)
-  ) {
-    body =
-      phase.name === "bond" && !moment.sheetUp ? (
-        // The printed card, until the 3D sheet has faded in over it.
-        <g transform={`translate(${LANDING.x} ${LANDING.y})`}>
-          <CardFace invitation={invitation} strokes={strokes} />
-        </g>
-      ) : (
-        // The card itself is drawn in 3D; this is what the hand grabs.
-        <rect
-          // Only your half can be taken: from the seam to its outer edge.
-          x={LANDING.x - inviteConfig.seal.overlap / 2}
-          y={LANDING.y - hh}
-          width={CARD.width / 2}
-          height={CARD.height}
-          fill="transparent"
-          className={phase.name === "take" ? styles.draggable : undefined}
-          {...peel.handlers}
-        />
-      );
+  } else if (phase.name === "take") {
+    // Only your half can be taken: from the seam to its outer edge.
+    body = (
+      <rect
+        x={LANDING.x - inviteConfig.seal.overlap / 2}
+        y={LANDING.y - hh}
+        width={CARD.width / 2}
+        height={CARD.height}
+        fill="transparent"
+        className={styles.draggable}
+        {...peel.handlers}
+      />
+    );
   }
 
   return (
@@ -411,19 +402,9 @@ function Flight({
       data-night={sky === "night" || undefined}
     >
       {moment.revealed && (
-        <div
-          className={styles.next}
-          style={
-            {
-              "--arrive-delay": `${timeline.reveal.at * partSeconds}s`,
-              "--arrive-duration": `${timeline.reveal.duration}s`,
-            } as CSSProperties
-          }
-        >
-          {next}
-        </div>
+        <Reveal delay={timeline.reveal.at * partSeconds}>{next}</Reveal>
       )}
-      {!(reducedMotion && moment.revealed) && !moment.settled && (
+      {!moment.settled && (
         <Sky
           still={reducedMotion}
           time={sky}
@@ -453,6 +434,7 @@ function Flight({
         // Gone once the onboarding is up, so it takes the pointer.
         style={phase.name === "done" ? { display: "none" } : undefined}
         role="img"
+        aria-describedby={phase.name === "sign" ? warningId : undefined}
         aria-label={
           phase.name === "invite"
             ? `${sender} sent you something`
@@ -462,8 +444,7 @@ function Flight({
         {phase.name === "invite" && (
           // Waiting in the sky: a tap anywhere catches the plane.
           <rect
-            width={SCENE.width}
-            height={SCENE.height}
+            {...view}
             fill="transparent"
             onClick={caught}
             className={styles.catch}
@@ -495,14 +476,7 @@ function Flight({
       {/* Nothing to undo, clear, or sign until there's ink; the card's own
           "sign here" asks for it first. */}
       {phase.name === "sign" && strokes.length > 0 && stageSize && fit && (
-        <SignActions
-          stage={stageSize}
-          fit={fit}
-          signing={signing}
-          onUndo={pen.undo}
-          onClear={pen.clear}
-          onSign={() => void sign()}
-        />
+        <SignActions stage={stageSize} fit={fit} {...actions} />
       )}
     </div>
   );

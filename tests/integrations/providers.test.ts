@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { plaidReceivedRedirectUri } from "../../src/components/banks/plaid-link-session";
 
 import { createPlaidClient } from "../../src/server/integrations/plaid";
 import {
@@ -52,6 +53,10 @@ void test("Plaid sync buffers all pages and restarts from original cursor after 
       return Response.json(
         page({
           added: [raw("stale")],
+          modified: [raw("stale-modified")],
+          removed: [
+            { transaction_id: "stale-removed", account_id: "checking" },
+          ],
           accounts: [rawAccount("discarded", 999)],
           next_cursor: "page-2",
           has_more: true,
@@ -93,8 +98,14 @@ void test("Plaid sync buffers all pages and restarts from original cursor after 
     result.added.map((transaction) => transaction.providerTransactionId),
     ["final-1"],
   );
-  assert.equal(result.modified[0]!.providerTransactionId, "final-2");
-  assert.equal(result.removed[0]!.providerTransactionId, "removed-1");
+  assert.deepEqual(
+    result.modified.map((item) => item.providerTransactionId),
+    ["final-2"],
+  );
+  assert.deepEqual(
+    result.removed.map((item) => item.providerTransactionId),
+    ["removed-1"],
+  );
   assert.equal(result.nextCursor, "done");
   assert.deepEqual(
     result.accounts.map((account) => [
@@ -185,7 +196,7 @@ void test("Plaid OAuth sends the registered redirect for initial and update Link
       clientId: "id",
       secret: "secret",
       environment: "production",
-      redirectUri: "https://caishen.example/plaid/oauth",
+      redirectUri: "https://caishen.example/banks/oauth",
     },
     async (url, init) => {
       assert.equal(url, "https://production.plaid.com/link/token/create");
@@ -202,9 +213,11 @@ void test("Plaid OAuth sends the registered redirect for initial and update Link
   await plaid.createLinkToken("alice", "private-access-token");
   assert.equal(
     requests[0]!.redirect_uri,
-    "https://caishen.example/plaid/oauth",
+    "https://caishen.example/banks/oauth",
   );
   assert.equal(requests[1]!.redirect_uri, requests[0]!.redirect_uri);
+  const received = `${String(requests[0]!.redirect_uri)}?oauth_state_id=resume`;
+  assert.equal(plaidReceivedRedirectUri(received), received);
   assert.deepEqual(requests[0]!.products, ["transactions"]);
   assert.equal(requests[0]!.access_token, undefined);
   assert.equal(requests[1]!.products, undefined);
@@ -220,11 +233,11 @@ void test("Plaid rejects unsupported OAuth redirects and allows sandbox HTTP onl
   };
   for (const redirectUri of [
     undefined,
-    "/plaid/oauth",
-    "http://caishen.example/plaid/oauth",
-    "https://caishen.example/plaid/oauth?next=/budget",
-    "https://caishen.example/plaid/oauth#fragment",
-    "https://user:password@caishen.example/plaid/oauth",
+    "/banks/oauth",
+    "http://caishen.example/banks/oauth",
+    "https://caishen.example/banks/oauth?next=/budget",
+    "https://caishen.example/banks/oauth#fragment",
+    "https://user:password@caishen.example/banks/oauth",
   ])
     assert.throws(
       () => createPlaidClient({ ...config, redirectUri }),
@@ -235,14 +248,14 @@ void test("Plaid rejects unsupported OAuth redirects and allows sandbox HTTP onl
       createPlaidClient({
         ...config,
         environment: "sandbox",
-        redirectUri: "http://caishen.example/plaid/oauth",
+        redirectUri: "http://caishen.example/banks/oauth",
       }),
     /PLAID_REDIRECT_URI/,
   );
   for (const redirectUri of [
-    "http://localhost:3000/plaid/oauth",
-    "http://127.0.0.1:3000/plaid/oauth",
-    "http://[::1]:3000/plaid/oauth",
+    "http://localhost:3000/banks/oauth",
+    "http://127.0.0.1:3000/banks/oauth",
+    "http://[::1]:3000/banks/oauth",
   ])
     assert.doesNotThrow(() =>
       createPlaidClient({ ...config, environment: "sandbox", redirectUri }),
@@ -331,8 +344,15 @@ void test("Plaid account details preserve cached currency balances and exclude u
 });
 
 void test("provider response reader enforces streaming byte limits and JSON validity", async () => {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('"' + "x".repeat(50)));
+      controller.enqueue(new TextEncoder().encode("x".repeat(49) + '"'));
+      controller.close();
+    },
+  });
   await assert.rejects(
-    readJsonResponse(new Response("x".repeat(101)), "test", 100),
+    readJsonResponse(new Response(body), "test", 100),
     /too much data/,
   );
   await assert.rejects(

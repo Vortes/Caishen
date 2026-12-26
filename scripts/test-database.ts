@@ -1,4 +1,4 @@
-import { run, withTestPostgres } from "../src/server/dev/test-postgres";
+import { runNodeTests } from "./run-node-tests";
 
 const usage = `Usage: npm run test:db [-- <node --test arguments>]
 
@@ -13,42 +13,20 @@ Each test file gets a database of its own, copied from the template
 Arguments after -- go to \`node --test\`. Name test files to run only those:
 
   npm run test:db -- tests/database/budget.test.ts
-  npm run test:db -- --test-name-pattern="settling up"`;
+  npm run test:db -- --test-name-pattern="rejecting a settlement"`;
 
 const allTests = "tests/database/*.test.ts";
 
-async function main() {
-  const args = process.argv.slice(2);
-  if (args.includes("--help") || args.includes("-h")) {
-    console.log(usage);
-    return;
-  }
+await runNodeTests(usage, (args, templateUrl) => {
   const namesTests = args.some((arg) => arg.endsWith(".test.ts"));
-  process.exitCode = await withTestPostgres((templateUrl) =>
-    run(
-      process.execPath,
-      [
-        "--import",
-        "tsx",
-        "--import",
-        "./tests/change-set-oracle.ts",
-        "--import",
-        "./tests/database/setup.ts",
-        "--test",
-        ...args,
-        ...(namesTests ? [] : [allTests]),
-      ],
-      {
-        TEST_DATABASE_TEMPLATE_URL: templateUrl,
-        // The tests supply the settings they exercise; the app's own
-        // required settings are not part of a database test.
-        SKIP_ENV_VALIDATION: "1",
-      },
-    ),
-  );
-}
-
-main().catch((failure: unknown) => {
-  console.error(failure instanceof Error ? failure.message : failure);
-  process.exitCode = 1;
+  return {
+    args: [
+      "--import",
+      "./tests/database/setup.ts",
+      "--test",
+      ...args,
+      ...(namesTests ? [] : [allTests]),
+    ],
+    env: { TEST_DATABASE_TEMPLATE_URL: templateUrl },
+  };
 });

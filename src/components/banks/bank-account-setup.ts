@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { readAmount } from "~/components/budget/amount";
 import type { State } from "~/components/budget/types";
+import { settledSyncError } from "~/components/sync/trpc-transport";
 import type { ExecuteResult } from "~/components/sync/transport";
 import { api } from "~/trpc/react";
+import type { Mappings } from "~/server/services/banks/inbox";
+import type { LoanDraft } from "./loan-setup-fields";
 import {
   bankRecoveryCandidates,
-  bankAccountNeedsRecovery,
   isBankAccountLive,
 } from "~/lib/bank-account-identity";
 
@@ -17,27 +19,41 @@ type Connection = State["connections"][number];
 export type BankSetupState = Pick<State, "connections" | "view">;
 
 /**
- * Sends an operation only the server can apply behind the budget's pending
- * changes (the app shell's budget client). `send` gets the revision to
- * check against. Resolves once saved; rejects with the reason the server
- * refused it.
+ * The shell queues the operation behind pending changes and retries an
+ * unknown outcome. Direct callers can also reject on transport failure.
  */
 export type ServerRunner = (
   operationId: string,
   send: (expectedRevision: number) => Promise<ExecuteResult>,
   summary: string,
 ) => Promise<void>;
+
+const holdOpen = () => () => undefined;
+
+// Onboarding and the OAuth return page have no shell history or outbox.
+export function directBankOptions(
+  utils: ReturnType<typeof api.useUtils>,
+  month: string,
+  state: State | undefined,
+) {
+  const runOnServer: ServerRunner = async (_id, send) => {
+    const current = await utils.client.budget.state.query({ month });
+    await send(current.revision);
+  };
+  return {
+    state: state ?? { connections: [], view: null, services: [] },
+    readConnections: () => utils.budget.state.getData({ month })?.connections,
+    holdOpen,
+    runOnServer,
+  };
+}
+
 type BankAccount = Connection["accounts"][number];
-type AccountMapping = { accountId: string; startDate: string };
-type AccountDraft = {
+type AccountDraft = LoanDraft & {
   selected: boolean;
   name: string;
   existingAccountId: string;
   startDate: string;
-  loanBalance: string;
-  annualRate: string;
-  minimumPayment: string;
-  variable: boolean;
 };
 
 type LoanTerms = {
@@ -81,26 +97,8 @@ function loanTerms(
 // A bank balance or an APR: digits with up to two decimal places.
 const twoPlaces = /^\d+(?:\.\d{1,2})?$/;
 
-export function bankAccountMappings(value: unknown) {
-  const mappings = new Map<string, AccountMapping>();
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    return mappings;
-  const entries: [string, unknown][] = Object.entries(value);
-  for (const [key, mapping] of entries) {
-    if (
-      mapping &&
-      typeof mapping === "object" &&
-      "accountId" in mapping &&
-      typeof mapping.accountId === "string" &&
-      "startDate" in mapping &&
-      typeof mapping.startDate === "string"
-    )
-      mappings.set(key, {
-        accountId: mapping.accountId,
-        startDate: mapping.startDate,
-      });
-  }
-  return mappings;
+export function bankAccountMappings(value: Mappings) {
+  return new Map(Object.entries(value));
 }
 
 export function accountSetupType(
@@ -150,7 +148,6 @@ const hasRefreshed = (refresh: Refresh) =>
   refresh.status === "done" || (refresh.status !== "idle" && refresh.refreshed);
 
 // Reuses the update from Link, or updates on mount when opening setup later.
-// One operation id per set of choices keeps retries from adding accounts twice.
 export function useBankAccountSetupForm({
   state,
   connection,
@@ -167,13 +164,7 @@ export function useBankAccountSetupForm({
   const utils = api.useUtils();
   const save = api.budget.setupBankAccounts.useMutation();
   const sync = api.budget.sync.useMutation();
-  const initialMappings = bankAccountMappings(connection.accountMappings);
-  const identities = state.connections.map((item) => ({
-    ...item,
-    accountMappings: Object.fromEntries(
-      bankAccountMappings(item.accountMappings),
-    ),
-  }));
+  const mappings = bankAccountMappings(connection.accountMappings);
   const budgetAccountKinds = new Map([
     ...(state.view?.budget.accounts ?? []).map(
       (account) => [account.id, account.kind] as const,
@@ -182,39 +173,41 @@ export function useBankAccountSetupForm({
       (loan) => [loan.id, "loan"] as const,
     ),
   ]);
-  const recoveryAccounts = (account: BankAccount, exact = false) => [
-    ...new Set(
-      bankRecoveryCandidates(
-        account,
-        connection.institutionId,
-        identities,
-        budgetAccountKinds,
-      )
-        .filter((candidate) => !exact || candidate.exact)
-        .map((candidate) => candidate.accountId),
-    ),
-  ];
-  const recoveryAccountIds = new Set(
-    identities.flatMap((item) =>
-      Object.entries(item.accountMappings)
-        .filter(([providerId]) => bankAccountNeedsRecovery(item, providerId))
-        .map(([, mapping]) => mapping.accountId),
-    ),
-  );
+  const choices = connection.accounts.map((account) => {
+    const candidates = bankRecoveryCandidates(
+      account,
+      connection.institutionId,
+      state.connections,
+      budgetAccountKinds,
+    );
+    return {
+      account,
+      recoveryIds: new Set(candidates.map((candidate) => candidate.accountId)),
+      exactId: candidates.find((candidate) => candidate.exact)?.accountId,
+    };
+  });
+  const recoveryAccountIds = new Set<string>();
+  const mappedAccountIds = new Set<string>();
+  for (const item of state.connections) {
+    for (const [providerId, mapping] of Object.entries<Mappings[string]>(
+      item.accountMappings,
+    )) {
+      const ids = isBankAccountLive(item, providerId)
+        ? mappedAccountIds
+        : recoveryAccountIds;
+      ids.add(mapping.accountId);
+    }
+  }
   const [drafts, setDrafts] = useState<Record<string, AccountDraft>>(() =>
     Object.fromEntries(
-      connection.accounts.map((account) => [
+      choices.map(({ account, exactId }) => [
         account.accountId,
         {
           selected:
-            !initialMappings.has(account.accountId) &&
+            !mappings.has(account.accountId) &&
             Boolean(accountSetupType(account).kind),
           name: account.name.trim().slice(0, 120),
-          existingAccountId:
-            recoveryAccounts(account, true).length === 1 &&
-            recoveryAccounts(account).length === 1
-              ? recoveryAccounts(account, true)[0]!
-              : "",
+          existingAccountId: exactId ?? "",
           startDate: "",
           loanBalance: account.currentBalance?.toString() ?? "",
           annualRate: "",
@@ -224,7 +217,6 @@ export function useBankAccountSetupForm({
       ]),
     ),
   );
-  const [operationId, setOperationId] = useState(() => crypto.randomUUID());
   const [refresh, setRefresh] = useState<Refresh>({
     status: updated ? "done" : "idle",
   });
@@ -233,10 +225,7 @@ export function useBankAccountSetupForm({
   // click or a timer firing in the same tick can't start another.
   const activity = useRef<"refreshing" | "saving" | null>(null);
   const attemptedUpdate = useRef(false);
-  const submittedAccounts = useRef<
-    Parameters<typeof save.mutateAsync>[0]["accounts"] | null
-  >(null);
-  const mappings = bankAccountMappings(connection.accountMappings);
+  const uncertain = useRef<{ input: string; operationId: string } | null>(null);
   const synchronizedAccountIds = new Set(connection.synchronizedAccountIds);
   const ready = [
     "INITIAL_UPDATE_COMPLETE",
@@ -283,45 +272,27 @@ export function useBankAccountSetupForm({
   }, [updated, updateBank]);
 
   function change(accountId: string, next: Partial<AccountDraft>) {
-    setDrafts((previous) => ({
-      ...previous,
-      [accountId]: {
-        selected: false,
-        name: "",
-        existingAccountId: "",
-        startDate: "",
-        loanBalance: "",
-        annualRate: "",
-        minimumPayment: "",
-        variable: false,
-        ...previous[accountId],
-        ...next,
-      },
-    }));
+    setDrafts((previous) => {
+      const draft = previous[accountId];
+      return draft
+        ? { ...previous, [accountId]: { ...draft, ...next } }
+        : previous;
+    });
     setSubmission((previous) => {
       if (previous.status !== "failed") return previous;
       const fields = { ...previous.fields };
       delete fields[accountId];
       return { status: "failed", error: "", fields };
     });
-    submittedAccounts.current = null;
-    setOperationId(crypto.randomUUID());
   }
 
-  const mappedAccountIds = new Set(
-    identities.flatMap((item) =>
-      Object.entries(item.accountMappings)
-        .filter(([providerId]) => !bankAccountNeedsRecovery(item, providerId))
-        .map(([, mapping]) => mapping.accountId),
-    ),
-  );
   const synchronized = (account: BankAccount) =>
     isBankAccountLive(connection, account.accountId) &&
     (account.type === "loan"
       ? ready
       : synchronizedAccountIds.has(account.accountId));
-  const selected = connection.accounts.filter(
-    (account) =>
+  const selected = choices.filter(
+    ({ account }) =>
       !mappings.has(account.accountId) &&
       synchronized(account) &&
       accountSetupType(account).kind &&
@@ -347,7 +318,7 @@ export function useBankAccountSetupForm({
     return () => window.clearTimeout(timer);
   }, [preparingAccounts, ready, refreshed, submitting, updating, updateBank]);
 
-  const rows = connection.accounts.map((account) => {
+  const rows = choices.map(({ account, recoveryIds }) => {
     const type = accountSetupType(account);
     const mapping = mappings.get(account.accountId);
     const selectedElsewhere = new Set(
@@ -364,7 +335,7 @@ export function useBankAccountSetupForm({
       recovery: recoveryAccountIds.has(
         drafts[account.accountId]?.existingAccountId ?? "",
       ),
-      requiresExisting: recoveryAccounts(account).length > 0,
+      requiresExisting: recoveryIds.size > 0,
       // The budget account a bank account was already added as.
       addedAs: mapping
         ? ((account.type === "loan"
@@ -384,8 +355,7 @@ export function useBankAccountSetupForm({
         )?.filter(
           (existing) =>
             existing.kind === type.kind &&
-            (!recoveryAccounts(account).length ||
-              recoveryAccounts(account).includes(existing.id)) &&
+            (!recoveryIds.size || recoveryIds.has(existing.id)) &&
             !mappedAccountIds.has(existing.id) &&
             !selectedElsewhere.has(existing.id),
         ) ?? [],
@@ -397,9 +367,9 @@ export function useBankAccountSetupForm({
     const errors: Record<string, string> = {};
     // A new loan's terms as checked here are the ones sent.
     const loans = new Map<string, LoanTerms>();
-    for (const account of selected) {
+    for (const { account, recoveryIds } of selected) {
       const draft = drafts[account.accountId]!;
-      if (recoveryAccounts(account).length && !draft.existingAccountId)
+      if (recoveryIds.size && !draft.existingAccountId)
         errors[account.accountId] =
           "Choose the existing budget account for this bank account.";
       if (!draft.name.trim() || draft.name.trim().length > 120)
@@ -447,7 +417,7 @@ export function useBankAccountSetupForm({
     setSubmission({ status: "saving" });
     let outcome: Submit = { status: "idle" };
     try {
-      submittedAccounts.current ??= selected.map((account) => {
+      const accounts = selected.map(({ account }) => {
         const draft = drafts[account.accountId]!;
         return {
           providerAccountId: account.accountId,
@@ -470,25 +440,35 @@ export function useBankAccountSetupForm({
               : {}),
         };
       });
-      const accounts = submittedAccounts.current;
-      const send = (expectedRevision: number) =>
-        save.mutateAsync({
-          connectionId: connection.id,
-          operationId,
-          expectedRevision,
-          accounts,
-        });
+      // Direct setup has no outbox. Replay a lost answer only for the
+      // same submission, including balances, even after a revision refresh.
+      const input = JSON.stringify([connection.id, accounts]);
+      const operationId =
+        uncertain.current?.input === input
+          ? uncertain.current.operationId
+          : crypto.randomUUID();
+      const send = async (expectedRevision: number) => {
+        try {
+          return await save.mutateAsync({
+            connectionId: connection.id,
+            operationId,
+            expectedRevision,
+            accounts,
+          });
+        } catch (error) {
+          uncertain.current = settledSyncError(error)
+            ? null
+            : { input, operationId };
+          throw error;
+        }
+      };
       await runOnServer(
         operationId,
         send,
         `Added ${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}`,
       );
-      await utils.budget.invalidate();
-      onSaved(accounts.length);
+      uncertain.current = null;
     } catch (failure) {
-      // The budget client only gives up on a save the server refused.
-      submittedAccounts.current = null;
-      setOperationId(crypto.randomUUID());
       outcome = {
         status: "failed",
         error:
@@ -497,11 +477,16 @@ export function useBankAccountSetupForm({
             : "Your accounts couldn’t be added. Try again.",
         fields: {},
       };
+    }
+    try {
       await utils.budget.invalidate();
+    } catch (error) {
+      console.error("Couldn’t refresh the budget after bank setup", error);
     } finally {
       activity.current = null;
       setSubmission(outcome);
     }
+    if (outcome.status === "idle") onSaved(selected.length);
   };
 
   // Why the form can't save yet, when the bank's data isn't ready for it.

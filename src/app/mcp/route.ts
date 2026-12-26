@@ -22,15 +22,16 @@ const initializeSchema = z.object({
 });
 
 function refuse(status: 401 | 403, origin: string, description: string) {
+  const error = status === 401 ? "invalid_token" : "insufficient_scope";
   return Response.json(
     {
-      error: status === 401 ? "invalid_token" : "insufficient_scope",
+      error,
       error_description: description,
     },
     {
       status,
       headers: {
-        "WWW-Authenticate": `Bearer error="${status === 401 ? "invalid_token" : "insufficient_scope"}", error_description="${description}", resource_metadata="${resourceMetadataUrl(origin)}"`,
+        "WWW-Authenticate": `Bearer error="${error}", error_description="${description}", resource_metadata="${resourceMetadataUrl(origin)}"`,
       },
     },
   );
@@ -58,7 +59,7 @@ async function assistantName(request: NextRequest, clientId: string) {
     const document: unknown = await fetch(clientId, {
       signal: AbortSignal.timeout(3000),
     })
-      .then((response) => response.json() as Promise<unknown>)
+      .then((response) => (response.ok ? response.json() : null))
       .catch(() => null);
     const metadata = clientMetadataSchema.safeParse(document);
     if (metadata.success) return metadata.data.client_name;

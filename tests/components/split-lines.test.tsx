@@ -4,11 +4,10 @@ import type { Command } from "~/domain/engine";
 import {
   findToast,
   findTransactionRow,
+  openTransaction,
   renderShell,
   transactionRow,
 } from "./shell-harness";
-
-// Splitting a transaction across categories in the register's editor.
 
 const categories: Command[] = [
   {
@@ -24,14 +23,6 @@ const categories: Command[] = [
     name: "Household",
   },
 ];
-async function newTransaction(shell: Awaited<ReturnType<typeof renderShell>>) {
-  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
-  await shell.user.click(
-    screen.getByRole("button", { name: "Add transaction" }),
-  );
-  await shell.user.keyboard("{Escape}");
-  return within(screen.getByRole("form", { name: "New transaction" }));
-}
 
 async function choose(
   shell: Awaited<ReturnType<typeof renderShell>>,
@@ -45,7 +36,7 @@ async function choose(
 
 test("a Costco receipt splits across Groceries and Household, and the register shows Split (2)", async () => {
   const shell = await renderShell({ seedCommands: categories });
-  const form = await newTransaction(shell);
+  const form = within(await openTransaction(shell.user));
   await shell.user.type(
     form.getByLabelText("Payee", { exact: true }),
     "Costco",
@@ -116,7 +107,7 @@ const costcoSplit: Command = {
 
 test("Split sits beside New category, one arrow above the first category, and Enter takes it", async () => {
   const shell = await renderShell({ seedCommands: categories });
-  const form = await newTransaction(shell);
+  const form = within(await openTransaction(shell.user));
   const field = form.getByRole("combobox", { name: "Category" });
   await shell.user.click(field);
   await shell.user.keyboard("{ArrowUp}");
@@ -251,7 +242,7 @@ test("a split that leaves part of the amount unsplit doesn't save, and Add line 
 
 test("a split's own Share stays in its row, grayed out, since each line carries its share", async () => {
   const shell = await renderShell({ seedCommands: categories });
-  const form = await newTransaction(shell);
+  const form = within(await openTransaction(shell.user));
   await shell.user.click(form.getByRole("combobox", { name: "Category" }));
   await shell.user.click(screen.getByRole("option", { name: "Split" }));
   const share = form.getByRole("button", { name: "Share On each line" });

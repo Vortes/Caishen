@@ -1,4 +1,6 @@
+import { isBankTokenKey } from "../token-crypto";
 import { validatePlaidRedirectUri } from "./plaid";
+import { clerkSigningSecret, isCronSecret } from "./validation";
 
 export interface IntegrationServiceStatus {
   name: string;
@@ -13,12 +15,17 @@ export function integrationStatus(
     name: string,
     required: string[],
     ready: string,
+    valid = true,
   ): IntegrationServiceStatus => {
     const missing = required.filter((key) => !environment[key]?.trim());
     return {
       name,
-      status: missing.length ? "not configured" : "configured",
-      detail: missing.length ? `Missing ${missing.join(", ")}.` : ready,
+      status: missing.length || !valid ? "not configured" : "configured",
+      detail: missing.length
+        ? `Missing ${missing.join(", ")}.`
+        : valid
+          ? ready
+          : `Invalid ${required.join(", ")}.`,
     };
   };
   const plaid = describe(
@@ -62,7 +69,7 @@ export function integrationStatus(
   }
   if (
     environment.BANK_TOKEN_ENCRYPTION_KEY &&
-    !/^[a-f0-9]{64}$/i.test(environment.BANK_TOKEN_ENCRYPTION_KEY)
+    !isBankTokenKey(environment.BANK_TOKEN_ENCRYPTION_KEY)
   ) {
     plaid.status = "not configured";
     plaid.detail =
@@ -73,6 +80,7 @@ export function integrationStatus(
       "Clerk profile sync",
       ["CLERK_WEBHOOK_SIGNING_SECRET"],
       "Signed webhook handling is configured. Register user.created, user.updated, and user.deleted at /api/webhooks/clerk in Clerk; first authenticated requests also create local identity records.",
+      Boolean(clerkSigningSecret(environment.CLERK_WEBHOOK_SIGNING_SECRET)),
     ),
     plaid,
     describe(
@@ -84,6 +92,7 @@ export function integrationStatus(
       "Hosted daily updates",
       ["CRON_SECRET"],
       "Cron authentication is configured. A deployed scheduler must invoke the protected endpoint independently of your computer.",
+      isCronSecret(environment.CRON_SECRET),
     ),
   ];
 }

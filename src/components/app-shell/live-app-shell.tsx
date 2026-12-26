@@ -36,6 +36,7 @@ import {
   importReviewCommand,
   type BankImport,
 } from "~/components/transactions/import-draft";
+import type { TransactionUpsert } from "~/components/transactions/transaction-draft";
 import { transactionActions } from "~/components/transactions/transaction-actions";
 import {
   BudgetClientProvider,
@@ -91,12 +92,8 @@ import { BudgetLoadError } from "~/components/entry/load-error";
 
 type Overview = RouterOutputs["budget"]["overview"];
 
-// The signed-in budget, kept in this browser by the budget client (ADR 0006):
-// stored rows show at once, every change applies on screen as it's made and
-// saves in the background, and undo covers this browser load. Moving money,
-// editing Assigned, adding category groups and categories, editing targets,
-// reviewing and editing transactions, reconciling accounts, and connecting
-// banks use the same command path.
+// Stored rows appear immediately. Undo history lasts for this browser load
+// (ADR 0006).
 export function LiveAppShell({
   signedInAtLaunch = false,
 }: {
@@ -351,6 +348,14 @@ type Notice = {
   actionId?: string;
 };
 
+type ReviewFailure = { payee: string; message: string };
+
+function reviewFailure(action: string, failures: ReviewFailure[]) {
+  const payees = failures.map((item) => item.payee).join(", ");
+  const reasons = new Set(failures.map((item) => item.message));
+  return `Couldn’t ${action} ${payees}. ${[...reasons].join(" ")}`;
+}
+
 const noImports: Overview["imports"] = [];
 const noConnections: Overview["connections"] = [];
 const noServices: Overview["services"] = [];
@@ -473,14 +478,19 @@ function LiveWorkspace({
       setNotice({ id: crypto.randomUUID(), tone, message, actionId }),
     [],
   );
-  // Refusals a form shows next to its fields, by operation id.
-  const shownInPlace = useRef(new Set<string>());
+  // The store sends a refusal notice synchronously after settlement, except
+  // for dependent changes. Suppress the duplicate only for that turn.
+  const handledRefusals = useRef(new Set<string>());
+  const suppressRefusal = (operationId: string) => {
+    handledRefusals.current.add(operationId);
+    queueMicrotask(() => handledRefusals.current.delete(operationId));
+  };
   // The server refused a change: it's gone from the screen, so say why.
   useEffect(
     () =>
       client.store.onNotice((event) => {
         if (event.kind !== "refused") return;
-        if (!shownInPlace.current.delete(event.operationId))
+        if (!handledRefusals.current.has(event.operationId))
           notify(event.message, "attention");
       }),
     [client, notify],
@@ -505,12 +515,7 @@ function LiveWorkspace({
   // Sends an operation only the server can apply, behind any pending
   // changes. Nothing changes on screen until the server has it. A form that
   // waits for it shows a refusal itself.
-  const runOnServer = (
-    operationId: string,
-    send: Parameters<ServerRunner>[1],
-    summary: string,
-    options: { inPlace?: boolean } = {},
-  ) =>
+  const runOnServer: ServerRunner = (operationId, send, summary) =>
     new Promise<void>((resolve, reject) => {
       const result = client.runOnServer(
         operationId,
@@ -518,15 +523,15 @@ function LiveWorkspace({
           serverOperation(() => send(baseRevision), renewSession),
         {
           summary,
-          onSettled: (settled) =>
-            settled.ok ? resolve() : reject(new Error(settled.message)),
+          onSettled: (settled) => {
+            if (settled.ok) return resolve();
+            suppressRefusal(operationId);
+            reject(new Error(settled.message));
+          },
         },
       );
       if (!result.ok) reject(new Error(result.message));
-      else if (options.inPlace) shownInPlace.current.add(operationId);
     });
-  const runInForm: ServerRunner = (operationId, send, summary) =>
-    runOnServer(operationId, send, summary, { inPlace: true });
 
   const [openPopovers, setOpenPopovers] = useState(0);
   const holdOpen = useCallback(() => {
@@ -534,68 +539,73 @@ function LiveWorkspace({
     return () => setOpenPopovers((count) => count - 1);
   }, []);
   const banks = useBankConnections({
+    readConnections: () => utils.budget.overview.getData()?.connections,
     state: { services, connections, view },
     notify,
     holdOpen,
-    runOnServer: runInForm,
+    runOnServer,
   });
 
-  const moveMoney: MoveMoney = {
-    move: (command, summary) => run(command, summary),
-    holdOpen,
-  };
+  const moveMoney: MoveMoney = { move: run, holdOpen };
   const categoryAdder: CategoryAdder = { send: run, holdOpen };
-  const targetEditing: TargetEditing = { save: moveMoney.move, holdOpen };
+  const targetEditing: TargetEditing = { save: run, holdOpen };
   const assignMoney: AssignMoney = {
     assign: run,
     alert: (text) => notify(text, "attention"),
     holdOpen,
   };
-  const count = (ids: string[]) =>
-    `${ids.length} ${ids.length === 1 ? "transaction" : "transactions"}`;
+  const count = (items: readonly unknown[]) =>
+    `${items.length} ${items.length === 1 ? "transaction" : "transactions"}`;
+
+  const reviewBatch = (
+    action: "enter" | "unmatch" | "reject" | "remove",
+    size: number,
+    summary: string,
+    actionId: string,
+  ) => {
+    let remaining = size;
+    const failures: ReviewFailure[] = [];
+    const settled = (payee: string, result: Settled) => {
+      if (!result.ok) failures.push({ payee, message: result.message });
+      if (--remaining !== 0) return;
+      if (failures.length)
+        notify(
+          reviewFailure(action === "remove" ? "delete" : action, failures),
+          "attention",
+        );
+      else notify(summary, "neutral", actionId);
+      if (action === "reject" || action === "remove")
+        void utils.budget.overview.invalidate();
+    };
+    return (
+      operationId: string,
+      payee: string,
+      submit: (onSettled: (result: Settled) => void) => RunResult,
+    ) => {
+      const queued = submit((result) => {
+        if (!result.ok) suppressRefusal(operationId);
+        settled(payee, result);
+      });
+      if (!queued.ok) settled(payee, { ...queued, kind: "local" });
+    };
+  };
   // Enters pending bank activity as transactions of its own: what's waiting
   // in the register, or what was matched with a recorded card payment.
   const enterImports = (items: BankImport[], review: "enter" | "unmatch") => {
     const actionId = newId();
-    const transactions = count(items.map(importRowId));
+    const transactions = count(items);
     // Matched bank activity was never a row, so its payee names nothing
     // the register showed.
     const summary =
       review === "unmatch"
         ? `Unmatched ${transactions}`
         : `Entered ${items.length === 1 ? items[0]!.payee : transactions}`;
-    let remaining = items.length;
-    const failures: { payee: string; message: string }[] = [];
-    const settled = (payee: string, result: Settled) => {
-      if (!result.ok) failures.push({ payee, message: result.message });
-      if (--remaining !== 0) return;
-      if (failures.length)
-        notify(
-          `Couldn’t ${review} ${failures.map((item) => item.payee).join(", ")}. ${[...new Set(failures.map((item) => item.message))].join(" ")}`,
-          "attention",
-        );
-      else notify(summary, "neutral", actionId);
-    };
+    const queue = reviewBatch(review, items.length, summary, actionId);
     for (const item of items) {
       const command = importReviewCommand(view, item);
-      const result = previewImport(
-        item,
-        command,
-        summary,
-        (result) => {
-          if (result.ok) shownInPlace.current.delete(command.id);
-          settled(item.payee, result);
-        },
-        review,
-        actionId,
+      queue(command.id, item.payee, (onSettled) =>
+        previewImport(item, command, summary, onSettled, review, actionId),
       );
-      if (result.ok) shownInPlace.current.add(command.id);
-      else
-        settled(item.payee, {
-          ok: false,
-          kind: "local",
-          message: result.message,
-        });
     }
   };
   const unmatchSelection = (transactionIds: string[]) => {
@@ -661,85 +671,58 @@ function LiveWorkspace({
                 },
               ]
             : [];
-      let remaining = selectedImports.length + commands.length;
-      const failures: { payee: string; message: string }[] = [];
-      const settled = (payee: string, result: Settled) => {
-        if (!result.ok) failures.push({ payee, message: result.message });
-        if (--remaining !== 0) return;
-        if (failures.length)
-          notify(
-            `Couldn’t ${action === "remove" ? "delete" : "reject"} ${failures.map((item) => item.payee).join(", ")}. ${[...new Set(failures.map((item) => item.message))].join(" ")}`,
-            "attention",
-          );
-        else notify(summary, "neutral", actionId);
-        void utils.budget.overview.invalidate();
-      };
+      const queue = reviewBatch(
+        action,
+        selectedImports.length + commands.length,
+        summary,
+        actionId,
+      );
       for (const command of commands) {
         const affected =
           command.type === "transaction.remove"
             ? recorded.find((item) => item.id === command.transactionId)!.payee
             : count(recordedIds);
-        const result = client.run(command, {
-          summary,
-          action: actionId,
-          onSettled: (result) => {
-            if (result.ok) shownInPlace.current.delete(command.id);
-            settled(affected, result);
-          },
-        });
-        if (result.ok) shownInPlace.current.add(command.id);
-        else
-          settled(affected, {
-            ok: false,
-            kind: "local",
-            message: result.message,
-          });
+        queue(command.id, affected, (onSettled) =>
+          client.run(command, { summary, action: actionId, onSettled }),
+        );
       }
       for (const item of selectedImports) {
         const operationId = newId();
         const decidedAt = new Date().toISOString();
-        const result = client.runChange(
-          (rows) => ({
-            ...rejectImportChange(
-              rows,
-              client.store.userId,
-              item.connectionId,
-              item.logicalId,
-              item.fingerprint,
-              decidedAt,
-            ),
-            operationId,
-          }),
-          {
-            summary,
-            action: actionId,
-            send: (expectedRevision) =>
-              serverOperation(
-                () =>
-                  trpc.budget.resolveImport.mutate({
-                    connectionId: item.connectionId,
-                    logicalId: item.logicalId,
-                    expectedFingerprint: item.fingerprint,
-                    expectedRevision,
-                    operationId,
-                    decidedAt,
-                    ignore: true,
-                  }),
-                renewSession,
+        queue(operationId, item.payee, (onSettled) =>
+          client.runChange(
+            (rows) => ({
+              ...rejectImportChange(
+                rows,
+                client.store.userId,
+                item.connectionId,
+                item.logicalId,
+                item.fingerprint,
+                decidedAt,
               ),
-            onSettled: (result) => {
-              if (result.ok) shownInPlace.current.delete(operationId);
-              settled(item.payee, result);
+              operationId,
+            }),
+            {
+              summary,
+              action: actionId,
+              send: (expectedRevision) =>
+                serverOperation(
+                  () =>
+                    trpc.budget.resolveImport.mutate({
+                      connectionId: item.connectionId,
+                      logicalId: item.logicalId,
+                      expectedFingerprint: item.fingerprint,
+                      expectedRevision,
+                      operationId,
+                      decidedAt,
+                      ignore: true,
+                    }),
+                  renewSession,
+                ),
+              onSettled,
             },
-          },
+          ),
         );
-        if (result.ok) shownInPlace.current.add(operationId);
-        else
-          settled(item.payee, {
-            ok: false,
-            kind: "local",
-            message: result.message,
-          });
       }
       return;
     }
@@ -748,7 +731,11 @@ function LiveWorkspace({
       return;
     }
     if (recordedIds.length) {
-      run(approveCommand(recordedIds), `Marked ${count(recordedIds)} reviewed`);
+      const error = run(
+        approveCommand(recordedIds),
+        `Marked ${count(recordedIds)} reviewed`,
+      );
+      if (error) notify(error, "attention");
     }
     for (const item of selectedImports) {
       const command = importReviewCommand(view, item);
@@ -772,45 +759,14 @@ function LiveWorkspace({
     remove: (ids) => reviewSelection(ids, "remove"),
     unmatch: unmatchSelection,
   };
-  const saveImportedTransaction = async (
-    item: (typeof imports)[number],
-    command: Command,
-    summary: string,
-    inPlace = false,
-  ) => {
-    await new Promise<void>((resolve, reject) => {
-      const result = client.run(command, {
-        summary,
-        send: (expectedRevision) =>
-          serverOperation(
-            () =>
-              trpc.budget.resolveImport.mutate({
-                connectionId: item.connectionId,
-                logicalId: item.logicalId,
-                expectedFingerprint: item.fingerprint,
-                expectedRevision,
-                command,
-              }),
-            renewSession,
-          ),
-        onSettled: (result) =>
-          result.ok ? resolve() : reject(new Error(result.message)),
-      });
-      if (!result.ok) reject(new Error(result.message));
-      else if (inPlace) shownInPlace.current.add(command.id);
-    });
-    await utils.budget.overview.invalidate();
-  };
   const previewImport = (
     item: BankImport,
-    command: Command,
+    command: TransactionUpsert,
     summary: string,
     onSettled: (result: Settled) => void,
     review?: "approve" | "enter" | "unmatch",
     action?: string,
   ): RunResult => {
-    if (command.type !== "transaction.upsert")
-      return { ok: false, message: "This bank operation cannot be previewed." };
     const result = client.run(command, {
       summary,
       action,
@@ -848,29 +804,22 @@ function LiveWorkspace({
       run(command, summary, (saved) => {
         if (!saved) refused?.();
       }),
-    saveImport: (item, command, summary, refused) => {
-      if (command.type === "transaction.upsert")
-        return message(
-          previewImport(item, command, summary, (settled) => {
-            if (settled.ok) notify(summary, "neutral", command.id);
-            else refused?.();
-          }),
-        );
-      saveImportedTransaction(item, command, summary).then(
-        () => notify(summary, "neutral", command.id),
-        () => refused?.(),
-      );
-      return null;
-    },
+    saveImport: (item, command, summary, refused) =>
+      message(
+        previewImport(item, command, summary, (settled) => {
+          if (settled.ok) notify(summary, "neutral", command.id);
+          else refused?.();
+        }),
+      ),
     saveSelection: (changes, action, refused) => {
       const queuedIds: string[] = [];
-      const failures: { payee: string; message: string }[] = [];
+      const failures: ReviewFailure[] = [];
       let remaining = changes.length;
       for (const { rowIds, imported, command, summary } of changes) {
-        shownInPlace.current.add(command.id);
         const settled = (result: Settled) => {
           remaining--;
           if (!result.ok) {
+            suppressRefusal(command.id);
             failures.push({
               payee:
                 ("payee" in command ? command.payee : undefined) ??
@@ -878,27 +827,18 @@ function LiveWorkspace({
               message: result.message,
             });
             rowIds.forEach(refused);
+            notify(reviewFailure(action, failures), "attention");
+          } else if (remaining === 0 && !failures.length)
             notify(
-              `Couldn’t ${action} ${failures.map((item) => item.payee).join(", ")}. ${[...new Set(failures.map((item) => item.message))].join(" ")}`,
-              "attention",
+              `${action === "share" ? "Shared" : "Categorized"} ${count(queuedIds)}`,
+              "neutral",
+              command.id,
             );
-          } else {
-            shownInPlace.current.delete(command.id);
-            if (remaining === 0 && !failures.length)
-              notify(
-                `${action === "share" ? "Shared" : "Categorized"} ${count(queuedIds)}`,
-                "neutral",
-                command.id,
-              );
-          }
         };
         const result = imported
           ? previewImport(imported, command, summary, settled)
           : client.run(command, { summary, onSettled: settled });
-        if (!result.ok) {
-          shownInPlace.current.delete(command.id);
-          return { queuedIds, error: result.message };
-        }
+        if (!result.ok) return { queuedIds, error: result.message };
         queuedIds.push(...rowIds);
       }
       return { queuedIds };
@@ -940,7 +880,7 @@ function LiveWorkspace({
             categoryAdder={categoryAdder}
             transactionSaver={transactionSaver}
             targetEditing={targetEditing}
-            reconciling={{ reconcile: moveMoney.move, holdOpen }}
+            reconciling={{ reconcile: run, holdOpen }}
             renameBudget={(name) =>
               run(
                 { type: "settings.update", id: newId(), name },
@@ -1095,7 +1035,7 @@ export function SignIn() {
 
 function Status({ icon, children }: { icon: ReactNode; children: ReactNode }) {
   return (
-    <div className={styles.root} data-theme="dark" data-tint="neutral">
+    <div className={styles.root} data-theme="dark">
       <div className={styles.empty} role="status">
         {icon}
         <p>{children}</p>

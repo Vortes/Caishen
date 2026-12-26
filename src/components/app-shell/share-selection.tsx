@@ -2,7 +2,7 @@
 
 import { UsersIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { isFullShare } from "~/domain/counterparty";
+import { isFullShare, spendingCategory } from "~/domain/counterparty";
 import {
   shareForAmount,
   type ShareChoice,
@@ -12,7 +12,9 @@ import { Field, FormError } from "~/components/ui/field";
 import { Popover } from "~/components/ui/popover";
 import { SearchList } from "~/components/ui/search-list";
 import { money, type Transaction } from "./model";
-import { ShareChoices, useShareParties } from "./share-field";
+import { usePeople } from "./people";
+import { ShareChoices } from "./share-field";
+import { useHoldOpen } from "./use-hold-open";
 import { useTransactionEntry } from "./transaction-entry";
 import styles from "./transaction-review.module.css";
 import barStyles from "~/components/ui/action-bar.module.css";
@@ -28,7 +30,7 @@ export function ShareSelection({
 }) {
   const entry = useTransactionEntry();
   const { holdOpen } = entry;
-  const { who } = useShareParties();
+  const { nameOf } = usePeople();
   const categoryInput = useRef<HTMLInputElement>(null);
   const confirmButton = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -36,21 +38,17 @@ export function ShareSelection({
   const [choice, setChoice] = useState<ShareChoice | null>(null);
   const [categoryId, setCategoryId] = useState("");
   const [error, setError] = useState("");
-  useEffect(() => (open ? holdOpen() : undefined), [open, holdOpen]);
+  useHoldOpen(open, holdOpen);
+  const split = new Set(
+    entry.view.budget.transactions
+      .filter((item) => item.lines?.length)
+      .map((item) => item.id),
+  );
   const eligible = selected.filter(
-    (row) =>
-      row.actions.share === "edit" &&
-      !entry.view.budget.transactions.some(
-        (item) => item.id === row.id && Boolean(item.lines?.length),
-      ),
+    (row) => row.actions.share === "edit" && !split.has(row.id),
   );
   const options = entry.view.categories
-    .filter(
-      (category) =>
-        !category.pairedAccountId &&
-        !category.pairedLoanId &&
-        !category.counterpartyAccountId,
-    )
+    .filter(spendingCategory)
     .map((category) => ({ value: category.id, label: category.name }));
   const needsCategory =
     choice &&
@@ -143,7 +141,7 @@ export function ShareSelection({
               >
                 <strong>
                   {choice.share
-                    ? `Share with ${who(choice.share)}`
+                    ? `Share with ${nameOf(choice.share.accountId)}`
                     : "Keep these just yours"}
                 </strong>
                 <p className={styles.shareSummary}>

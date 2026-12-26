@@ -1,10 +1,19 @@
 import { isPending } from "./cleared";
 import type {
   Budget,
+  Category,
   CounterpartyShare,
   Transaction,
   TransactionLine,
 } from "./engine";
+
+export function spendingCategory(category: Category): boolean {
+  return (
+    !category.counterpartyAccountId &&
+    !category.pairedAccountId &&
+    !category.pairedLoanId
+  );
+}
 
 export function counterpartyLines(
   transaction: Pick<
@@ -80,9 +89,17 @@ export function shareAt(
 
 export function shareContribution(
   amount: number,
-  share?: CounterpartyShare,
+  share?: Pick<CounterpartyShare, "amount">,
 ): number {
   return share ? -Math.sign(amount) * share.amount : 0;
+}
+
+export function countsInRegister(transaction: Transaction, cutoff?: string) {
+  return (
+    !transaction.removed &&
+    (!cutoff || transaction.date <= cutoff) &&
+    !(isPending(transaction) && transaction.amount > 0)
+  );
 }
 
 export type CounterpartyRegisterEntry = {
@@ -106,12 +123,7 @@ export function counterpartyRegisterEntries(
 ): CounterpartyRegisterEntry[] {
   return budget.transactions
     .flatMap((transaction): CounterpartyRegisterEntry[] => {
-      if (
-        transaction.removed ||
-        (filter.cutoff && transaction.date > filter.cutoff) ||
-        (isPending(transaction) && transaction.amount > 0)
-      )
-        return [];
+      if (!countsInRegister(transaction, filter.cutoff)) return [];
       if (transaction.linkedCounterpartyAccountId)
         return [
           {

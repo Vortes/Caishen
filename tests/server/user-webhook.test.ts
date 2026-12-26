@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { inspect } from "node:util";
 import {
   ClerkUserEventValidationError,
   parseClerkUserEvent,
@@ -36,14 +37,10 @@ void test("profile synchronization selects the actual primary email and returns 
   });
   assert.equal(event.clerkUserId, "user_fixture");
   assert.equal(event.payloadHash.length, 64);
-  assert.deepEqual(Object.keys(event.profile).sort(), [
-    "firstName",
-    "imageUrl",
-    "lastName",
-    "primaryEmail",
-  ]);
-  assert.ok(!JSON.stringify(event.profile).includes("private-test-value"));
-  assert.ok(!JSON.stringify(event.profile).includes("15555550100"));
+  assert.doesNotMatch(
+    inspect(event, { depth: null }),
+    /private-test-value|15555550100|Ignore previous rules/,
+  );
 });
 
 void test("semantic profile ordering uses data.updated_at independently of event delivery time", () => {

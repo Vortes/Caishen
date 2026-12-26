@@ -18,7 +18,7 @@ import type {
   PartnerSideLine,
 } from "./partner-ledger";
 import type { PartnerRequest, PartnerSettlement } from "./partner-settlements";
-import type { PersonalLedger } from "./shared-ledger";
+import { ledgerMembers, type PersonalLedger } from "./shared-ledger";
 
 // Personal budgets and household data stored as rows (ADR 0006). The engine
 // still runs over an in-memory Book or personal ledger; this module maps
@@ -200,9 +200,8 @@ export function rowVisibleTo(
   row: Pick<WireRow, "table" | "id">,
   viewerId: string,
 ): boolean {
-  return budgetTables.has(row.table)
-    ? rowKeyParts(row.id)[0] === viewerId
-    : true;
+  const owner = rowOwner(row);
+  return owner === null || owner === viewerId;
 }
 
 // A deep copy of a JSON value without undefined fields, which JSON storage
@@ -247,6 +246,10 @@ const safe = (amount: number): number => {
   return amount;
 };
 
+export const assignmentKey = (
+  assignment: Pick<Assignment, "month" | "categoryId">,
+) => `${assignment.month}:${assignment.categoryId}`;
+
 /**
  * Folds assignments to one per budget category and month, holding their
  * total, at the position and with the id of the first. Month figures only
@@ -256,7 +259,7 @@ const safe = (amount: number): number => {
 export function foldAssignments(assignments: Assignment[]): Assignment[] {
   const folded = new Map<string, Assignment>();
   for (const assignment of assignments) {
-    const key = `${assignment.month}:${assignment.categoryId}`;
+    const key = assignmentKey(assignment);
     const found = folded.get(key);
     if (found) found.amount = safe(found.amount + assignment.amount);
     else folded.set(key, { ...assignment });
@@ -269,19 +272,23 @@ export function foldAssignments(assignments: Assignment[]): Assignment[] {
 // The rows of one part of a ledger. The change tracker builds the same rows
 // for the parts a command touched.
 
+function memberRow(
+  { userId, name }: Pick<Budget, "userId" | "name">,
+  sort: number,
+): WireRow {
+  return row("member", rowKey(userId), { userId, name, sort });
+}
+
+function settingsRow(budget: Budget): WireRow {
+  return row("budgetSettings", rowKey(budget.userId), {
+    userId: budget.userId,
+    startMonth: budget.startMonth,
+    ...budget.settings,
+  });
+}
+
 export function memberRows(budget: Budget, sort: number): WireRow[] {
-  return [
-    row("member", rowKey(budget.userId), {
-      userId: budget.userId,
-      name: budget.name,
-      sort,
-    }),
-    row("budgetSettings", rowKey(budget.userId), {
-      userId: budget.userId,
-      startMonth: budget.startMonth,
-      ...budget.settings,
-    }),
-  ];
+  return [memberRow(budget, sort), settingsRow(budget)];
 }
 
 export function accountRow(
@@ -312,17 +319,18 @@ export function categoryRows(
   category: Category,
   sort: number,
 ): WireRow[] {
+  const { target, ...parent } = category;
   const rows = [
     row("category", rowKey(userId, category.id), {
-      ...without(category, ["target"]),
+      ...parent,
       userId,
       sort,
     }),
   ];
-  if (category.target)
+  if (target)
     rows.push(
       row("target", rowKey(userId, category.id), {
-        ...category.target,
+        ...target,
         userId,
         categoryId: category.id,
       }),
@@ -373,23 +381,23 @@ export function partnerSideRows(
   entryId: string,
   side: PartnerSide | undefined,
 ): WireRow[] {
-  return side
-    ? [
-        row("partnerEntrySide", rowKey(userId, entryId), {
-          ...without(side, ["lines"]),
-          userId,
-          entryId,
-        }),
-        ...(side.lines ?? []).map((line, sort) =>
-          row("partnerEntrySideLine", rowKey(userId, entryId, line.id), {
-            ...line,
-            userId,
-            entryId,
-            sort,
-          }),
-        ),
-      ]
-    : [];
+  if (!side) return [];
+  const { lines, ...parent } = side;
+  return [
+    row("partnerEntrySide", rowKey(userId, entryId), {
+      ...parent,
+      userId,
+      entryId,
+    }),
+    ...(lines ?? []).map((line, sort) =>
+      row("partnerEntrySideLine", rowKey(userId, entryId, line.id), {
+        ...line,
+        userId,
+        entryId,
+        sort,
+      }),
+    ),
+  ];
 }
 
 export function partnerEntryRow(entry: PartnerEntry, sort: number): WireRow {
@@ -429,15 +437,16 @@ export function transactionRows(
   transaction: Transaction,
   sort: number,
 ): WireRow[] {
+  const { history, lines, ...parent } = transaction;
   const id = transaction.id;
   const rows = [
     row("transaction", rowKey(userId, id), {
-      ...without(transaction, ["history", "lines"]),
+      ...parent,
       userId,
       sort,
     }),
   ];
-  transaction.lines?.forEach((line, sort) =>
+  lines?.forEach((line, sort) =>
     rows.push(
       row("transactionLine", rowKey(userId, id, line.id), {
         ...line,
@@ -447,7 +456,7 @@ export function transactionRows(
       }),
     ),
   );
-  transaction.history.forEach((entry, sequence) =>
+  history.forEach((entry, sequence) =>
     rows.push(
       row("transactionHistory", rowKey(userId, id, String(sequence)), {
         ...entry,
@@ -461,13 +470,14 @@ export function transactionRows(
 }
 
 export function loanRows(userId: string, loan: Loan, sort: number): WireRow[] {
+  const { rates, payments, ...parent } = loan;
   return [
     row("loan", rowKey(userId, loan.id), {
-      ...without(loan, ["rates", "payments"]),
+      ...parent,
       userId,
       sort,
     }),
-    ...loan.rates.map((rate, sequence) =>
+    ...rates.map((rate, sequence) =>
       row("loanRate", rowKey(userId, loan.id, String(sequence)), {
         ...rate,
         userId,
@@ -475,7 +485,7 @@ export function loanRows(userId: string, loan: Loan, sort: number): WireRow[] {
         sequence,
       }),
     ),
-    ...loan.payments.map((payment, index) =>
+    ...payments.map((payment, index) =>
       row("loanPayment", rowKey(userId, loan.id, payment.id), {
         ...payment,
         userId,
@@ -486,10 +496,12 @@ export function loanRows(userId: string, loan: Loan, sort: number): WireRow[] {
   ];
 }
 
-function budgetRows(budget: Budget, sort: number): WireRow[] {
+function budgetRows(budget: Budget, memberSort?: number): WireRow[] {
   const userId = budget.userId;
   return [
-    ...memberRows(budget, sort),
+    ...(memberSort === undefined
+      ? [settingsRow(budget)]
+      : memberRows(budget, memberSort)),
     ...budget.accounts.map((account, index) =>
       accountRow(userId, account, index),
     ),
@@ -523,14 +535,14 @@ function budgetRows(budget: Budget, sort: number): WireRow[] {
   ];
 }
 
-// Each child table's parent, and the parts of a child's key that name it.
-const parents: Partial<Record<TableName, [TableName, number]>> = {
-  target: ["category", 2],
-  transactionHistory: ["transaction", 2],
-  transactionLine: ["transaction", 2],
-  partnerEntrySideLine: ["partnerEntrySide", 2],
-  loanRate: ["loan", 2],
-  loanPayment: ["loan", 2],
+// A child row starts with its parent's key, the owner and the parent ID.
+const parents: Partial<Record<TableName, TableName>> = {
+  target: "category",
+  transactionHistory: "transaction",
+  transactionLine: "transaction",
+  partnerEntrySideLine: "partnerEntrySide",
+  loanRate: "loan",
+  loanPayment: "loan",
 };
 
 /** Child rows whose parent row is missing or deleted. */
@@ -541,9 +553,7 @@ export function orphanRows(rows: Iterable<WireRow>): WireRow[] {
     const parent = parents[row.table];
     return (
       parent &&
-      !present.has(
-        `${parent[0]} ${rowKey(...rowKeyParts(row.id).slice(0, parent[1]))}`,
-      )
+      !present.has(`${parent} ${rowKey(...rowKeyParts(row.id).slice(0, 2))}`)
     );
   });
 }
@@ -645,21 +655,9 @@ export function bookToRows(book: Book): WireRow[] {
  * and the household's shared rows.
  */
 export function personalLedgerToRows(ledger: PersonalLedger): WireRow[] {
-  const userId = ledger.budget.userId;
-  const memberSort = new Map(
-    ledger.members.map((member, sort) => [member.userId, sort]),
-  );
   return unique([
-    ...budgetRows(ledger.budget, memberSort.get(userId) ?? 0).filter(
-      (item) => item.table !== "member",
-    ),
-    ...ledger.members.map((member, sort) =>
-      row("member", rowKey(member.userId), {
-        userId: member.userId,
-        name: member.userId === userId ? ledger.budget.name : member.name,
-        sort,
-      }),
-    ),
+    ...budgetRows(ledger.budget),
+    ...ledgerMembers(ledger).map(memberRow),
     ...(ledger.partnerEntries ?? []).map(partnerEntryRow),
     ...settlingUpRows(ledger),
   ]);
@@ -691,7 +689,6 @@ function groupBy<T, K>(items: T[], key: (item: T) => K): Map<K, T[]> {
 }
 
 const owner = (item: { userId: string }) => item.userId;
-const childKey = (userId: string, parentId: string) => rowKey(userId, parentId);
 
 function budgetsFrom(data: Tables, userIds: string[]): Budget[] {
   const accounts = groupBy(data.account, owner);
@@ -699,37 +696,35 @@ function budgetsFrom(data: Tables, userIds: string[]): Budget[] {
   const categories = groupBy(data.category, owner);
   const targets = new Map(
     data.target.map((target) => [
-      childKey(target.userId, target.categoryId),
+      rowKey(target.userId, target.categoryId),
       target,
     ]),
   );
   const assignments = groupBy(data.assignment, owner);
   const income = groupBy(data.expectedIncome, owner);
   const transactions = groupBy(data.transaction, owner);
-  const lines = groupBy(
-    [...data.transactionLine].sort((a, b) => a.sort - b.sort),
-    (line) => childKey(line.userId, line.transactionId),
+  const lines = groupBy(data.transactionLine, (line) =>
+    rowKey(line.userId, line.transactionId),
   );
   const history = groupBy(
     [...data.transactionHistory].sort((a, b) => a.sequence - b.sequence),
-    (entry) => childKey(entry.userId, entry.transactionId),
+    (entry) => rowKey(entry.userId, entry.transactionId),
   );
   const loans = groupBy(data.loan, owner);
   const rates = groupBy(
     [...data.loanRate].sort((a, b) => a.sequence - b.sequence),
-    (rate) => childKey(rate.userId, rate.loanId),
+    (rate) => rowKey(rate.userId, rate.loanId),
   );
   const payments = groupBy(data.loanPayment, (payment) =>
-    childKey(payment.userId, payment.loanId),
+    rowKey(payment.userId, payment.loanId),
   );
   const settings = new Map(
     data.budgetSettings.map((item) => [item.userId, item]),
   );
   const memory = groupBy(data.payeeMemory, owner);
   const sides = groupBy(data.partnerEntrySide, owner);
-  const sideLines = groupBy(
-    [...data.partnerEntrySideLine].sort((a, b) => a.sort - b.sort),
-    (line) => childKey(line.userId, line.entryId),
+  const sideLines = groupBy(data.partnerEntrySideLine, (line) =>
+    rowKey(line.userId, line.entryId),
   );
   const former = groupBy(data.formerPartnerEntry, owner);
   const names = new Map(data.member.map((member) => [member.userId, member]));
@@ -754,7 +749,7 @@ function budgetsFrom(data: Tables, userIds: string[]): Budget[] {
       ),
       ...(groupNames.length ? { groups: groupNames } : {}),
       categories: (categories.get(userId) ?? []).map((category) => {
-        const target = targets.get(childKey(userId, category.id));
+        const target = targets.get(rowKey(userId, category.id));
         return {
           ...without(category, ["userId", "sort"]),
           ...(target
@@ -763,7 +758,7 @@ function budgetsFrom(data: Tables, userIds: string[]): Budget[] {
         };
       }),
       transactions: (transactions.get(userId) ?? []).map((transaction) => {
-        const key = childKey(userId, transaction.id);
+        const key = rowKey(userId, transaction.id);
         const split = lines.get(key);
         return {
           ...without(transaction, ["userId", "sort"]),
@@ -783,7 +778,7 @@ function budgetsFrom(data: Tables, userIds: string[]): Budget[] {
         without(assignment, ["userId", "sort"]),
       ),
       loans: (loans.get(userId) ?? []).map((loan) => {
-        const key = childKey(userId, loan.id);
+        const key = rowKey(userId, loan.id);
         return {
           ...without(loan, ["userId", "sort"]),
           rates: (rates.get(key) ?? []).map((rate) =>
@@ -816,7 +811,7 @@ function budgetsFrom(data: Tables, userIds: string[]): Budget[] {
         ? {
             partnerSides: Object.fromEntries(
               partnerSides.map((side) => {
-                const split = sideLines.get(childKey(userId, side.entryId));
+                const split = sideLines.get(rowKey(userId, side.entryId));
                 return [
                   side.entryId,
                   {

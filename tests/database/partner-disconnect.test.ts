@@ -2,15 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { after } from "node:test";
 import { PrismaClient } from "../../src/generated/prisma";
-import { createCaller } from "../../src/server/api/root";
-import { ObservedRevision } from "../../src/server/api/trpc";
-import {
-  CLIENT_FORMAT,
-  CLIENT_FORMAT_HEADER,
-} from "../../src/domain/client-format";
 import type { Account, Command } from "../../src/domain/engine";
 import { partnerEntryId } from "../../src/domain/partner-ledger";
-import { invitationFrom } from "./fixtures";
+import {
+  createDatabaseCaller as createCaller,
+  invitationFrom,
+} from "./fixtures";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
 
 assertDevelopmentDatabase(process.env);
@@ -31,12 +28,7 @@ after(async () => {
 async function member(firstName: string) {
   const id = `test-disconnect-${randomUUID()}`;
   users.push(id);
-  const api = createCaller({
-    db,
-    userId: id,
-    headers: new Headers({ [CLIENT_FORMAT_HEADER]: String(CLIENT_FORMAT) }),
-    revision: new ObservedRevision(),
-  });
+  const api = createCaller({ db, userId: id });
   await api.budget.onboard({
     name: `${firstName}’s budget`,
     month,
@@ -183,15 +175,18 @@ void test("disconnecting splits the household and freezes the partner ledger on 
   await jordan.api.budget.joinInvitation({
     id: await invitationFrom(db, alex.id),
   });
-  const again = await jordan.view();
-  for (const view of [again, await alex.view()])
+  for (const [view, original, frozen] of [
+    [await jordan.view(), before.jordan, 2_000],
+    [await alex.view(), before.alex, -2_000],
+  ] as const) {
     assert.equal(linkedPeople(view).length, 1, "one partner each again");
-  assert.equal(partnerBalance(again), 0);
-  assert.equal(
-    again.accounts.find(
-      (account) => account.kind === "person" && account.closed,
-    )?.balance,
-    2_000,
-  );
-  assert.equal(again.readyToAssign, before.jordan.readyToAssign);
+    assert.equal(partnerBalance(view), 0);
+    assert.equal(
+      view.accounts.find(
+        (account) => account.kind === "person" && account.closed,
+      )?.balance,
+      frozen,
+    );
+    assert.equal(view.readyToAssign, original.readyToAssign);
+  }
 });

@@ -22,10 +22,12 @@
   font-size: var(--type-small);
   text-wrap: pretty;
 }
-.hints > * {
+.hints > *,
+.tools > * {
   grid-area: 1 / 1;
 }
-.hints > :not([data-shown]) {
+.hints > :not([data-shown]),
+.tools > :not([data-shown]) {
   visibility: hidden;
 }
 /* Full bleed across the card, like a settings divider; with the
@@ -68,16 +70,13 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
+.pad[aria-disabled="true"] {
+  pointer-events: none;
+}
 
 .tools {
   display: grid;
   align-items: center;
-}
-.tools > * {
-  grid-area: 1 / 1;
-}
-.tools > :not([data-shown]) {
-  visibility: hidden;
 }
 /* Quiet buttons have no pill, so they need more room between them than
    bordered ones. */
@@ -115,7 +114,6 @@
 .swatches {
   display: flex;
 }
-/* A 44px target around a 24px swatch. */
 .swatch {
   position: relative;
   display: grid;
@@ -170,8 +168,6 @@
   }
 }
 
-/* The actions sit under the divider: going back on the left, going on to
-   the right. */
 .actions {
   display: flex;
   flex-wrap: wrap;

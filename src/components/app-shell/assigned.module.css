@@ -2,17 +2,6 @@
    the row's own Assigned cell on a grid matching the row's columns, so the
    amount stays where it was and hides with the column on narrow plans. */
 
-.overlay {
-  position: absolute;
-  z-index: 1;
-  inset: 0;
-  pointer-events: none;
-}
-/* Over the rows below and the sticky column header, for the field's error. */
-.overlay[data-editing] {
-  z-index: 3;
-}
-
 .cell {
   position: relative;
   grid-column: 2;
@@ -20,32 +9,8 @@
   pointer-events: auto;
 }
 
-/* Reads as the row's amount; a ring on hover says it can be edited. Its
-   padding hangs past the column, so the figure keeps its right edge. */
 .amount {
-  display: block;
-  height: var(--size-control-xs);
-  margin-right: -6px;
-  padding: 0 6px;
-  border: 0;
-  border-radius: var(--radius-row);
-  background: none;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
   cursor: text;
-  transition: box-shadow 150ms;
-}
-.amount:hover {
-  box-shadow: inset 0 0 0 1px var(--control-border-active);
-  color: var(--text-primary);
-}
-.amount[aria-disabled] {
-  cursor: default;
-}
-.amount[aria-disabled]:hover {
-  box-shadow: none;
-  color: var(--text-secondary);
 }
 
 /* A filled well, like the move-money amount, with the same right edge as
@@ -87,10 +52,6 @@
 .field input:focus-visible {
   outline: none;
 }
-.field input[aria-busy] {
-  color: var(--text-secondary);
-  cursor: progress;
-}
 
 /* Hangs under the field, over the next row, until the amount is fixed. */
 .error {
@@ -117,9 +78,6 @@
 }
 
 @media (pointer: coarse) {
-  .amount {
-    height: var(--size-row-lg);
-  }
   .field {
     height: var(--size-control);
   }
@@ -129,7 +87,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .amount,
   .field {
     transition: none;
   }

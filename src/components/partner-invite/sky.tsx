@@ -118,11 +118,13 @@ export function Sky({
     const leave = (event: PointerEvent) => {
       if (!event.relatedTarget) pointer = null;
     };
-    window.addEventListener("pointermove", point);
-    window.addEventListener("pointerdown", point);
-    window.addEventListener("pointerup", lift);
-    window.addEventListener("pointercancel", lift);
-    document.addEventListener("pointerout", leave);
+    const pointers = new AbortController();
+    const { signal } = pointers;
+    window.addEventListener("pointermove", point, { signal });
+    window.addEventListener("pointerdown", point, { signal });
+    window.addEventListener("pointerup", lift, { signal });
+    window.addEventListener("pointercancel", lift, { signal });
+    document.addEventListener("pointerout", leave, { signal });
     const material = new ShaderMaterial({
       vertexShader: skyVertex,
       fragmentShader: skyFragment(time === "night"),
@@ -198,10 +200,14 @@ export function Sky({
         skyAt = time;
         stale = false;
       }
-      // Once the line has blown away it's gone for good.
+      // No line yet while the stage is being measured. Once blown away,
+      // the writing is gone for good.
       if (!line) {
-        writing?.dispose();
-        writing = null;
+        if (writing) {
+          pointers.abort();
+          writing.dispose();
+          writing = null;
+        }
         return;
       }
       renderer.setRenderTarget(null);
@@ -252,11 +258,7 @@ export function Sky({
       copy.dispose();
       drawn.dispose();
       writing?.dispose();
-      window.removeEventListener("pointermove", point);
-      window.removeEventListener("pointerdown", point);
-      window.removeEventListener("pointerup", lift);
-      window.removeEventListener("pointercancel", lift);
-      document.removeEventListener("pointerout", leave);
+      pointers.abort();
       renderer.dispose();
       renderer.domElement.remove();
     };

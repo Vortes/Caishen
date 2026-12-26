@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { z } from "zod";
 
 // Development data lives on the dev-caishen Neon branch and on per-worktree
 // branches created from it (`npm run db:worktree`). Production is never a
@@ -104,15 +105,12 @@ export function assertDevelopmentDatabase(
   if (env.NODE_ENV === "production" || env.VERCEL_ENV === "production")
     throw new Error("Development data cannot be used in production.");
   if (!env.DATABASE_URL) throw new Error("DATABASE_URL is required.");
-  if (
-    [env.DATABASE_URL, env.DATABASE_URL_UNPOOLED]
-      .filter((value): value is string => !!value)
-      .every((value) => localHosts.includes(new URL(value).hostname))
-  )
+  const configured = [env.DATABASE_URL, env.DATABASE_URL_UNPOOLED].filter(
+    (value): value is string => !!value,
+  );
+  if (configured.every((value) => localHosts.includes(new URL(value).hostname)))
     return "local";
-  const urls = [env.DATABASE_URL, env.DATABASE_URL_UNPOOLED]
-    .filter((value): value is string => !!value)
-    .map(neonEndpointId);
+  const urls = configured.map(neonEndpointId);
   const { endpointId } = urls[0]!;
   if (urls.some((url) => url.endpointId !== endpointId))
     throw new Error("Database URLs must point at the same Neon endpoint.");
@@ -139,15 +137,17 @@ export function assertDevelopmentDatabase(
   return name;
 }
 
-export function neonApi<T>(path: string, args: string[] = []): T {
+export function neonApi(path: string, args: string[] = []): unknown {
   try {
     return JSON.parse(
       execFileSync("neon", ["api", path, ...args], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       }),
-    ) as T;
+    );
   } catch (error) {
+    if (error instanceof SyntaxError)
+      throw new Error(`Neon CLI returned invalid JSON for ${path}.`);
     const detail =
       error instanceof Error && "stderr" in error
         ? String(error.stderr).trim()
@@ -160,15 +160,57 @@ export function neonApi<T>(path: string, args: string[] = []): T {
   }
 }
 
-export type NeonBranch = {
-  id: string;
-  name: string;
-  project_id: string;
-  parent_id?: string;
-  default?: boolean;
-  current_state?: string;
-  expires_at?: string;
-};
+const branchId = z.string().regex(branchPattern);
+export const neonBranchSchema = z.object({
+  id: branchId,
+  name: z.string().min(1),
+  project_id: z.string().regex(projectPattern),
+  parent_id: branchId.nullish(),
+  default: z.boolean(),
+  current_state: z.string(),
+  expires_at: z.string().nullish(),
+});
+export type NeonBranch = z.infer<typeof neonBranchSchema>;
+
+export function neonBranch(projectId: string, id: string) {
+  const { branch } = z
+    .object({ branch: neonBranchSchema })
+    .parse(neonApi(`/projects/${projectId}/branches/${id}`));
+  if (branch.id !== id || branch.project_id !== projectId)
+    throw new Error(
+      "Neon branch did not match the requested branch and project.",
+    );
+  return branch;
+}
+
+export function neonEndpoint(endpointId: string, projectId: string) {
+  const { endpoint } = z
+    .object({
+      endpoint: z.object({
+        id: z.literal(endpointId),
+        project_id: z.literal(projectId),
+        branch_id: branchId,
+        host: z.string().min(1),
+        hosts: z
+          .object({
+            read_write_host: z.string().nullish(),
+            read_write_pooled_host: z.string().nullish(),
+          })
+          .nullish(),
+      }),
+    })
+    .parse(neonApi(`/projects/${projectId}/endpoints/${endpointId}`));
+  return {
+    projectId: endpoint.project_id,
+    branchId: endpoint.branch_id,
+    hosts: [
+      endpoint.host,
+      endpoint.host.replace(`${endpointId}.`, `${endpointId}-pooler.`),
+      endpoint.hosts?.read_write_host,
+      endpoint.hosts?.read_write_pooled_host,
+    ].filter((host): host is string => !!host),
+  };
+}
 
 const verified = new Map<string, EndpointBranch>();
 
@@ -179,26 +221,10 @@ export function neonEndpointBranch(
   const key = `${projectId}/${endpointId}`;
   const known = verified.get(key);
   if (known) return known;
-  const { endpoint } = neonApi<{
-    endpoint: {
-      project_id: string;
-      branch_id: string;
-      host: string;
-      hosts?: { read_write_host?: string; read_write_pooled_host?: string };
-    };
-  }>(`/projects/${projectId}/endpoints/${endpointId}`);
-  const { branch } = neonApi<{ branch: NeonBranch }>(
-    `/projects/${projectId}/branches/${endpoint.branch_id}`,
-  );
+  const endpoint = neonEndpoint(endpointId, projectId);
+  const branch = neonBranch(projectId, endpoint.branchId);
   const result = {
-    projectId: endpoint.project_id,
-    hosts: [
-      endpoint.host,
-      endpoint.host.replace(`${endpointId}.`, `${endpointId}-pooler.`),
-      endpoint.hosts?.read_write_host,
-      endpoint.hosts?.read_write_pooled_host,
-    ].filter((host): host is string => !!host),
-    branchId: branch.id,
+    ...endpoint,
     branchName: branch.name,
     parentId: branch.parent_id ?? null,
   };
@@ -230,7 +256,7 @@ export function setEnvValues(text: string, values: Record<string, string>) {
     const key = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(
       line,
     )?.[1];
-    if (!key || !(key in values)) return [line];
+    if (!key || !Object.hasOwn(values, key)) return [line];
     if (!pending.has(key)) return [];
     pending.delete(key);
     return [`${key}=${JSON.stringify(values[key])}`];

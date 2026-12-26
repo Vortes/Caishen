@@ -1,5 +1,6 @@
 import { verifyClerkRequest, ClerkWebhookError } from "~/server/clerk-webhook";
 import { db } from "~/server/db";
+import { isPrismaError } from "~/server/services/safety";
 import { deletePersonalBudget } from "~/server/services/account-deletion";
 import {
   syncClerkUserEvent,
@@ -30,6 +31,9 @@ export async function POST(request: Request) {
       error instanceof ClerkUserEventConflictError
     )
       return Response.json({ error: error.message }, { status: 400 });
+    console.error("Clerk user synchronization failed", {
+      error: isPrismaError(error) ? error.name : "unexpected",
+    });
     return Response.json(
       { error: "User synchronization could not finish. Retry the delivery." },
       { status: 500 },

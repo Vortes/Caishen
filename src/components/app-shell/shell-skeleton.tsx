@@ -1,16 +1,13 @@
 "use client";
 
 import {
-  ArrowLeftRightIcon,
-  ChartNoAxesCombinedIcon,
-  ChartPieIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   PanelLeftIcon,
   PanelRightIcon,
   PlusIcon,
-  WalletCardsIcon,
   ZapIcon,
+  type LucideIcon,
 } from "lucide-react";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
@@ -32,8 +29,10 @@ import {
   SHELL_PATH,
   type Screen,
 } from "~/components/workspace/routes";
-import { ReportTabs, settingsTitles } from "./app-shell";
+import { BalanceList } from "./account";
+import { ReportTabs, SettingsHeading, settingsTitles } from "./app-shell";
 import { Card } from "~/components/ui/card";
+import { budgetLinks } from "./budget-links";
 import { Property, SkeletonSection } from "./cards";
 import { autoAssignOptions } from "./inspector";
 import { MonthLabel } from "./month-picker";
@@ -72,6 +71,14 @@ const loans = [112, 84, 136];
 const settingRows = [96, 132, 112];
 
 const ignore = () => undefined;
+
+function skeletonProperty(label: string) {
+  return (
+    <Property key={label} label={label}>
+      <Skeleton width={72} />
+    </Property>
+  );
+}
 
 // The app shell while the budget loads: the real frame, in the layout and
 // theme saved on this device, with bones wherever the budget's data goes.
@@ -126,17 +133,7 @@ export function ShellSkeleton({
   let headerEnd: ReactNode = null;
   let body: ReactNode;
   if (settingsPage) {
-    title = (
-      <div className={styles.titleGroup}>
-        <span className={styles.crumb}>Settings</span>
-        <ChevronRightIcon
-          size={12}
-          className={styles.crumbSeparator}
-          aria-hidden
-        />
-        <h1 className={styles.headerTitle}>{settingsTitles[settingsPage]}</h1>
-      </div>
-    );
+    title = <SettingsHeading page={settingsPage} />;
     body = (
       <div className={styles.body}>
         <div className={styles.content}>
@@ -239,11 +236,7 @@ export function ShellSkeleton({
                 </Property>
               </SkeletonSection>
               <Card>
-                {["Rate", "Payment", "Funded", "Payoff"].map((label) => (
-                  <Property key={label} label={label}>
-                    <Skeleton width={72} />
-                  </Property>
-                ))}
+                {["Rate", "Payment", "Funded", "Payoff"].map(skeletonProperty)}
               </Card>
             </>
           ) : (
@@ -253,13 +246,7 @@ export function ShellSkeleton({
                   <Skeleton width={72} />
                 </Property>
               </SkeletonSection>
-              <Card>
-                {["Monthly", "Funded"].map((label) => (
-                  <Property key={label} label={label}>
-                    <Skeleton width={72} />
-                  </Property>
-                ))}
-              </Card>
+              <Card>{["Monthly", "Funded"].map(skeletonProperty)}</Card>
             </>
           )
         }
@@ -334,19 +321,11 @@ export function ShellSkeleton({
               }
             >
               {["Last month", "Assigned", "Activity", "Available"].map(
-                (label) => (
-                  <Property key={label} label={label}>
-                    <Skeleton width={72} />
-                  </Property>
-                ),
+                skeletonProperty,
               )}
               <div className={styles.cardSection}>
                 <h3 className={styles.cardSectionTitle}>Cost to Be Me</h3>
-                {["Targets", "Income"].map((label) => (
-                  <Property key={label} label={label}>
-                    <Skeleton width={72} />
-                  </Property>
-                ))}
+                {["Targets", "Income"].map(skeletonProperty)}
               </div>
             </SkeletonSection>
             {/* Auto-Assign's options every budget has; only their amounts
@@ -434,6 +413,10 @@ export function ShellSkeleton({
 
 // The budget's navigation, with its accounts as bones.
 function BudgetNav({ screen }: { screen: Screen }) {
+  // Until the individual loans load, the Loans link marks a loan detail page.
+  const links = budgetLinks(
+    screen.type === "loans" ? { type: "loans", loanId: null } : screen,
+  );
   return (
     <div className={styles.sidebarNav}>
       <div className={styles.sidebarHeader}>
@@ -447,26 +430,14 @@ function BudgetNav({ screen }: { screen: Screen }) {
       </div>
       <div className={styles.sidebarScroll}>
         <ul className={styles.navList}>
-          <NavItem
-            icon={WalletCardsIcon}
-            label="Plan"
-            current={screen.type === "plan"}
-          />
-          <NavItem
-            icon={ChartPieIcon}
-            label="Reflect"
-            current={screen.type === "reflect"}
-          />
-          <NavItem
-            icon={ArrowLeftRightIcon}
-            label="All accounts"
-            current={screen.type === "register" && screen.accountId === null}
-          />
-          <NavItem
-            icon={ChartNoAxesCombinedIcon}
-            label="Loans"
-            current={screen.type === "loans"}
-          />
+          {links.map(({ icon, label, current, to }) => (
+            <NavItem
+              key={to.type}
+              icon={icon}
+              label={label}
+              current={current}
+            />
+          ))}
         </ul>
         {Object.entries(accounts).map(([label, widths]) => (
           <section key={label} className={styles.navSection}>
@@ -540,28 +511,11 @@ function RegisterBones({ accountColumn }: { accountColumn: boolean }) {
   return (
     <>
       <div className={styles.accountSummary}>
-        <dl className={styles.balances}>
-          <div>
-            <dt>Cleared</dt>
-            <dd>
-              <Skeleton shape="figure" width={96} />
-            </dd>
-          </div>
-          <span className={styles.balanceOperator}>+</span>
-          <div>
-            <dt>Uncleared</dt>
-            <dd>
-              <Skeleton shape="figure" width={72} />
-            </dd>
-          </div>
-          <span className={styles.balanceOperator}>=</span>
-          <div data-total>
-            <dt>Working balance</dt>
-            <dd>
-              <Skeleton shape="figure" width={96} />
-            </dd>
-          </div>
-        </dl>
+        <BalanceList
+          cleared={<Skeleton shape="figure" width={96} />}
+          uncleared={<Skeleton shape="figure" width={72} />}
+          working={<Skeleton shape="figure" width={96} />}
+        />
       </div>
       <div className={styles.toolbar} data-wrap>
         <Skeleton shape="button-sm" width={96} />
@@ -636,7 +590,7 @@ function NavItem({
   label,
   current,
 }: {
-  icon: typeof WalletCardsIcon;
+  icon: LucideIcon;
   label: string;
   current?: boolean;
 }) {

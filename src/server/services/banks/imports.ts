@@ -1,6 +1,3 @@
-import { withBankAccountSuccessors } from "../bank-account-rows";
-/** Import application: fetches account activity and applies each provider update or user inbox decision as a household operation. It owns transaction matching, reconciliation, quarantine, and the corresponding change sets. */
-
 import { isBankAccountLive } from "~/lib/bank-account-identity";
 import { isCardPaymentOutflow } from "~/lib/card-payment-recognition";
 import { rememberedPaymentDestinations } from "../bank-payment-memory";
@@ -17,7 +14,7 @@ import {
 } from "../household";
 import {
   bankAccountRowsSelection,
-  readBankAccountRows,
+  withBankAccountSuccessors,
   lockBankConnections,
 } from "../bank-account-rows";
 import { TRPCError } from "@trpc/server";
@@ -45,7 +42,12 @@ import {
   quarantineFingerprint,
 } from "../bank-quarantine";
 import { type ChangeSet } from "~/domain/rows";
-import { type Command, executeWithChanges, type Budget } from "~/domain/engine";
+import {
+  type Command,
+  executeWithChanges,
+  ownBudget,
+  type Budget,
+} from "~/domain/engine";
 import {
   bankImportFingerprint as fingerprint,
   bankImportEligibility,
@@ -61,7 +63,6 @@ import {
 } from "~/domain/payee-memory";
 import { matchesManualImport } from "~/domain/register-entry";
 import { READY_TO_ASSIGN } from "~/domain/transfers";
-import type { AccountingState } from "~/domain/shared-ledger";
 import {
   quarantinedImportMessage,
   type BankInboxItem,
@@ -76,7 +77,6 @@ import {
   readyConnection,
   type ImportState,
   connectionMetadata,
-  mappings,
 } from "./inbox";
 import { bankClient as client } from "../bank-provider-events";
 import { withPlaidRequestId } from "./connections";
@@ -304,10 +304,11 @@ async function applyBankUpdate(
     fresh.updatedAt.getTime() !== connection.updatedAt.getTime()
   )
     throw new SupersededBankUpdate();
-  const { state: old, mappings: saved } = readyConnection(
-    fresh,
-    readImportStates(opened.household.rows, userId),
-  );
+  const {
+    state: old,
+    mappings: saved,
+    importMappings: previousImportMappings,
+  } = readyConnection(fresh, readImportStates(opened.household.rows, userId));
   if (old.disconnectedAt) return { imported: 0, updated: 0 };
   accounts.accounts = currentProviderAccounts(fresh, accounts.accounts);
   const identity = followAccountIdentities(
@@ -316,10 +317,7 @@ async function applyBankUpdate(
     saved,
   );
   const { mappings } = identity;
-  const importMappings = {
-    ...readBankAccountRows(fresh)?.importMappings,
-    ...mappings,
-  };
+  const importMappings = { ...previousImportMappings, ...mappings };
   const revoked = new Set(
     fresh.bankAccounts
       .filter(
@@ -373,7 +371,7 @@ async function applyBankUpdate(
       (fresh.cursor === delta.nextCursor ||
         (!delta.skipped.unidentifiable &&
           account.currentBalance !== null &&
-          reported?.currentBalance === account.currentBalance &&
+          reported.currentBalance === account.currentBalance &&
           reported.currency === account.currency))
     );
   });
@@ -423,15 +421,15 @@ async function applyBankUpdate(
     state.errors[review.logicalTransactionId] = review.message;
     const existingReviews = state.reviews[review.logicalTransactionId] ?? [];
     // Saved evidence comes back from jsonb with its keys reordered.
-    if (
-      !existingReviews.some(
-        (item) => operationHash(item) === operationHash(review),
-      )
-    )
-      state.reviews[review.logicalTransactionId] = [
-        ...existingReviews,
-        review,
-      ].slice(-100);
+    if (existingReviews.length) {
+      const hash = operationHash(review);
+      if (existingReviews.some((item) => operationHash(item) === hash))
+        continue;
+    }
+    state.reviews[review.logicalTransactionId] = [
+      ...existingReviews,
+      review,
+    ].slice(-100);
   }
   state.reviews = applyQuarantine(
     state.reviews,
@@ -444,7 +442,7 @@ async function applyBankUpdate(
   const changeSets: ChangeSet[] = [];
   const operations: Command[] = [];
   const paymentDestinations = rememberedPaymentDestinations(
-    budgetOf(book, userId),
+    ownBudget(book, userId),
     [state],
   );
   for (const change of plan.changes) {
@@ -462,7 +460,7 @@ async function applyBankUpdate(
     if (!resolution) {
       if (
         isRejectedSettlementImport(
-          budgetOf(book, userId),
+          ownBudget(book, userId),
           record.providerTransactionIds,
         )
       )
@@ -474,7 +472,7 @@ async function applyBankUpdate(
       ).length
         ? undefined
         : rememberedImport(
-            budgetOf(book, userId),
+            ownBudget(book, userId),
             mapped.accountId,
             record,
             `sync:${fresh.id}:${fingerprint(record).slice(0, 40)}`,
@@ -495,7 +493,7 @@ async function applyBankUpdate(
       continue;
     }
     if (!resolution.transactionId) continue;
-    const transaction = budgetOf(book, userId).transactions.find(
+    const transaction = ownBudget(book, userId).transactions.find(
       (t) => t.id === resolution.transactionId,
     );
     const restoresPending = Boolean(
@@ -672,15 +670,12 @@ function rememberedImport(
     date: fact.date,
     amount,
     payee,
-    status: fact.pending ? "pending" : "posted",
+    status: "posted",
     ...(categoryId === READY_TO_ASSIGN ? {} : { categoryId }),
     ...(counterpartyShare ? { counterpartyShare } : {}),
     providerId: fact.providerTransactionId,
   };
 }
-
-const budgetOf = (state: AccountingState, userId: string): Budget =>
-  "budgets" in state ? state.budgets[userId]! : state.budget;
 
 export async function resolveImport(
   db: Database,
@@ -729,7 +724,7 @@ export async function resolveImport(
     const write = async (
       operationId: string,
       submitted: unknown,
-      changeSets: ChangeSet[],
+      changeSet: ChangeSet,
     ) => ({
       resolved: true as const,
       ...(await writeServerOperation(db, opened, {
@@ -738,10 +733,7 @@ export async function resolveImport(
         source: "user",
         type: "bank.import.resolve",
         submitted,
-        changeSet: composeChangeSets(operationId, [
-          ...changeSets,
-          importStateChange(household.rows, userId, connection.id, state),
-        ]),
+        changeSet,
       })),
     });
     const retryId = input.ignore ? input.operationId : input.command?.id;
@@ -765,63 +757,47 @@ export async function resolveImport(
           ),
         };
     }
+    const reject = (operationId: string, rejectedFingerprint: string) =>
+      write(
+        operationId,
+        input.operationId ? rejectedIdentity : { ...input, operationId },
+        {
+          ...rejectImportChange(
+            household.rows,
+            userId,
+            connection.id,
+            input.logicalId,
+            rejectedFingerprint,
+            input.decidedAt ?? new Date().toISOString(),
+          ),
+          operationId,
+        },
+      );
     const record = state.records.find((r) => r.id === input.logicalId);
     if (!record) {
       const quarantined = readQuarantine(state.reviews, input.logicalId);
       if (!quarantined) throw new TRPCError({ code: "NOT_FOUND" });
       if (!input.ignore) throw new Error(quarantinedImportMessage);
-      if (
-        input.expectedFingerprint &&
-        input.expectedFingerprint !==
-          quarantineFingerprint(quarantined.transaction)
-      )
+      const current = quarantineFingerprint(quarantined.transaction);
+      if (input.expectedFingerprint && input.expectedFingerprint !== current)
         throw refusal(
           "conflict",
           "Your bank updated this transaction. Reopen it before saving.",
           household.revision,
         );
-      const operationId = input.operationId ?? randomUUID();
-      return {
-        resolved: true,
-        ...(await writeServerOperation(db, opened, {
-          actorId: userId,
-          operationId,
-          source: "user",
-          type: "bank.import.resolve",
-          submitted: input.operationId
-            ? rejectedIdentity
-            : { ...input, operationId },
-          changeSet: {
-            ...rejectImportChange(
-              household.rows,
-              userId,
-              connection.id,
-              input.logicalId,
-              quarantineFingerprint(quarantined.transaction),
-              input.decidedAt ?? new Date().toISOString(),
-            ),
-            operationId,
-          },
-        })),
-      };
+      return await reject(input.operationId ?? randomUUID(), current);
     }
-    if (
-      input.expectedFingerprint &&
-      input.expectedFingerprint !== fingerprint(record)
-    )
+    const current = fingerprint(record);
+    if (input.expectedFingerprint && input.expectedFingerprint !== current)
       throw refusal(
         "conflict",
         "Your bank updated this transaction. Reopen it before saving.",
         household.revision,
       );
-    const mapping = (readBankAccountRows(connection)?.importMappings ??
-      mappings(connection))[record.current.providerAccountId];
+    const mapping = read.importMappings[record.current.providerAccountId];
     let operationId: string =
       input.ignore && input.operationId ? input.operationId : randomUUID();
-    let submitted: unknown =
-      input.ignore && input.operationId
-        ? rejectedIdentity
-        : { ...input, operationId };
+    let submitted: unknown = { ...input, operationId };
     const changeSets: ChangeSet[] = [];
     if (input.ignore) {
       if (opened.requestRevision !== input.expectedRevision)
@@ -830,27 +806,7 @@ export async function resolveImport(
           "Your budget changed. Refresh before rejecting this import.",
           household.revision,
         );
-      return {
-        resolved: true,
-        ...(await writeServerOperation(db, opened, {
-          actorId: userId,
-          operationId,
-          source: "user",
-          type: "bank.import.resolve",
-          submitted,
-          changeSet: {
-            ...rejectImportChange(
-              household.rows,
-              userId,
-              connection.id,
-              record.id,
-              fingerprint(record),
-              input.decidedAt ?? new Date().toISOString(),
-            ),
-            operationId,
-          },
-        })),
-      };
+      return await reject(operationId, current);
     } else {
       const matched: BankInboxItem = {
         matchedTransactionId,
@@ -882,9 +838,8 @@ export async function resolveImport(
       const imported: BankInboxItem = unmatching
         ? { ...matched, matchedTransactionId: undefined }
         : matched;
-      const link = classifyRegisterEntry(ledger.budget, imported).capabilities
-        .link;
-      if (!link.ok) throw new Error(link.reason);
+      const { capabilities } = classifyRegisterEntry(ledger.budget, imported);
+      if (!capabilities.link.ok) throw new Error(capabilities.link.reason);
       if (!mapping)
         throw new Error(
           "Map this provider account to your own ledger account first.",
@@ -903,9 +858,7 @@ export async function resolveImport(
           !input.expectedFingerprint
         )
           throw new Error("Reopen this bank activity before reviewing it.");
-        const allowed = classifyRegisterEntry(budget, imported).capabilities[
-          unmatching ? "enter" : input.review
-        ];
+        const allowed = capabilities[unmatching ? "enter" : input.review];
         if (!allowed.ok) throw new Error(allowed.reason);
       }
       let transactionId: string;
@@ -937,9 +890,8 @@ export async function resolveImport(
         }
       } else {
         const command = input.command;
-        const recordCapability = classifyRegisterEntry(budget, imported)
-          .capabilities.record;
-        if (!recordCapability.ok) throw new Error(recordCapability.reason);
+        if (!capabilities.record.ok)
+          throw new Error(capabilities.record.reason);
         if (command?.type !== "transaction.upsert")
           throw new Error("Choose a transaction to record this bank activity.");
         if (
@@ -966,12 +918,11 @@ export async function resolveImport(
               : [],
           ),
         );
-        const possibleDuplicates = budget.transactions.filter(
+        const possibleDuplicate = budget.transactions.some(
           (t) =>
             !t.removed &&
             t.accountId === mapping.accountId &&
-            (t.id === command.transactionId ||
-              t.providerId === record.current.providerTransactionId ||
+            (t.providerId === record.current.providerTransactionId ||
               (!otherBankActivity.has(t.id) &&
                 (!t.providerId ||
                   record.providerTransactionIds.includes(t.providerId)) &&
@@ -982,7 +933,7 @@ export async function resolveImport(
                     record.current.merchantName ?? record.current.name
                   ).toLowerCase())),
         );
-        if (possibleDuplicates.length)
+        if (possibleDuplicate)
           throw new Error(
             "A matching ledger record already exists. Link it explicitly to avoid counting it twice.",
           );
@@ -1013,7 +964,14 @@ export async function resolveImport(
       };
     }
     delete state.errors[record.id];
-    return await write(operationId, submitted, changeSets);
+    return await write(
+      operationId,
+      submitted,
+      composeChangeSets(operationId, [
+        ...changeSets,
+        importStateChange(household.rows, userId, connection.id, state),
+      ]),
+    );
   } catch (error) {
     if (error instanceof RevisionConflictError)
       throw refusal(

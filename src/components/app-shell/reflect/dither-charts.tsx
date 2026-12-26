@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { shortMonth } from "~/components/budget/format";
 import { BarChart } from "~/components/dither-kit/bar-chart";
 import { Bar } from "~/components/dither-kit/bar";
 import {
@@ -78,17 +79,10 @@ export function ChartBridge({
 }
 ChartBridge.chartLayer = "dom" as const;
 
-const shortMonth = (month: string) =>
-  new Date(`${month}-15T12:00:00`).toLocaleDateString("en-US", {
-    month: "short",
-    year: "numeric",
-  });
-
 // The kit's reference line labels inside the plot, where the last column can
 // cover it; this one labels in the right margin like the flat chart.
 function AverageLine({ value }: { value: number }) {
   const chart = useChartPart("AverageLine", "bar");
-  if (!chart.ready) return null;
   const y = chart.y(value);
   return (
     <g className={styles.average}>
@@ -132,18 +126,14 @@ export function DitherTrends({
         stackType="stacked"
         margins={{ top: 12, right: 64, bottom: 24, left: 52 }}
         bloom="off"
-        onSelectionChange={(key) => {
-          const item = items.find((entry) => entry.id === key);
-          if (item?.drill) highlight.drill(item.drill);
-        }}
       >
         <Grid strokeDasharray="0" />
-        {items.map((item) => (
+        {items.map(({ id, drill }) => (
           <Bar
-            key={item.id}
-            dataKey={item.id}
+            key={id}
+            dataKey={id}
             variant="gradient"
-            isClickable={Boolean(item.drill)}
+            onClick={drill ? () => highlight.drill(drill) : undefined}
           />
         ))}
         {average > 0 && <AverageLine value={average} />}

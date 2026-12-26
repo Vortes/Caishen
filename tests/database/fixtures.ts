@@ -1,32 +1,35 @@
-import { bankAccountSchema } from "../../src/server/integrations/plaid";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { TestContext } from "node:test";
-import { PrismaClient as TestDatabase } from "../../src/generated/prisma";
+import { bankAccountSchema } from "../../src/server/integrations/plaid";
+import { PrismaClient, type Prisma } from "../../src/generated/prisma";
 import { ObservedRevision } from "../../src/server/api/trpc";
-import type { Command } from "../../src/domain/engine";
+import type { Book, Command } from "../../src/domain/engine";
 import { createCaller } from "../../src/server/api/root";
 import {
   CLIENT_FORMAT,
   CLIENT_FORMAT_HEADER,
 } from "../../src/domain/client-format";
-import { randomUUID } from "node:crypto";
-import { bookToRows } from "../../src/domain/rows";
-import type { Book } from "../../src/domain/engine";
-import type { Prisma, PrismaClient } from "../../src/generated/prisma";
+import { bookToRows, type WireRow } from "../../src/domain/rows";
 import {
   importStateChange,
   type ImportRowState,
 } from "../../src/server/services/bank-import-rows";
+import { operationHash } from "../../src/server/services/safety";
 import { households } from "../../src/server/storage/households";
-import {
-  readHouseholdRevision,
-  replaceRows,
-  writeChangeSet,
-} from "../../src/server/storage/rows";
+import { replaceRows, writeChangeSet } from "../../src/server/storage/rows";
 
 export const databaseClientBuild = `${CLIENT_FORMAT}:test`;
 
-// Households and bank connections set up for database tests, stored the way
-// the app stores them (ADR 0006).
+export function storedSample(path: string): Prisma.InputJsonValue {
+  return JSON.parse(
+    readFileSync(
+      new URL(`../stored-data/samples/${path}.json`, import.meta.url),
+      "utf8",
+    ),
+  ) as Prisma.InputJsonValue;
+}
 
 /** A household holding a book's rows, with its members. */
 export async function createHousehold(
@@ -58,6 +61,7 @@ export async function setConnectionImports(
   state: Partial<ImportRowState> & Record<string, unknown>,
 ) {
   const { records, resolved, errors, reviews, ...details } = state;
+  const accounts = bankAccountSchema.array().optional().parse(details.accounts);
   const household = (await households.load(db, userId))!;
   const change = importStateChange(household.rows, userId, connectionId, {
     records: records ?? [],
@@ -69,7 +73,7 @@ export async function setConnectionImports(
     const operationId = randomUUID();
     await writeChangeSet(db, {
       workspaceId: household.workspaceId,
-      baseRevision: (await readHouseholdRevision(db, userId))!.revision,
+      baseRevision: household.revision,
       changeSet: { ...change, operationId },
       operation: {
         actorId: userId,
@@ -85,29 +89,29 @@ export async function setConnectionImports(
     data: { imports: details as Prisma.InputJsonValue },
   });
   // A fixture can advance a connection after its first read migrated it.
-  if (await db.bankAccount.count({ where: { connectionId } })) {
-    const accounts = bankAccountSchema.array().safeParse(details.accounts);
-    if (accounts.success) {
-      for (const account of accounts.data) {
-        const { accountId, persistentAccountId, ...fields } = account;
-        const data = {
-          ...fields,
-          persistentAccountId: persistentAccountId ?? null,
-          historyComplete:
-            Array.isArray(details.synchronizedAccountIds) &&
-            details.synchronizedAccountIds.includes(accountId),
-        };
-        await db.bankAccount.upsert({
-          where: {
-            connectionId_providerAccountId: {
-              connectionId,
-              providerAccountId: accountId,
-            },
+  if (
+    accounts?.length &&
+    (await db.bankAccount.count({ where: { connectionId } }))
+  ) {
+    for (const account of accounts) {
+      const { accountId, persistentAccountId, ...fields } = account;
+      const data = {
+        ...fields,
+        persistentAccountId: persistentAccountId ?? null,
+        historyComplete:
+          Array.isArray(details.synchronizedAccountIds) &&
+          details.synchronizedAccountIds.includes(accountId),
+      };
+      await db.bankAccount.upsert({
+        where: {
+          connectionId_providerAccountId: {
+            connectionId,
+            providerAccountId: accountId,
           },
-          create: { connectionId, providerAccountId: accountId, ...data },
-          update: data,
-        });
-      }
+        },
+        create: { connectionId, providerAccountId: accountId, ...data },
+        update: data,
+      });
     }
   }
 }
@@ -128,18 +132,71 @@ export async function createBankConnection(
   );
 }
 
+type CallerContext = Extract<
+  Parameters<typeof createCaller>[0],
+  { headers: Headers }
+>;
+
 /** An API client speaking the same supported format as the browser. */
-export function createDatabaseCaller(
-  context: Extract<Parameters<typeof createCaller>[0], { headers: Headers }>,
-) {
-  const headers = new Headers(context.headers);
+export function createDatabaseCaller({
+  revision = new ObservedRevision(),
+  headers: supplied,
+  ...context
+}: Omit<CallerContext, "headers" | "revision"> &
+  Partial<Pick<CallerContext, "headers" | "revision">>) {
+  const headers = new Headers(supplied);
   headers.set(CLIENT_FORMAT_HEADER, String(CLIENT_FORMAT));
-  return createCaller({ ...context, headers });
+  return createCaller({ ...context, headers, revision });
+}
+
+export async function pullAll(
+  api: ReturnType<typeof createDatabaseCaller>,
+  since: number | null = null,
+) {
+  const rows: WireRow[] = [];
+  let first;
+  let cursor: string | undefined;
+  do {
+    const page = await api.sync.pull({
+      since,
+      cursor,
+      clientBuild: databaseClientBuild,
+    });
+    if (first) assert.equal(page.revision, first.revision);
+    first ??= page;
+    rows.push(...page.rows);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return { ...first, rows };
+}
+
+export function setEnvironment(t: TestContext, values: Record<string, string>) {
+  const previous = Object.keys(values).map(
+    (key) => [key, process.env[key]] as const,
+  );
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, values);
+}
+
+export async function deleteWorkspaces(db: PrismaClient, users: string[]) {
+  await db.workspace.deleteMany({
+    where: {
+      OR: [
+        { members: { some: { clerkUserId: { in: users } } } },
+        { budgetMembers: { some: { userId: { in: users } } } },
+      ],
+    },
+  });
 }
 
 /** Fresh API users and budgets; each test owns and removes its data. */
 export async function apiFixture(t: TestContext, names = ["Alice"]) {
-  const db = new TestDatabase();
+  const db = new PrismaClient();
   const users = names.map(() => `test-api-${randomUUID()}`);
   const month = "2026-10";
   t.after(async () => {
@@ -149,25 +206,13 @@ export async function apiFixture(t: TestContext, names = ["Alice"]) {
     await db.bankConnection.deleteMany({
       where: { clerkUserId: { in: users } },
     });
-    await db.workspace.deleteMany({
-      where: {
-        OR: [
-          { members: { some: { clerkUserId: { in: users } } } },
-          { budgetMembers: { some: { userId: { in: users } } } },
-        ],
-      },
-    });
+    await deleteWorkspaces(db, users);
     await db.user.deleteMany({ where: { clerkUserId: { in: users } } });
     await db.$disconnect();
   });
   const people = [];
   for (const [index, userId] of users.entries()) {
-    const api = createDatabaseCaller({
-      db,
-      userId,
-      headers: new Headers(),
-      revision: new ObservedRevision(),
-    });
+    const api = createDatabaseCaller({ db, userId });
     const state = () => api.budget.state({ month });
     const run = async (command: Command) =>
       api.budget.execute({
@@ -182,7 +227,7 @@ export async function apiFixture(t: TestContext, names = ["Alice"]) {
     });
     people.push({ userId, api, state, run });
   }
-  return { db, people, month };
+  return { db, people };
 }
 
 /**
@@ -210,3 +255,17 @@ export async function invitationFrom(db: PrismaClient, senderId: string) {
   });
   return id;
 }
+
+export const key = (row: Pick<WireRow, "table" | "id">) =>
+  `${row.table} ${row.id}`;
+export const sorted = (rows: WireRow[]) =>
+  [...rows].sort((a, b) => key(a).localeCompare(key(b)));
+export const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+
+export const operation = (actorId: string, command: Command) => ({
+  actorId,
+  source: "user" as const,
+  type: command.type,
+  inputHash: operationHash(command),
+  command,
+});
