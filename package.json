@@ -84,6 +84,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/three": "^0.186.0",
+    "@typescript/native": "npm:typescript@7.1.2",
     "embedded-postgres": "18.7.0-beta.19",
     "esbuild": "^0.28.2",
     "eslint": "^9.23.0",
@@ -97,7 +98,7 @@
     "remotion": "4.0.533",
     "tailwindcss": "^4.0.15",
     "tsx": "^4.23.15",
-    "typescript": "^5.8.2",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "^8.27.0",
     "vite": "^8.3.4",
     "vitest": "^5.0.5"
