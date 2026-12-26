@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { connectBank } from "./bank-link-fixture";
-import { expect, shellPath, test } from "./shell-fixture";
+import { expect, test } from "./shell-fixture";
 import {
   notifications,
   openRegister,
@@ -27,9 +27,7 @@ test("an order shared half is remembered as half of the payee's next bank import
   baseURL,
 }) => {
   test.setTimeout(180_000);
-  const budget = await budgets.create();
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
+  const budget = await budgets.open(page);
   const date = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Los_Angeles",
     year: "numeric",

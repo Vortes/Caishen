@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { connectBank } from "./bank-link-fixture";
-import { expect, shellPath, test } from "./shell-fixture";
+import { expect, test } from "./shell-fixture";
 import {
   accountBalance,
   entries,
@@ -31,9 +31,7 @@ test("a card payment whose checking debit is still pending is one row until the 
   baseURL,
 }) => {
   test.setTimeout(180_000);
-  const budget = await budgets.create();
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
+  await budgets.open(page);
   const date = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Los_Angeles",
     year: "numeric",

@@ -1,15 +1,8 @@
-import { createTRPCClient, httpLink } from "@trpc/client";
 import type { Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
-import superjson from "superjson";
-import type { AppRouter } from "../../src/server/api/root";
 import type { PlaidLinkMetadata } from "../../src/lib/plaid-link-metadata";
-import {
-  CLIENT_FORMAT,
-  CLIENT_FORMAT_HEADER,
-} from "../../src/domain/client-format";
-import { expect } from "./shell-fixture";
+import { budgetApi, expect } from "./shell-fixture";
 
 export const checking = {
   id: "provider-checking",
@@ -70,37 +63,8 @@ type BankTransaction = {
   posts?: string;
 };
 
-function bankApi(page: Page, baseURL: string) {
-  return createTRPCClient<AppRouter>({
-    links: [
-      httpLink({
-        url: `${baseURL}/api/trpc`,
-        transformer: superjson,
-        headers: { [CLIENT_FORMAT_HEADER]: String(CLIENT_FORMAT) },
-        fetch: async (url, options) => {
-          const address =
-            typeof url === "string"
-              ? url
-              : url instanceof URL
-                ? url.href
-                : url.url;
-          const response = await page.context().request.fetch(address, {
-            method: options?.method,
-            headers: Object.fromEntries(new Headers(options?.headers)),
-            data: typeof options?.body === "string" ? options.body : undefined,
-          });
-          return new Response(await response.text(), {
-            status: response.status(),
-            headers: response.headers(),
-          });
-        },
-      }),
-    ],
-  });
-}
-
 export async function seedConnectedBank(page: Page, baseURL: string) {
-  const api = bankApi(page, baseURL);
+  const api = budgetApi(page, baseURL);
   await api.budget.plaidExchange.mutate({
     publicToken: publicToken([checking]),
     metadata: {
@@ -129,7 +93,7 @@ export async function connectBank(
     updates?: BankTransaction[][];
   },
 ) {
-  const api = bankApi(page, baseURL);
+  const api = budgetApi(page, baseURL);
   const accounts = bank.card ? [checking, card] : [checking];
   const run = randomUUID();
   const id = (name: string) => `transaction-${run}-${name}`;

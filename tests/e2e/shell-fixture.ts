@@ -54,9 +54,15 @@ export type TestBudget = {
   date: string;
   purchaseId: string;
 };
-type Budgets = {
+export type Budgets = {
+  open: (page: Page, options?: BudgetOptions) => Promise<TestBudget>;
+  acceptInvitation: (
+    email: string,
+    token: string,
+    name: string,
+  ) => Promise<string>;
   create: (options?: BudgetOptions) => Promise<TestBudget>;
-  // An address for someone who signs up in the browser during the test.
+  // Reserve an address before sending an invitation.
   newcomer: () => Promise<string>;
   // Marks the account signed up with `email` as this run's, for cleanup.
   claim: (email: string) => Promise<string>;
@@ -64,6 +70,44 @@ type Budgets = {
   signIn: (page: Page, budget: TestBudget) => Promise<void>;
   signOut: (page: Page) => Promise<void>;
 };
+
+export function newTestPassword() {
+  return `Caishen!${randomUUID()}`;
+}
+
+export function budgetApi(page: Page, baseURL: string) {
+  return createTRPCClient<AppRouter>({
+    links: [
+      httpLink({
+        url: `${baseURL}/api/trpc`,
+        transformer: superjson,
+        headers: { [CLIENT_FORMAT_HEADER]: String(CLIENT_FORMAT) },
+        fetch: async (url, options) => {
+          const address =
+            typeof url === "string"
+              ? url
+              : url instanceof URL
+                ? url.href
+                : url.url;
+          const response = await page.context().request.fetch(address, {
+            method: options?.method,
+            // A bank sync may follow a long browser interaction. Don't reuse
+            // a socket the local server may already have closed.
+            headers: {
+              ...Object.fromEntries(new Headers(options?.headers)),
+              connection: "close",
+            },
+            data: typeof options?.body === "string" ? options.body : undefined,
+          });
+          return new Response(await response.text(), {
+            status: response.status(),
+            headers: response.headers(),
+          });
+        },
+      }),
+    ],
+  });
+}
 
 // No saved auth files, shared identities, direct database seeding, or budget
 // interception. The only database access verifies the target and removes
@@ -90,6 +134,9 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
     const signIn = async (page: Page, budget: TestBudget) => {
       await setupClerkTestingToken({ page });
       await clerk.signIn({ page, emailAddress: budget.email });
+      await waitForPlan(page, budget);
+    };
+    const waitForPlan = async (page: Page, budget: TestBudget) => {
       await expect(
         page.getByRole("heading", { name: "Plan", exact: true }),
       ).toBeVisible();
@@ -97,6 +144,158 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
     };
     const signOut = async (page: Page) => {
       await clerk.signOut({ page, signOutOptions: { redirectUrl: shellPath } });
+    };
+    // Use a separate page for a partner or a budget that must already
+    // exist when the journey starts signed out.
+    const setupPage = () =>
+      browser.newPage({
+        baseURL,
+        timezoneId: "America/Los_Angeles",
+        locale: "en-US",
+      });
+    const startUser = async (page: Page, email: string, firstName: string) => {
+      const user = await auth.users.createUser({
+        emailAddress: [email],
+        password: newTestPassword(),
+        firstName,
+        privateMetadata: { caishenE2ERun: journal.runId },
+      });
+      await journal.recordIdentity(email, user.id);
+      if (
+        user.privateMetadata.caishenE2ERun !== journal.runId ||
+        user.primaryEmailAddress?.emailAddress !== email
+      )
+        throw new Error("Clerk returned an unexpected test identity.");
+      await deliverClerkProfile(journeyContext.request, user);
+      await setupClerkTestingToken({ page });
+      await page.goto(shellPath);
+      await clerk.signIn({ page, emailAddress: email });
+      await expect(
+        page.getByRole("heading", {
+          name: "Welcome. Let’s set up your budget.",
+        }),
+      ).toBeVisible({ timeout: 30_000 });
+      return { userId: user.id, api: budgetApi(page, environment.baseURL) };
+    };
+    const seed = async (page: Page, options: BudgetOptions = {}) => {
+      const email = await journal.reserveIdentity();
+      const { userId, api } = await startUser(page, email, "Caishen E2E");
+      const budget: TestBudget = {
+        userId,
+        email,
+        ...calendar,
+        name: options.name ?? "Critical journey budget",
+        category: options.category ?? "Groceries",
+        account: options.account ?? "Checking",
+        purchaseId: randomUUID(),
+      };
+      let { revision } = await api.budget.onboard.mutate({
+        name: budget.name,
+        month,
+        timezone: "America/Los_Angeles",
+      });
+      // A mismatched server/database must fail before seeding financial data.
+      await db.workspaceMember.findUniqueOrThrow({
+        where: { clerkUserId: userId },
+      });
+      const commands: Command[] = [
+        {
+          type: "account.add",
+          id: randomUUID(),
+          accountId: "checking",
+          name: budget.account,
+          kind: "cash",
+          date: budget.date,
+          openingBalance: options.cash ?? 100_000,
+        },
+        {
+          type: "category.add",
+          id: randomUUID(),
+          categoryId: "groceries",
+          name: budget.category,
+        },
+        {
+          type: "category.add",
+          id: randomUUID(),
+          categoryId: "gifts",
+          name: "Gifts",
+        },
+        {
+          type: "assign",
+          id: randomUUID(),
+          categoryId: "groceries",
+          month,
+          amount: 20_000,
+        },
+        {
+          type: "assign",
+          id: randomUUID(),
+          categoryId: "gifts",
+          month,
+          amount: 10_000,
+        },
+      ];
+      for (const name of options.categories ?? [])
+        commands.push({
+          type: "category.add",
+          id: randomUUID(),
+          categoryId: name.toLowerCase(),
+          name,
+        });
+      for (const account of options.additionalAccounts ?? [])
+        commands.push({
+          ...account,
+          type: "account.add",
+          accountId: account.id,
+          id: randomUUID(),
+          date: budget.date,
+        });
+      if (options.purchase)
+        commands.push({
+          type: "transaction.upsert",
+          id: randomUUID(),
+          transactionId: budget.purchaseId,
+          accountId: "checking",
+          categoryId: "groceries",
+          date: budget.date,
+          payee: options.purchase.payee,
+          amount: -options.purchase.amount,
+          status: "posted",
+          reviewed: options.purchase.reviewed ?? true,
+        });
+      for (const purchase of options.uncategorizedPurchases ?? [])
+        commands.push({
+          type: "transaction.upsert",
+          id: randomUUID(),
+          transactionId: randomUUID(),
+          accountId: "checking",
+          date: budget.date,
+          payee: purchase.payee,
+          amount: -purchase.amount,
+          status: "posted",
+          reviewed: true,
+        });
+      for (const purchase of options.purchases ?? [])
+        commands.push({
+          type: "transaction.upsert",
+          id: randomUUID(),
+          transactionId: purchase.transactionId,
+          accountId: "checking",
+          categoryId: "groceries",
+          date: budget.date,
+          payee: purchase.payee,
+          amount: -purchase.amount,
+          status: "posted",
+          reviewed: true,
+        });
+      for (const command of commands) {
+        ({ revision } = await api.budget.execute.mutate({
+          command,
+          baseRevision: revision,
+          clientId: "e2e-fixture",
+        }));
+      }
+      return budget;
     };
     try {
       await provide({
@@ -115,180 +314,40 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
           await journal.recordIdentity(email, user.id);
           return user.id;
         },
-        create: async (options = {}) => {
-          const email = await journal.reserveIdentity();
-          const user = await auth.users.createUser({
-            emailAddress: [email],
-            password: `Caishen!${randomUUID()}`,
-            firstName: "Caishen E2E",
-            privateMetadata: { caishenE2ERun: journal.runId },
-          });
-          await journal.recordIdentity(email, user.id);
-          await syncProfile(user.id);
-          const budget: TestBudget = {
-            userId: user.id,
-            email,
-            ...calendar,
-            name: options.name ?? "Critical journey budget",
-            category: options.category ?? "Groceries",
-            account: options.account ?? "Checking",
-            purchaseId: randomUUID(),
-          };
-          const context = await browser.newContext({
-            baseURL,
-            timezoneId: "America/Los_Angeles",
-            locale: "en-US",
-          });
+        open: async (page, options) => {
+          // Seed through this browser's authenticated API. No second Clerk
+          // session or saved auth state is needed to open the budget.
+          const budget = await seed(page, options);
+          await page.goto(shellPath);
+          await waitForPlan(page, budget);
+          return budget;
+        },
+        create: async (options) => {
+          const page = await setupPage();
           try {
-            const page = await context.newPage();
-            await setupClerkTestingToken({ page });
-            await page.goto(shellPath);
-            await clerk.signIn({ page, emailAddress: email });
-            await expect(
-              page.getByRole("heading", {
-                name: "Welcome. Let’s set up your budget.",
-              }),
-            ).toBeVisible({ timeout: 30_000 });
-            const api = createTRPCClient<AppRouter>({
-              links: [
-                httpLink({
-                  url: `${baseURL}/api/trpc`,
-                  transformer: superjson,
-                  headers: { [CLIENT_FORMAT_HEADER]: String(CLIENT_FORMAT) },
-                  fetch: async (url, options) => {
-                    const address =
-                      typeof url === "string"
-                        ? url
-                        : url instanceof URL
-                          ? url.href
-                          : url.url;
-                    const response = await context.request.fetch(address, {
-                      method: options?.method,
-                      headers: Object.fromEntries(
-                        new Headers(options?.headers),
-                      ),
-                      data:
-                        typeof options?.body === "string"
-                          ? options.body
-                          : undefined,
-                    });
-                    return new Response(await response.text(), {
-                      status: response.status(),
-                      headers: response.headers(),
-                    });
-                  },
-                }),
-              ],
-            });
-            let { revision } = await api.budget.onboard.mutate({
-              name: budget.name,
+            return await seed(page, options);
+          } finally {
+            await page.close();
+          }
+        },
+        acceptInvitation: async (email, token, name) => {
+          const page = await setupPage();
+          try {
+            const { userId, api } = await startUser(page, email, name);
+            const invitation = await api.budget.openInvitation.query({ token });
+            if (invitation.status !== "live" || invitation.email !== email)
+              throw new Error(
+                "Expected a live invitation for the new partner.",
+              );
+            await api.budget.onboard.mutate({
+              invitation: invitation.id,
+              name: `${name} budget`,
               month,
               timezone: "America/Los_Angeles",
             });
-            // A mismatched server/database must fail before seeding financial data.
-            await db.workspaceMember.findUniqueOrThrow({
-              where: { clerkUserId: user.id },
-            });
-            const commands: Command[] = [
-              {
-                type: "account.add",
-                id: randomUUID(),
-                accountId: "checking",
-                name: budget.account,
-                kind: "cash",
-                date: budget.date,
-                openingBalance: options.cash ?? 100_000,
-              },
-              {
-                type: "category.add",
-                id: randomUUID(),
-                categoryId: "groceries",
-                name: budget.category,
-              },
-              {
-                type: "category.add",
-                id: randomUUID(),
-                categoryId: "gifts",
-                name: "Gifts",
-              },
-              {
-                type: "assign",
-                id: randomUUID(),
-                categoryId: "groceries",
-                month,
-                amount: 20_000,
-              },
-              {
-                type: "assign",
-                id: randomUUID(),
-                categoryId: "gifts",
-                month,
-                amount: 10_000,
-              },
-            ];
-            for (const name of options.categories ?? [])
-              commands.push({
-                type: "category.add",
-                id: randomUUID(),
-                categoryId: name.toLowerCase(),
-                name,
-              });
-            for (const account of options.additionalAccounts ?? [])
-              commands.push({
-                ...account,
-                type: "account.add",
-                accountId: account.id,
-                id: randomUUID(),
-                date: budget.date,
-              });
-            if (options.purchase)
-              commands.push({
-                type: "transaction.upsert",
-                id: randomUUID(),
-                transactionId: budget.purchaseId,
-                accountId: "checking",
-                categoryId: "groceries",
-                date: budget.date,
-                payee: options.purchase.payee,
-                amount: -options.purchase.amount,
-                status: "posted",
-                reviewed: options.purchase.reviewed ?? true,
-              });
-            for (const purchase of options.uncategorizedPurchases ?? [])
-              commands.push({
-                type: "transaction.upsert",
-                id: randomUUID(),
-                transactionId: randomUUID(),
-                accountId: "checking",
-                date: budget.date,
-                payee: purchase.payee,
-                amount: -purchase.amount,
-                status: "posted",
-                reviewed: true,
-              });
-            for (const purchase of options.purchases ?? [])
-              commands.push({
-                type: "transaction.upsert",
-                id: randomUUID(),
-                transactionId: purchase.transactionId,
-                accountId: "checking",
-                categoryId: "groceries",
-                date: budget.date,
-                payee: purchase.payee,
-                amount: -purchase.amount,
-                status: "posted",
-                reviewed: true,
-              });
-            for (const command of commands) {
-              ({ revision } = await api.budget.execute.mutate({
-                command,
-                baseRevision: revision,
-                clientId: "e2e-fixture",
-              }));
-            }
-            return budget;
+            return userId;
           } finally {
-            await context.close();
+            await page.close();
           }
         },
       });
@@ -318,9 +377,6 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
     }
   },
   budget: async ({ budgets, page }, provide) => {
-    const budget = await budgets.create();
-    await page.goto(shellPath);
-    await budgets.signIn(page, budget);
-    await provide(budget);
+    await provide(await budgets.open(page));
   },
 });

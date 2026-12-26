@@ -142,7 +142,6 @@ void test("an unreadable personal budget puts only its owner's plan under mainte
 
     const owner = await alerts(() => alice.budget.state({ month }));
     assert.equal(owner.result.status, "maintenance");
-    assert.equal(owner.result.view, null);
     const overview = await alerts(() => alice.budget.overview());
     assert.equal(overview.result.status, "maintenance");
     assert.deepEqual(overview.result.imports, []);

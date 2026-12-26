@@ -1,4 +1,4 @@
-import { expect, test, shellPath } from "./shell-fixture";
+import { expect, test } from "./shell-fixture";
 import {
   accountBalance,
   openRegister,
@@ -12,11 +12,9 @@ test("confirming a matching cleared balance locks the account's cleared transact
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     purchase: { payee: "Corner market", amount: 2_500 },
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await openRegister(page, budget.account);
   await expect(page.getByText("Never reconciled")).toBeVisible();
 
@@ -42,11 +40,9 @@ test("a bank balance that doesn't match finishes with an adjustment from Ready t
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     purchase: { payee: "Corner market", amount: 2_500 },
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await expect(readyToAssign(page)).toContainText("$700.00");
   await openRegister(page, budget.account);
 

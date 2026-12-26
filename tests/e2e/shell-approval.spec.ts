@@ -1,4 +1,4 @@
-import { expect, test, shellPath } from "./shell-fixture";
+import { expect, test } from "./shell-fixture";
 import {
   reloadBudget,
   openRegister,
@@ -11,11 +11,9 @@ test("approving a recorded purchase persists its review status after reload", as
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     purchase: { payee: "Review market", amount: 2_500, reviewed: false },
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await openRegister(page, budget.account);
   const filter = page.getByRole("button", { name: /^To review/ });
   await expect(filter).toHaveText(/To review\s*1$/);

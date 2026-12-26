@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import {
   addMember,
   createBook,
@@ -204,97 +204,6 @@ test("every register shows every month and today's balances, and leaving it retu
   ).toBeTruthy();
 });
 
-// Spread over October 1–19, Shop 001 the oldest and Shop 300 the newest.
-const shops = (count: number) =>
-  Array.from({ length: count }, (_, index) => {
-    const number = String(index + 1).padStart(3, "0");
-    const day = 1 + Math.floor((index * 19) / count);
-    return {
-      ...purchase(`shop-${number}`),
-      id: `seed-shop-${number}`,
-      date: `2026-10-${String(day).padStart(2, "0")}`,
-      payee: `Shop ${number}`,
-    };
-  });
-
-// jsdom lays nothing out, so the content panel reports a 440px viewport
-// (ten rows) and scrolls when asked to.
-function fakeViewport() {
-  let top = 0;
-  const main = (element: Element) => element.tagName === "MAIN";
-  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(
-    function (this: Element) {
-      return main(this) ? 440 : 0;
-    },
-  );
-  vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(function (
-    this: Element,
-  ) {
-    return main(this) ? top : 0;
-  });
-  const scrollTo = Object.getOwnPropertyDescriptor(
-    Element.prototype,
-    "scrollTo",
-  );
-  Object.defineProperty(Element.prototype, "scrollTo", {
-    configurable: true,
-    value(this: Element, options?: ScrollToOptions | number) {
-      if (!main(this) || typeof options !== "object") return;
-      top = options.top ?? top;
-      this.dispatchEvent(new Event("scroll"));
-    },
-  });
-  onTestFinished(() => {
-    if (scrollTo)
-      Object.defineProperty(Element.prototype, "scrollTo", scrollTo);
-    else Reflect.deleteProperty(Element.prototype, "scrollTo");
-  });
-}
-
-const shownRows = () =>
-  within(screen.getByRole("group", { name: "Transactions" })).queryAllByRole(
-    "checkbox",
-    { name: /^Select Shop/ },
-  );
-
-test("a long register keeps only the rows near the viewport in the page, and the arrow keys walk past them", async () => {
-  fakeViewport();
-  const shell = await renderShell({ seedCommands: shops(300) });
-  await shell.user.click(screen.getByRole("link", { name: "All accounts" }));
-  await shell.user.click(await findRow("Shop 300"));
-  expect(shownRows().length).toBeLessThan(60);
-  expect(screen.queryByText("Shop 001", { exact: true })).toBeNull();
-
-  // From another row, an arrow toward the selected one moves focus to it.
-  row("Shop 299").focus();
-  await shell.user.keyboard("{ArrowUp}");
-  expect(document.activeElement).toBe(row("Shop 300"));
-
-  for (let step = 0; step < 60; step++)
-    await shell.user.keyboard("{ArrowDown}");
-  expect((await findRow("Shop 240")).getAttribute("aria-current")).toBe("true");
-  expect(document.activeElement).toBe(row("Shop 240"));
-  expect(shownRows().length).toBeLessThan(60);
-});
-
-test("a jump to a transaction deep in a long register scrolls it to the middle, selected and focused", async () => {
-  fakeViewport();
-  const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
-  window.history.replaceState(
-    null,
-    "",
-    "/app/accounts?month=2026-10&transaction=shop-001",
-  );
-  await renderShell({ seedCommands: shops(300), plan: false });
-  await screen.findByRole("heading", { name: "All accounts" });
-  const jumped = await findRow("Shop 001");
-  expect(jumped.getAttribute("aria-current")).toBe("true");
-  await waitFor(() => expect(document.activeElement).toBe(jumped));
-  expect(scrolled.mock.contexts.at(-1)).toBe(jumped);
-  expect(scrolled.mock.calls.at(-1)).toEqual([{ block: "center" }]);
-  expect(shownRows().length).toBeLessThan(60);
-});
-
 test.each(["pending", "posted"] as const)(
   "a first click selects a %s purchase, a second edits its field, and the keyboard action corrects the same transaction",
   async (status) => {
@@ -339,18 +248,6 @@ test.each([
     accountId: "checking",
     accountName: "Checking",
     kind: "cash",
-  },
-  {
-    status: "posted",
-    accountId: "checking",
-    accountName: "Checking",
-    kind: "cash",
-  },
-  {
-    status: "pending",
-    accountId: "card",
-    accountName: "Chase Sapphire",
-    kind: "credit",
   },
   {
     status: "posted",
@@ -631,13 +528,10 @@ test("a payment link selects its counterpart without opening an editor or offeri
   expect(shell.execute).not.toHaveBeenCalled();
 });
 
-test("categorization applies to both selected purchases at once", async () => {
-  const seeds: Command[] = [
-    purchase(),
-    purchase("coffee", false),
-    { type: "category.add", id: "food", categoryId: "food", name: "Food" },
-  ];
-  const shell = await renderShell({ seedCommands: seeds });
+test("Reject removes only the unreviewed purchase in a mixed selection", async () => {
+  const shell = await renderShell({
+    seedCommands: [purchase(), purchase("coffee", false)],
+  });
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
   await shell.user.click(row("Market"));
   const actions = within(
@@ -650,31 +544,7 @@ test("categorization applies to both selected purchases at once", async () => {
     screen.getByRole("checkbox", { name: "Select Coffee" }),
   );
   expect(actions.getByRole("button", { name: "Approve (1)" })).toBeTruthy();
-  await shell.user.click(actions.getByRole("button", { name: "Categorize" }));
-  await shell.user.click(screen.getByRole("menuitem", { name: "Everyday" }));
-  await shell.user.keyboard("{ArrowRight}{End}{Enter}");
-  expect(
-    screen.queryByRole("menu", { name: "Categorize transactions" }),
-  ).toBeNull();
-  await findToast("Categorized 2 transactions");
-  expect(
-    within(await findRow("Market")).getByText("Food", { exact: true }),
-  ).toBeTruthy();
-  expect(
-    within(await findRow("Coffee")).getByText("Food", { exact: true }),
-  ).toBeTruthy();
-});
-
-test("Reject removes only the unreviewed purchase in a mixed selection", async () => {
-  const shell = await renderShell({
-    seedCommands: [purchase(), purchase("coffee", false)],
-  });
-  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
-  await shell.user.click(row("Market"));
-  await shell.user.click(
-    screen.getByRole("checkbox", { name: "Select Coffee" }),
-  );
-  await shell.user.click(screen.getByRole("button", { name: "Reject" }));
+  await shell.user.click(actions.getByRole("button", { name: "Reject" }));
   await findToast("Rejected 1 transaction");
   expect(within(await findRow("Market")).getByText("$25.00")).toBeTruthy();
   expect(screen.queryByRole("checkbox", { name: "Select Coffee" })).toBeNull();

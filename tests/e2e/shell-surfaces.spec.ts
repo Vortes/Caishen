@@ -1,5 +1,6 @@
 import type { Locator } from "@playwright/test";
-import { expect, test, shellPath } from "./shell-fixture";
+import { signInvitation } from "./partner-household";
+import { expect, test } from "./shell-fixture";
 
 // Each surface opens from its trigger under its own name, closes on Escape,
 // and gives focus back to the trigger.
@@ -30,11 +31,7 @@ test("the month picker, profile menu, and Discard confirm return focus to their 
 
   // Cancel asks before discarding a signed invitation.
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto(`${shellPath}/settings/people`);
-  await page.getByLabel("Their email").fill("partner@caishen.example");
-  await page.getByRole("button", { name: "Write invitation" }).click();
-  await page.getByRole("button", { name: "Turn over to sign" }).click();
-  await page.getByRole("button", { name: "Sign with my name instead" }).click();
+  await signInvitation(page, "partner@caishen.example");
   await page.getByRole("button", { name: "Change paper" }).click();
   const cancel = page.getByRole("button", { name: "Cancel", exact: true });
   await cancel.click();

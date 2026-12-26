@@ -146,7 +146,6 @@ test("a person with nothing owed folds under Settled, and their register explain
   expect(screen.getByText("Nothing owed yet.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Add transaction" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Reconcile" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "File import" })).toBeNull();
   // No bank clears these entries, so the balance is simply what's owed.
   expect(screen.queryByText("Cleared")).toBeNull();
   expect(

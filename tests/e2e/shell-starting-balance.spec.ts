@@ -1,4 +1,4 @@
-import { expect, test, shellPath } from "./shell-fixture";
+import { expect, test } from "./shell-fixture";
 import {
   accountBalance,
   fillPurchase,
@@ -69,7 +69,7 @@ test("card debt and zero openings follow account, month, and search filters", as
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     additionalAccounts: [
       {
         id: "card",
@@ -80,8 +80,6 @@ test("card debt and zero openings follow account, month, and search filters", as
       { id: "savings", name: "Savings", kind: "cash", openingBalance: 0 },
     ],
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await expect(readyToAssign(page)).toHaveText("$700.00");
   await openRegister(page, "Travel card");
   const card = transactions(page)
@@ -119,11 +117,11 @@ test("card debt and zero openings follow account, month, and search filters", as
   await expect(openings).toHaveCount(3);
 });
 
-test("compact all-account Starting Balances use ordinary adjustment rows", async ({
+test("compact Starting Balances use adjustment rows and color positive amounts", async ({
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     additionalAccounts: [
       {
         id: "card",
@@ -133,8 +131,6 @@ test("compact all-account Starting Balances use ordinary adjustment rows", async
       },
     ],
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/app/accounts?month=${budget.month}`);
   const openings = transactions(page).filter({ hasText: "Starting Balance" });
@@ -145,13 +141,7 @@ test("compact all-account Starting Balances use ordinary adjustment rows", async
   await expect(
     openings.filter({ hasText: "Category not needed" }),
   ).toBeVisible();
-});
 
-test("compact positive openings retain the register's positive money treatment", async ({
-  page,
-  budget,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/app/accounts/checking?month=${budget.month}`);
   const amount = transactions(page)
     .filter({ hasText: "Starting Balance" })

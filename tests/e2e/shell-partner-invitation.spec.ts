@@ -1,6 +1,6 @@
 import { setupClerkTestingToken } from "@clerk/testing/playwright";
-import { invitationLink, signUp, stroke } from "./partner-household";
-import { expect, test, shellPath } from "./shell-fixture";
+import { sendInvitation, signUp, stroke } from "./partner-household";
+import { expect, test } from "./shell-fixture";
 
 test("an invitation sent from Settings becomes a shared budget for someone new", async ({
   page,
@@ -8,20 +8,11 @@ test("an invitation sent from Settings becomes a shared budget for someone new",
   browser,
   baseURL,
 }) => {
-  const sender = await budgets.create({ name: "Sender budget" });
   const email = await budgets.newcomer();
 
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto(shellPath);
-  await budgets.signIn(page, sender);
-  await page.goto(`${shellPath}/settings/people`);
-  await page.getByLabel("Their email", { exact: true }).fill(email);
-  await page.getByRole("button", { name: "Write invitation" }).click();
-  await page.getByRole("button", { name: "Turn over to sign" }).click();
-  await page.getByRole("button", { name: "Sign with my name instead" }).click();
-  await page.getByRole("button", { name: "Send invitation" }).click();
-  await expect(page.getByText(`Invited ${email}`)).toBeVisible();
-  const path = await invitationLink(email);
+  await budgets.open(page, { name: "Sender budget" });
+  const path = await sendInvitation(page, email);
 
   // The partner opens the link in a browser of their own, signed out.
   const context = await browser.newContext({

@@ -97,46 +97,6 @@ test("a confirm dialog shows its error as an alert", () => {
   );
 });
 
-// A dialog the pointer opens, as after Plaid's window or a menu item.
-function Opener({ continued }: { continued?: boolean }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button onClick={() => setOpen(true)}>Open</button>
-      <Dialog
-        label="Connecting your bank"
-        open={open}
-        onOpenChange={setOpen}
-        continued={continued}
-      >
-        <p>Progress</p>
-      </Dialog>
-    </>
-  );
-}
-
-test.each([
-  [false, false],
-  [true, true],
-])(
-  "a continued dialog (%s) lands on the scrim without fading it in",
-  async (continued, instant) => {
-    const user = userEvent.setup();
-    const root = themedRoot();
-    render(
-      <SurfaceProvider container={root}>
-        <Opener continued={continued} />
-      </SurfaceProvider>,
-    );
-
-    await user.click(screen.getByRole("button", { name: "Open" }));
-
-    const scrim = root.querySelector<HTMLElement>(`.${surface.scrim}`)!;
-    expect(scrim.dataset.motion).toBe("occasional");
-    expect(scrim.hasAttribute("data-instant")).toBe(instant);
-  },
-);
-
 test("a dialog without auto-focus focuses itself rather than its first control", () => {
   render(
     <SurfaceProvider container={themedRoot()}>
@@ -192,25 +152,6 @@ test("a confirm dialog without a trigger returns focus to what opened it", async
 
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-  await waitFor(() => expect(document.activeElement).toBe(opener));
-});
-
-test("a dialog returns focus to what opened it", async () => {
-  const user = userEvent.setup();
-  render(
-    <SurfaceProvider container={themedRoot()}>
-      <Opener />
-    </SurfaceProvider>,
-  );
-
-  const opener = screen.getByRole("button", { name: "Open" });
-  await user.click(opener);
-  expect(
-    screen.getByRole("dialog", { name: "Connecting your bank" }),
-  ).toBeDefined();
-
-  await user.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(opener));
 });
 

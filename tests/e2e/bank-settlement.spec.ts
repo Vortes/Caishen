@@ -37,8 +37,6 @@ test("matched bank payments open on the second click and one confirmation persis
   void budget;
   const identity = await connectPartner({
     page,
-    browser,
-    baseURL,
     budgets,
     partnerName: "Alex",
   });

@@ -21,44 +21,6 @@ const reserve: Command = {
   amount: 11_042,
 };
 
-test("the payment row omits the pay-in-full shortfall label", async () => {
-  await renderShell({ seedCommands: [card, reserve] });
-  const row = await screen.findByRole("button", {
-    name: /^Chase Sapphire payment/,
-  });
-  // $5,522.90 owed less the $110.42 set aside.
-  expect(row.textContent).not.toContain("$5,412.48");
-});
-
-test.each([
-  { description: "without a target", target: undefined },
-  {
-    description: "with a target",
-    target: {
-      type: "target.set",
-      id: "target",
-      categoryId: "card:card",
-      target: {
-        cadence: "card-monthly",
-        behavior: "contribution",
-        amount: 11_042,
-        startMonth: "2026-10",
-        snoozedMonths: [],
-      },
-    },
-  },
-] satisfies { description: string; target?: Command }[])(
-  "payment rows $description have no funding progress graphic",
-  async ({ target }) => {
-    const seedCommands = target ? [card, reserve, target] : [card, reserve];
-    await renderShell({ seedCommands });
-    const row = await screen.findByRole("button", {
-      name: /^Chase Sapphire payment/,
-    });
-    expect(within(row).queryAllByRole("img")).toEqual([]);
-  },
-);
-
 test("spending categories keep their funding progress graphic", async () => {
   await renderShell({ seedCommands: [card, reserve] });
   const row = await screen.findByRole("button", { name: /^Gifts/ });

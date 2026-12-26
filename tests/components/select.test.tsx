@@ -75,17 +75,6 @@ test("typing jumps to the option that starts with it, and Home and End reach the
   expect(screen.getByRole("status").textContent).toBe("credit");
 });
 
-test("a click on an option picks it", async () => {
-  const user = userEvent.setup();
-  render(<AccountType />);
-
-  await user.click(screen.getByRole("combobox", { name: "Account type" }));
-  await user.click(screen.getByRole("option", { name: "Credit card" }));
-
-  expect(screen.getByRole("status").textContent).toBe("credit");
-  expect(screen.queryByRole("listbox")).toBeNull();
-});
-
 test("Escape closes the list without picking, and focus returns to the select", async () => {
   const user = userEvent.setup();
   render(<AccountType />);
@@ -146,6 +135,7 @@ test("the select sends its name and current value with its form", async () => {
   await user.click(
     screen.getByRole("option", { name: "Tracking / brokerage" }),
   );
+  expect(screen.queryByRole("listbox")).toBeNull();
   await user.click(screen.getByRole("button", { name: "Add account" }));
 
   expect(sent?.get("kind")).toBe("tracking");

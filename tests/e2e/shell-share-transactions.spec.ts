@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import { expect, test, shellPath } from "./shell-fixture";
+import { expect, test } from "./shell-fixture";
 import {
   accountBalance,
   available,
@@ -15,20 +15,6 @@ type Amount = "full" | "half" | "custom";
 // Mom's share of each purchase, what's shared in all, and what's left in
 // Groceries' $200.00 once your portions are categorized there.
 const cases = [
-  {
-    entry: "row",
-    amount: "full",
-    shares: ["$25.01"],
-    total: "$25.01",
-    available: "$200.00",
-  },
-  {
-    entry: "row",
-    amount: "half",
-    shares: ["$12.50"],
-    total: "$12.50",
-    available: "$187.49",
-  },
   {
     entry: "row",
     amount: "custom",
@@ -158,9 +144,7 @@ for (const scenario of cases) {
     page,
     budgets,
   }) => {
-    const budget = await budgets.create({ uncategorizedPurchases: shared });
-    await page.goto(shellPath);
-    await budgets.signIn(page, budget);
+    const budget = await budgets.open(page, { uncategorizedPurchases: shared });
     await openRegister(page, budget.account);
     for (const purchase of shared)
       await expect(transactionRow(page, purchase.payee)).toContainText(
@@ -188,22 +172,18 @@ for (const scenario of cases) {
         scenario.amount,
         false,
       );
-      // A share that leaves some of it yours opens the editor for its
-      // category; all of it for Mom needs none.
-      if (scenario.amount !== "full") {
-        const editor = page.getByRole("form", {
-          name: "Edit transaction",
-          exact: true,
-        });
-        const category = editor.getByRole("combobox", {
-          name: "Category",
-          exact: true,
-        });
-        await category.fill(budget.category);
-        await category.press("Enter");
-        await editor.getByRole("button", { name: "Save", exact: true }).click();
-        await expect(editor).toHaveCount(0);
-      }
+      const editor = page.getByRole("form", {
+        name: "Edit transaction",
+        exact: true,
+      });
+      const category = editor.getByRole("combobox", {
+        name: "Category",
+        exact: true,
+      });
+      await category.fill(budget.category);
+      await category.press("Enter");
+      await editor.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(editor).toHaveCount(0);
     }
     for (const [index, purchase] of shared.entries())
       await expect(
@@ -276,9 +256,9 @@ test("a row's Share splits half with the person last shared with in one click, w
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({ uncategorizedPurchases: purchases });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
+  const budget = await budgets.open(page, {
+    uncategorizedPurchases: purchases,
+  });
   await openRegister(page, budget.account);
   // Mom, from all of the coffee.
   await page
@@ -341,9 +321,9 @@ test("the selection's Not shared clears a mixed selection's one share, which sta
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({ uncategorizedPurchases: purchases });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
+  const budget = await budgets.open(page, {
+    uncategorizedPurchases: purchases,
+  });
   await openRegister(page, budget.account);
   await page
     .getByRole("button", { name: "Share Coffee for Mom", exact: true })

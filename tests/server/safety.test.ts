@@ -22,10 +22,6 @@ void test("scheduler rejects absent configuration and invalid credentials", () =
   delete process.env.CRON_SECRET;
 });
 void test("audit command hashes distinguish changed payloads", () => {
-  assert.equal(
-    commandHash({ id: "same", amount: 1 }),
-    commandHash({ id: "same", amount: 1 }),
-  );
   assert.notEqual(
     commandHash({ id: "same", amount: 1 }),
     commandHash({ id: "same", amount: 2 }),

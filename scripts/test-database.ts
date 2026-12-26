@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import { run, withTestPostgres } from "../src/server/dev/test-postgres";
 
 const usage = `Usage: npm run test:db [-- <node --test arguments>]
@@ -35,6 +36,13 @@ async function main() {
         "--import",
         "./tests/database/setup.ts",
         "--test",
+        // Leave capacity for Postgres while each file copies its database
+        // and starts its own Prisma pool. Allow explicit CLI overrides.
+        ...(!args.some((arg) => arg.startsWith("--test-concurrency"))
+          ? [
+              `--test-concurrency=${Math.min(4, Math.max(1, availableParallelism() - 1))}`,
+            ]
+          : []),
         ...args,
         ...(namesTests ? [] : [allTests]),
       ],

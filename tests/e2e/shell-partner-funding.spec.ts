@@ -45,13 +45,9 @@ test("what's still to fund for your partner is set aside by categorizing their p
 }) => {
   test.setTimeout(180_000);
   // $1,000.00 in checking, $200.00 in Groceries, and Parking to fill.
-  const budget = await budgets.create({ categories: ["Parking"] });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
+  const budget = await budgets.open(page, { categories: ["Parking"] });
   const identity = await connectPartner({
     page,
-    browser,
-    baseURL,
     budgets,
     partnerName: "Jordan",
   });

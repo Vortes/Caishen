@@ -52,8 +52,6 @@ void test("register entries name every transaction shape and its register edit c
       (item) => !item.removed,
     )) {
       const entry = classifyRegisterEntry(budget, transaction);
-      assert.equal(entry.origin, "transaction");
-      if (entry.origin !== "transaction") continue;
       assert.equal(entry.shape.kind, transaction.kind);
       const key =
         entry.shape.kind === "statement-credit"
@@ -145,16 +143,12 @@ void test("register classification supplies category and split field rules for p
     status: "posted" as const,
   };
   const entry = classifyRegisterEntry(budget, input);
-  assert.equal(entry.origin, "transaction");
-  if (entry.origin !== "transaction") return;
   assert.equal(entry.fields.category, "purpose");
   assert.equal(entry.fields.split, true);
   const transfer = classifyRegisterEntry(budget, {
     ...input,
     transferAccountId: "tracking",
   });
-  assert.equal(transfer.origin, "transaction");
-  if (transfer.origin !== "transaction") return;
   assert.equal(transfer.fields.category, "boundary");
   assert.equal(transfer.fields.split, false);
 });

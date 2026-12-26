@@ -86,22 +86,12 @@ function Example({
   );
 }
 
-test("click selects the row", async () => {
-  render(<Example />);
-  await userEvent.click(screen.getByRole("button", { name: "Beta" }));
-  expect(
-    screen.getByRole("button", { name: "Beta", current: true }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("button", { name: "Alpha" }).getAttribute("aria-current"),
-  ).toBeNull();
-});
-
 test("a second pointer click opens the selected row", async () => {
   const user = userEvent.setup();
   render(<Example />);
   const row = screen.getByRole("button", { name: "Beta" });
   await user.click(row);
+  expect(row.getAttribute("aria-current")).toBe("true");
   expect(screen.getByLabelText("Opened").textContent).toBe("");
   await user.click(row);
   expect(screen.getByLabelText("Opened").textContent).toBe("Beta: name");

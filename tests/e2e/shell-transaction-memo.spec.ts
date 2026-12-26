@@ -18,11 +18,9 @@ test("a memo saves with its purchase, shows in its row, and search finds it", as
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     purchase: { payee: "Corner Grocer", amount: 4_210 },
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await openRegister(page, budget.account);
 
   const form = await openTransaction(page, "Corner Grocer");
@@ -52,11 +50,9 @@ test("one click outside an open transaction leaves it, unless it has changes", a
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     purchase: { payee: "Corner Grocer", amount: 4_210 },
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await openRegister(page, budget.account);
   const startingBalance = transactionRow(page, "Starting Balance");
 
@@ -112,13 +108,9 @@ test("a shared purchase's memo is the partners' to edit, and both see it", async
   baseURL,
 }) => {
   test.setTimeout(180_000);
-  const budget = await budgets.create();
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
+  const budget = await budgets.open(page);
   const jordan = await connectPartner({
     page,
-    browser,
-    baseURL,
     budgets,
     partnerName: "Jordan",
   });

@@ -10,10 +10,15 @@ permissions:
 
 jobs:
   check:
+    name: ${{ matrix.suite }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [check, unit]
     concurrency:
-      group: ci-check-${{ github.ref }}
+      group: ci-${{ matrix.suite }}-${{ github.ref }}
       cancel-in-progress: true
     env:
       SKIP_ENV_VALIDATION: "1"
@@ -28,13 +33,17 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npx prisma generate
       - name: Lint and type check
+        if: matrix.suite == 'check'
         run: npm run check
       - name: Check formatting
+        if: matrix.suite == 'check'
         run: npm run format:check
-      - name: Unit and component tests
-        run: npm test
       - name: Database tests
+        if: matrix.suite == 'check'
         run: npm run test:db
+      - name: Unit and component tests
+        if: matrix.suite == 'unit'
+        run: npm test
 
   e2e:
     name: e2e (${{ matrix.suite }})
@@ -76,8 +85,10 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx prisma generate
-      - name: Install Chrome
-        run: npx playwright install --with-deps chrome
+      - name: Ensure Chrome is available
+        run: |
+          node -e 'require("@playwright/test").chromium.launch({ channel: "chrome" }).then(browser => browser.close())' ||
+            npx playwright install --with-deps chrome
       - name: E2E tests
         env:
           SUITE: ${{ matrix.suite }}
