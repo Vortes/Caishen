@@ -149,17 +149,21 @@ export type RowSet = ReadonlyMap<TableName, ReadonlyMap<string, WireRow>>;
 
 // A row id joins its key's parts with "/". Budget rows start with the
 // budget owner's id.
+function encodePart(part: string): string {
+  return part.includes("%") || part.includes("/")
+    ? part.replaceAll("%", "%25").replaceAll("/", "%2F")
+    : part;
+}
+function decodePart(part: string): string {
+  return part.includes("%")
+    ? part.replace(/%(25|2F)/g, (code) => (code === "%25" ? "%" : "/"))
+    : part;
+}
 export function rowKey(...parts: string[]): string {
-  return parts
-    .map((part) => part.replaceAll("%", "%25").replaceAll("/", "%2F"))
-    .join("/");
+  return parts.map(encodePart).join("/");
 }
 export function rowKeyParts(id: string): string[] {
-  return id
-    .split("/")
-    .map((part) =>
-      part.replace(/%(25|2F)/g, (code) => (code === "%25" ? "%" : "/")),
-    );
+  return id.split("/").map(decodePart);
 }
 
 const budgetTables = new Set<TableName>([
@@ -189,7 +193,11 @@ const budgetTables = new Set<TableName>([
  * household's rows (members and everything shared).
  */
 export function rowOwner(row: Pick<WireRow, "table" | "id">): string | null {
-  return budgetTables.has(row.table) ? rowKeyParts(row.id)[0]! : null;
+  if (!budgetTables.has(row.table)) return null;
+  // Only the first part identifies the owner. Split before decoding so a
+  // slash in the owner's id stays part of the id.
+  const slash = row.id.indexOf("/");
+  return decodePart(slash < 0 ? row.id : row.id.slice(0, slash));
 }
 
 /**
@@ -200,9 +208,8 @@ export function rowVisibleTo(
   row: Pick<WireRow, "table" | "id">,
   viewerId: string,
 ): boolean {
-  return budgetTables.has(row.table)
-    ? rowKeyParts(row.id)[0] === viewerId
-    : true;
+  const owner = rowOwner(row);
+  return owner === null || owner === viewerId;
 }
 
 // A deep copy of a JSON value without undefined fields, which JSON storage
