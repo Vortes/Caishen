@@ -21,6 +21,7 @@ import {
   ledgerCommandSchema,
   projectBook,
 } from "~/domain/engine";
+import { ledgerMembers } from "~/domain/shared-ledger";
 import { personalSpendingEntries } from "~/domain/spending";
 import { budgetDay } from "~/domain/user-command";
 import {
@@ -137,11 +138,13 @@ async function openOverview(
   const [opened, connections, partner] = await Promise.all([
     opening,
     savedBankConnections(db, userId),
-    opening.then((budget) =>
-      budget?.ledger.status === "ready"
-        ? partnerProfile(db, budget.household.workspaceId, userId)
-        : null,
-    ),
+    opening.then((budget) => {
+      if (budget?.ledger.status !== "ready") return null;
+      const members = ledgerMembers(budget.ledger.state);
+      if (members.length === 1 && members[0]?.userId === userId)
+        return { partnerFirstName: null, partnerImageUrl: null };
+      return partnerProfile(db, budget.household.workspaceId, userId);
+    }),
   ]);
   const services = integrationStatus(process.env);
   const revision = opened?.household.revision ?? 0;
