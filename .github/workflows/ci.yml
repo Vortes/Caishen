@@ -55,11 +55,45 @@ jobs:
     steps:
       - run: test "${{ needs.checks.result }}" = success
 
-  e2e:
-    name: e2e (${{ matrix.suite }})
+  e2e-build:
     # The specs sign in through Clerk's development instance. A pull request
     # from a fork isn't given its secret key, so it runs without them.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: ci-e2e-build-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx prisma generate
+      - name: Build the app once for all E2E runners
+        env:
+          NEXT_DIST_DIR: .next/cache/e2e-build
+          SKIP_ENV_VALIDATION: "1"
+          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
+        run: |
+          npm run build -- --no-lint
+          tar --exclude="$NEXT_DIST_DIR/cache" -cf "$RUNNER_TEMP/e2e-build.tar" "$NEXT_DIST_DIR"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-build
+          path: ${{ runner.temp }}/e2e-build.tar
+          if-no-files-found: error
+          compression-level: 1
+          overwrite: true
+          retention-days: 7
+
+  e2e:
+    name: e2e (${{ matrix.suite }})
+    needs: e2e-build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -70,12 +104,12 @@ jobs:
         # Give each spec that renders the invitation in software its own
         # runner. Otherwise they start late and contend for the same CPUs.
         suite:
-          - bank
           - shell 1/2
           - shell 2/2
           - partner 1/2
           - partner 2/2
           - memo
+          - bank
           - bank settlement
     # All branches share one Clerk development instance. Keep suites parallel,
     # but queue other PRs' copies of the same suite so cleanup can finish.
@@ -88,6 +122,12 @@ jobs:
       CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: e2e-build
+          path: ${{ runner.temp }}
+      - name: Restore the app built in this run
+        run: tar -xf "$RUNNER_TEMP/e2e-build.tar"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
@@ -96,14 +136,18 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx prisma generate
-      - name: Install Chrome
-        run: npx playwright install --with-deps chrome
+      - name: Use the runner's Chrome when Playwright can launch it
+        run: |
+          node --input-type=module -e '
+            import { chromium } from "@playwright/test";
+            const browser = await chromium.launch({ channel: "chrome" });
+            console.log("Using Chrome", browser.version());
+            await browser.close();
+          ' || npx playwright install --with-deps chrome
       - name: E2E tests
         env:
+          CAISHEN_E2E_PREBUILT: "1"
           SUITE: ${{ matrix.suite }}
-          # The first runner (short bank suite) checks Next's generated types.
-          # The separate Type check job still checks the whole source tree.
-          E2E_BUILD: ${{ strategy.job-index == 0 && 'check-types' || 'compile' }}
         run: |
           # Each exclusion is also an inclusion, so new specs run by default.
           partners='shell-partner-.*\.spec\.ts'

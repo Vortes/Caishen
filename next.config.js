@@ -22,23 +22,30 @@ async function budgetScript() {
   return outputFiles[0]?.text;
 }
 
-/** @param {string} phase @returns {Promise<import("next").NextConfig>} */
-export default async function config(phase) {
+/**
+ * @param {string} phase
+ * @param {{ defaultConfig: import("next").NextConfig }} options
+ * @returns {Promise<import("next").NextConfig>}
+ */
+export default async function config(phase, { defaultConfig }) {
+  const isBuild = phase === PHASE_PRODUCTION_BUILD;
   const ciBrowserBuild =
+    isBuild &&
     process.env.GITHUB_ACTIONS === "true" &&
     process.env.NEXT_DIST_DIR === ".next/cache/e2e-build";
+  // Build workers each load the app to collect page data and render pages.
+  // Keep the framework's lower defaults on small runners.
+  const pageWorkers = defaultConfig.experimental?.cpus ?? 1;
   return {
     devIndicators: false,
     distDir: process.env.NEXT_DIST_DIR ?? ".next",
-    typescript: {
-      ignoreBuildErrors: ciBrowserBuild && process.env.E2E_BUILD === "compile",
-    },
     experimental: {
-      parallelServerBuildTraces: ciBrowserBuild,
+      ...(isBuild && pageWorkers > 3 ? { cpus: 3 } : {}),
+      ...(ciBrowserBuild ? { parallelServerBuildTraces: true } : {}),
     },
     env: {
       CAISHEN_BOOT:
-        phase === PHASE_PRODUCTION_BUILD || phase === PHASE_DEVELOPMENT_SERVER
+        isBuild || phase === PHASE_DEVELOPMENT_SERVER
           ? await budgetScript()
           : undefined,
       // The build the browser names on every pull (src/components/sync).
