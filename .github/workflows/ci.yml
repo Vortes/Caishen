@@ -125,10 +125,10 @@ jobs:
           path: ${{ runner.temp }}
       - name: Restore the app built in this run
         run: tar -xf "$RUNNER_TEMP/e2e-build.tar"
+      # Check the Linux binary Playwright's Chrome channel uses. Starting a
+      # throwaway browser here held a shared slot for up to 16 extra seconds.
       - name: Ensure Chrome is available
-        run: |
-          node -e 'require("@playwright/test").chromium.launch({ channel: "chrome" }).then(browser => browser.close())' ||
-            npx playwright install --with-deps chrome
+        run: /opt/google/chrome/chrome --version || npx playwright install --with-deps chrome
       - name: E2E tests
         env:
           CAISHEN_E2E_PREBUILT: "1"
