@@ -84,7 +84,6 @@ const columns: Record<string, ZodTypeAny> = {
 
 const directory = new URL("../stored-data/", import.meta.url);
 type Contract = {
-  when?: { kind: string };
   fields: string[];
   optional: string[];
   nullable: string[];
@@ -153,21 +152,14 @@ function assertLoads(column: string, value: unknown, description: string) {
     result.success,
     `${description} no longer loads. Stored data must remain readable (ADR 0006).\n${result.success ? "" : result.error.message}`,
   );
-  if (value === null) assert.equal(result.data, null, description);
-  for (const contract of contracts[column] ?? []) {
-    if (contract.when && (value as RecordValue).kind !== contract.when.kind)
-      continue;
-    if (!contract.fields.length)
-      assertRetained(value, result.data, description);
-    for (const path of contract.fields)
-      for (const at of locations(value, path)) {
-        assertRetained(
-          readAt(value, at),
-          readAt(result.data, at),
-          `${description}.${path}`,
-        );
-      }
+  if (column === "ReviewEvidence.evidence") {
+    // The evidence reader projects the revision, leaving archived facts opaque.
+    assert.deepEqual(result.data, {
+      revision: (value as RecordValue).revision,
+    });
+    return;
   }
+  assertRetained(value, result.data, description);
 }
 function samples(column: string) {
   const folder = new URL(`samples/${column}/`, directory);
@@ -198,42 +190,47 @@ void test("every Json column in the Prisma schema has a registered reader schema
 
 void test("every stored column and row table has an explicit compatibility contract", () => {
   assert.deepEqual(Object.keys(contracts).sort(), Object.keys(columns).sort());
+  for (const path of ["before[].table", "after[].table"])
+    assert.deepEqual(
+      contracts["Operation.changeSet"]![0]!.values[path],
+      [...tableNames].sort(),
+    );
 });
 for (const column of Object.keys(columns)) {
-  void test(`${column}: every saved record loads without losing stored fields or values`, () => {
-    for (const { file, value } of samples(column))
+  const entries = contracts[column];
+  assert.equal(entries?.length, 1, `Expected one contract for ${column}`);
+  const contract = entries[0]!;
+  const records = samples(column);
+  const scope =
+    column === "ReviewEvidence.evidence"
+      ? "revision"
+      : "stored fields or values";
+  void test(`${column}: every saved record loads without losing ${scope}`, () => {
+    for (const { file, value } of records) {
+      if (column in rowTables) {
+        for (const key of Object.keys(value as RecordValue))
+          assert.ok(
+            contract.fields.includes(key),
+            `${column}/${file}: unlisted field ${key}`,
+          );
+      }
       assertLoads(column, value, `${column}/${file}`);
+    }
   });
-  if (
-    contracts[column]?.some(
-      (contract) =>
-        contract.fields.length || Object.keys(contract.values).length,
-    )
-  )
+  if (contract.fields.length || Object.keys(contract.values).length)
     void test(`${column}: fixtures cover every recorded field and accepted enum value`, () => {
       const missing: string[] = [];
-      for (const contract of contracts[column] ?? []) {
-        const records = samples(column).filter(
-          ({ value }) =>
-            !contract.when ||
-            (value as RecordValue).kind === contract.when.kind,
+      for (const path of contract.fields) {
+        if (!records.some(({ value }) => locations(value, path).length))
+          missing.push(path);
+      }
+      for (const [path, accepted] of Object.entries(contract.values)) {
+        const seen = records.flatMap(({ value }) =>
+          locations(value, path).map((at) => readAt(value, at)),
         );
-        assert.ok(
-          records.length,
-          `Missing ${column} ${JSON.stringify(contract.when)} records`,
-        );
-        for (const path of contract.fields) {
-          if (!records.some(({ value }) => locations(value, path).length))
-            missing.push(path);
-        }
-        for (const [path, accepted] of Object.entries(contract.values)) {
-          const seen = records.flatMap(({ value }) =>
-            locations(value, path).map((at) => readAt(value, at)),
-          );
-          for (const literal of accepted)
-            if (!seen.includes(literal))
-              missing.push(`${path} = ${JSON.stringify(literal)}`);
-        }
+        for (const literal of accepted)
+          if (!seen.includes(literal))
+            missing.push(`${path} = ${JSON.stringify(literal)}`);
       }
       assert.deepEqual(
         missing,
@@ -241,66 +238,52 @@ for (const column of Object.keys(columns)) {
         `Add literal saved records covering ${column}: ${missing.join(", ")}`,
       );
     });
-  if (
-    contracts[column]?.some(
-      (contract) => contract.optional.length || contract.nullable.length,
-    )
-  )
+  if (contract.optional.length || contract.nullable.length)
     void test(`${column}: historical optional and nullable fields stay readable`, () => {
-      for (const contract of contracts[column] ?? []) {
-        const records = samples(column).filter(
-          ({ value }) =>
-            !contract.when ||
-            (value as RecordValue).kind === contract.when.kind,
+      for (const path of contract.optional) {
+        const split = path.lastIndexOf(".");
+        const parentPath = split === -1 ? "" : path.slice(0, split);
+        const field = path.slice(split + 1);
+        const absent = records.some(({ value }) =>
+          locations(value, parentPath).some((at) => {
+            const parent = readAt(value, at);
+            return (
+              parent !== null &&
+              typeof parent === "object" &&
+              !(field in parent)
+            );
+          }),
         );
-        for (const path of contract.optional) {
-          const split = path.lastIndexOf(".");
-          const parentPath = split === -1 ? "" : path.slice(0, split);
-          const field = path.slice(split + 1);
-          const absent = records.find(({ value }) =>
-            locations(value, parentPath).some((at) => {
-              const parent = readAt(value, at);
-              return (
-                parent !== null &&
-                typeof parent === "object" &&
-                !(field in parent)
-              );
-            }),
-          );
-          assert.ok(
-            absent,
-            `${column}: add a historical record with optional ${path} omitted`,
-          );
-          assertLoads(
-            column,
-            absent.value,
-            `${column}/${absent.file}: ${path} omitted`,
-          );
+        assert.ok(
+          absent,
+          `${column}: add a historical record with optional ${path} omitted`,
+        );
+      }
+      for (const path of contract.nullable) {
+        if (!path) {
+          if (!records.some(({ value }) => value === null))
+            assertLoads(column, null, `${column}: value is null`);
+          continue;
         }
-        for (const path of contract.nullable) {
-          let checked = 0;
-          for (const { file, value } of records)
-            for (const at of locations(value, path)) {
-              if (!at.length) {
-                assertLoads(column, null, `${column}/${file}: value is null`);
-                checked++;
-                continue;
-              }
-              const variant = structuredClone(value);
-              const parent = readAt(variant, at.slice(0, -1)) as RecordValue;
-              parent[at.at(-1)!] = null;
-              assertLoads(
-                column,
-                variant,
-                `${column}/${file}: ${path} is null`,
-              );
-              checked++;
+        let checked = false;
+        for (const { file, value } of records)
+          for (const at of locations(value, path)) {
+            const saved = readAt(value, at);
+            if (column === "Operation.changeSet") {
+              // Only tombstones have null data. Exercise real edit and delete pairs.
+              const row = readAt(value, at.slice(0, -1)) as RecordValue;
+              assert.equal(row.deleted, saved === null, `${file}: ${path}`);
+              if (saved === null) checked = true;
+              continue;
             }
-          assert.ok(
-            checked,
-            `${column}: no fixture exercises nullable ${path}`,
-          );
-        }
+            checked = true;
+            if (saved === null) continue;
+            const variant = structuredClone(value);
+            const parent = readAt(variant, at.slice(0, -1)) as RecordValue;
+            parent[at.at(-1)!] = null;
+            assertLoads(column, variant, `${column}/${file}: ${path} is null`);
+          }
+        assert.ok(checked, `${column}: no fixture exercises nullable ${path}`);
       }
     });
 }

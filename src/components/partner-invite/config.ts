@@ -2,8 +2,7 @@ import type { Washi } from "~/domain/invitation";
 import { lerp } from "./motion";
 
 // How the partner invite looks: the paper, the ink, the throw, the sky.
-// When things happen is in timeline.ts. Every random stream is keyed off
-// `seed`, so the same values always draw the same invite.
+// The seed keeps the card's edges, tear and seal consistent across renders.
 export const inviteConfig = {
   seed: 6943,
   flight: {

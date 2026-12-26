@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test, { afterEach, mock } from "node:test";
+import test, { afterEach, mock, type TestContext } from "node:test";
 
 import { PrismaClient } from "../../src/generated/prisma";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
@@ -8,6 +8,7 @@ import { respondToPlaidWebhook } from "../../src/server/plaid-webhook";
 import { fetchPlaidWebhookKey } from "../../src/server/services/banks";
 import { onboard } from "../../src/server/services/household-operations";
 import { encryptBankToken } from "../../src/server/token-crypto";
+import { setEnvironment } from "./fixtures";
 import { signedRequest, signingKey } from "../plaid-webhook-fixture";
 import {
   accessToken,
@@ -29,22 +30,8 @@ const fetchKey = async (keyId: string) => {
   return key.key;
 };
 
-const environmentKeys = [
-  "PLAID_CLIENT_ID",
-  "PLAID_SECRET",
-  "PLAID_ENV",
-  "BANK_TOKEN_ENCRYPTION_KEY",
-] as const;
-const originalEnvironment = Object.fromEntries(
-  environmentKeys.map((name) => [name, process.env[name]]),
-);
 afterEach(async () => {
   mock.restoreAll();
-  for (const name of environmentKeys) {
-    const value = originalEnvironment[name];
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
   const memberships = await db.workspaceMember.findMany({
     where: { clerkUserId: alice },
   });
@@ -60,11 +47,13 @@ test.after(async () => {
   await db.$disconnect();
 });
 
-async function harness() {
-  process.env.PLAID_CLIENT_ID = "fixture-client";
-  process.env.PLAID_SECRET = "fixture-secret";
-  process.env.PLAID_ENV = "sandbox";
-  process.env.BANK_TOKEN_ENCRYPTION_KEY = "a".repeat(64);
+async function harness(t: TestContext) {
+  setEnvironment(t, {
+    PLAID_CLIENT_ID: "fixture-client",
+    PLAID_SECRET: "fixture-secret",
+    PLAID_ENV: "sandbox",
+    BANK_TOKEN_ENCRYPTION_KEY: "a".repeat(64),
+  });
   await onboard(db, alice, {
     name: "Alice",
     month: "2026-10",
@@ -105,8 +94,8 @@ async function harness() {
   };
 }
 
-void test("ITEM ERROR with ITEM_LOGIN_REQUIRED marks the connection login required", async () => {
-  const h = await harness();
+void test("ITEM ERROR with ITEM_LOGIN_REQUIRED marks the connection login required", async (t) => {
+  const h = await harness(t);
   const response = await h.deliver({
     webhook_type: "ITEM",
     webhook_code: "ERROR",
@@ -123,8 +112,8 @@ void test("ITEM ERROR with ITEM_LOGIN_REQUIRED marks the connection login requir
   assert.equal((await h.saved()).status, "login_required");
 });
 
-void test("revoking one provider account preserves the Item and the other accounts", async () => {
-  const h = await harness();
+void test("revoking one provider account preserves the Item and the other accounts", async (t) => {
+  const h = await harness(t);
   await db.bankAccount.createMany({
     data: ["revoked-card", "other-card"].map((providerAccountId) => ({
       connectionId: h.connection.id,
@@ -174,7 +163,7 @@ void test("revoking one provider account preserves the Item and the other accoun
 });
 
 void test("an account revocation without Plaid's singular account_id is refused", async (t) => {
-  const h = await harness();
+  const h = await harness(t);
   const receipts = await db.bankProviderEvent.findMany({
     select: { id: true },
   });
@@ -197,8 +186,8 @@ void test("an account revocation without Plaid's singular account_id is refused"
   assert.equal((await h.saved()).status, "connected");
 });
 
-void test("an account revocation arriving before the first table read survives migration", async () => {
-  const h = await harness();
+void test("an account revocation arriving before the first table read survives migration", async (t) => {
+  const h = await harness(t);
   await db.bankConnection.update({
     where: { id: h.connection.id },
     data: {
@@ -237,8 +226,8 @@ void test("an account revocation arriving before the first table read survives m
   assert.equal((await h.saved()).status, "connected");
 });
 
-void test("pending disconnect, pending expiration, revoked permission, and new accounts each set what the Banks panel shows", async () => {
-  const h = await harness();
+void test("pending disconnect, pending expiration, revoked permission, and new accounts each set what the Banks panel shows", async (t) => {
+  const h = await harness(t);
   const item = (webhook: Record<string, unknown>) => ({
     item_id: h.connection.itemId,
     environment: "sandbox",
@@ -291,7 +280,7 @@ void test("pending disconnect, pending expiration, revoked permission, and new a
 });
 
 void test("only error-free legacy transaction updates are ignored without a warning for a known Item", async (t) => {
-  const h = await harness();
+  const h = await harness(t);
   const warn = t.mock.method(console, "warn", () => undefined);
   const update = {
     webhook_type: "TRANSACTIONS",
@@ -317,7 +306,7 @@ void test("only error-free legacy transaction updates are ignored without a warn
 });
 
 void test("SYNC_UPDATES_AVAILABLE records the request and runs the account update, which stores the Item's health from /item/get", async (t) => {
-  const h = await harness();
+  const h = await harness(t);
   const requests = mockPlaid(t.mock, {
     "/item/get": () => ({
       ...itemGetResponse({
@@ -396,7 +385,7 @@ void test("SYNC_UPDATES_AVAILABLE records the request and runs the account updat
 });
 
 void test("SYNC_UPDATES_AVAILABLE updates only the connection it names", async (t) => {
-  const h = await harness();
+  const h = await harness(t);
   const other = await db.bankConnection.create({
     data: {
       id: `connection-${randomUUID()}`,
@@ -433,7 +422,7 @@ void test("SYNC_UPDATES_AVAILABLE updates only the connection it names", async (
 });
 
 void test("LOGIN_REPAIRED returns a login-required connection to connected; unknown Items and unhandled codes are acknowledged; unverified deliveries are refused", async (t) => {
-  const h = await harness();
+  const h = await harness(t);
   t.mock.method(console, "warn", () => undefined);
   await db.bankConnection.update({
     where: { id: h.connection.id },
@@ -486,8 +475,8 @@ void test("LOGIN_REPAIRED returns a login-required connection to connected; unkn
   assert.deepEqual(h.scheduled, []);
 });
 
-void test("a webhook issued in the future is refused before changing Item health", async () => {
-  const h = await harness();
+void test("a webhook issued in the future is refused before changing Item health", async (t) => {
+  const h = await harness(t);
   const response = await respondToPlaidWebhook(
     signedRequest(
       JSON.stringify({
@@ -512,8 +501,8 @@ void test("a webhook issued in the future is refused before changing Item health
   assert.equal((await h.saved()).status, "connected");
 });
 
-void test("a webhook verification key request is audited before the sender has an authenticated user", async () => {
-  const h = await harness();
+void test("a webhook verification key request is audited before the sender has an authenticated user", async (t) => {
+  const h = await harness(t);
   const requestId = `key-request-${randomUUID()}`;
   mock.method(globalThis, "fetch", async () =>
     Response.json({ key: key.key, request_id: requestId }),
@@ -556,8 +545,8 @@ void test("a webhook verification key request is audited before the sender has a
   await db.bankProviderEvent.deleteMany({ where: { requestId } });
 });
 
-void test("a verified webhook records only its outcome and the owning connection in the audit trail", async () => {
-  const h = await harness();
+void test("a verified webhook records only its outcome and the owning connection in the audit trail", async (t) => {
+  const h = await harness(t);
   const response = await h.deliver({
     webhook_type: "ITEM",
     webhook_code: "ERROR",
@@ -599,7 +588,7 @@ void test("a verified webhook records only its outcome and the owning connection
 });
 
 void test("a verified webhook for an unknown Item is audited without attributing it to a user", async (t) => {
-  const h = await harness();
+  const h = await harness(t);
   const code = `UNKNOWN_${randomUUID()}`;
   t.after(() =>
     db.bankProviderEvent.deleteMany({ where: { method: `ITEM/${code}` } }),
@@ -634,7 +623,7 @@ void test("a verified webhook for an unknown Item is audited without attributing
 });
 
 void test("an unverified webhook is audited without trusting the Item or fields in its body", async (t) => {
-  const h = await harness();
+  const h = await harness(t);
   const existing = await db.bankProviderEvent.findMany({
     select: { id: true },
   });

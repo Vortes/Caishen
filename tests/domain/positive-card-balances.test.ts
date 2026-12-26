@@ -1,19 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  createBook,
-  execute,
-  projectBook,
-  type Command,
-} from "../../src/domain/engine";
+import type { CommandInput } from "./fixtures/command";
+import { createBook, execute, projectBook } from "../../src/domain/engine";
+import { referenceMaterialize } from "./reference/engine";
 
 const month = "2026-10";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
 function fixture(openingBalance: number, cash = 100_000) {
   let book = createBook("alice", "Alice", month);
   let sequence = 0;
-  const run = (command: WithoutId<Command>) => {
+  const run = (command: CommandInput) => {
     book = execute(book, "alice", {
       ...command,
       id: `operation-${++sequence}`,
@@ -36,6 +32,7 @@ function fixture(openingBalance: number, cash = 100_000) {
   run({ type: "category.add", categoryId: "food", name: "Food" });
   return {
     run,
+    replay: () => referenceMaterialize(book, "alice", month),
     view: (selectedMonth = month) => projectBook(book, "alice", selectedMonth),
   };
 }
@@ -43,6 +40,7 @@ function fixture(openingBalance: number, cash = 100_000) {
 void test("a positive card opening is assignable without creating payment reserves or income", () => {
   const f = fixture(10_000, 0);
   assert.equal(f.view().readyToAssign, 10_000);
+  assert.equal(f.replay().readyToAssign, 10_000);
   assert.equal(f.view().earnings, 0);
   assert.equal(f.view().accounts.find((a) => a.id === "card")!.reserve, 0);
   f.run({ type: "assign", categoryId: "food", month, amount: 10_000 });
@@ -64,9 +62,9 @@ void test("purchases below, at, and across zero reserve only the newly borrowed 
     f.run({ type: "assign", categoryId: "food", month, amount });
     f.run({
       type: "transaction.upsert",
-      transactionId: "purchase",
+      transactionId: "a-purchase",
       accountId: "card",
-      date: "2026-10-10",
+      date: "2026-10-01",
       amount: -amount,
       payee: "Groceries",
       categoryId: "food",
@@ -76,6 +74,10 @@ void test("purchases below, at, and across zero reserve only the newly borrowed 
     assert.equal(card.balance, balance);
     assert.equal(card.reserve, reserve);
     assert.equal(card.fundedSpending, reserve);
+    const replay = f.replay();
+    assert.equal(replay.accounts.get("card")!.reserve, reserve);
+    assert.equal(replay.categories.get("food")!.cashActivity, cashActivity);
+    assert.equal(replay.readyToAssign, ready);
     assert.equal(
       view.categories.find((c) => c.id === "food")!.cashActivity,
       cashActivity,
@@ -106,6 +108,7 @@ void test("statement credits reaching and crossing zero preserve the payment res
       balance,
     );
     assert.equal(f.view().accounts.find((a) => a.id === "card")!.reserve, 5000);
+    assert.equal(f.replay().accounts.get("card")!.reserve, 5000);
     assert.equal(f.view().readyToAssign, ready);
     f.run({ type: "assign", categoryId: "food", month, amount: 4000 });
     f.run({

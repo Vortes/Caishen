@@ -5,6 +5,7 @@ import {
   verify,
 } from "node:crypto";
 import { z } from "zod";
+import { readBoundedBody } from "./integrations/validation";
 import {
   bankConnectionStatusSchema,
   webhookChange,
@@ -89,8 +90,8 @@ export const plaidWebhookSchema = z
   });
 export type PlaidWebhook = z.infer<typeof plaidWebhookSchema>;
 
-const refused = (message = "Plaid webhook verification failed.") =>
-  new PlaidWebhookError(401, message);
+const refused = () =>
+  new PlaidWebhookError(401, "Plaid webhook verification failed.");
 
 function decodeSegment<T>(segment: string, schema: z.ZodType<T>): T {
   let parsed: unknown;
@@ -102,34 +103,6 @@ function decodeSegment<T>(segment: string, schema: z.ZodType<T>): T {
   const result = schema.safeParse(parsed);
   if (!result.success) throw refused();
   return result.data;
-}
-
-async function boundedBody(request: Request): Promise<Buffer> {
-  const declaredLength = request.headers.get("content-length");
-  if (declaredLength && Number(declaredLength) > MAX_BODY_BYTES)
-    throw new PlaidWebhookError(413, "Plaid webhook body is too large.");
-  const reader = request.body?.getReader();
-  if (!reader) throw refused();
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      length += value.byteLength;
-      if (length > MAX_BODY_BYTES) {
-        await reader.cancel();
-        throw new PlaidWebhookError(413, "Plaid webhook body is too large.");
-      }
-      chunks.push(value);
-    }
-  } catch (error) {
-    if (error instanceof PlaidWebhookError) throw error;
-    throw refused();
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks, length);
 }
 
 /**
@@ -151,8 +124,7 @@ export function cachedKeyFetcher(
 }
 
 /**
- * The verified webhook body, or a 401 PlaidWebhookError. The signature,
- * replay window, and body hash are all checked before the body is parsed.
+ * Check the signature, replay window and body hash before parsing the body.
  */
 export async function verifyPlaidWebhook(
   request: Request,
@@ -200,7 +172,15 @@ export async function verifyPlaidWebhook(
   const claims = decodeSegment(encodedClaims, claimsSchema);
   const age = now().getTime() / 1000 - claims.iat;
   if (age < 0 || age > REPLAY_WINDOW_SECONDS) throw refused();
-  const body = await boundedBody(request);
+  const body = await readBoundedBody(
+    request,
+    MAX_BODY_BYTES,
+    () => new PlaidWebhookError(413, "Plaid webhook body is too large."),
+  ).catch((error: unknown) => {
+    if (error instanceof PlaidWebhookError) throw error;
+    throw refused();
+  });
+  if (!body) throw refused();
   const digest = Buffer.from(
     createHash("sha256").update(body).digest("hex"),
     "utf8",

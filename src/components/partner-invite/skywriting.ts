@@ -20,23 +20,9 @@ import {
   WebGLRenderTarget,
 } from "three";
 import { random } from "./random";
+import { skyVertex } from "./sky-shader";
 import { SKY_HAND } from "./skywriting-font";
 
-// A line skywritten in cloud. A plane lays one trail of smoke, an even
-// width all along, so the line is lettered in a plain, even-stroked hand
-// and the trail follows its strokes. The trail is a chain of cotton-ball
-// puffs piled along each stroke, big ones down the middle and small ones
-// beading its rims, melted into one soft mass and lit from above: bright
-// domes, soft grey creases where they meet, a little haze round the edge.
-//
-// Each puff can be breathed away on its own: where the pointer rests it
-// thins, swells, and drifts off, opening holes and breaking wisps loose;
-// then, left alone, each wisp finds its own way back and the letters knit
-// together again. The breath runs on along the letters from where it
-// lands, rather than cutting a round hole, and the stir it leaves fades
-// rather than stopping dead, so the wisps follow the pointer's sweep a
-// moment after it has passed. The thick of a stroke holds; its rims fly.
-//
 // Two passes: the puffs, free to drift anywhere, are summed into a soft
 // height field; then the field is lit and grained into cloud. It draws
 // over the sky, on the sky's own canvas, at the screen's full resolution
@@ -195,14 +181,6 @@ const puffFragment = /* glsl */ `
   }
 `;
 
-const compositeVertex = /* glsl */ `
-  varying vec2 vUv;
-  void main() {
-    vUv = uv;
-    gl_Position = vec4(position.xy, 0.0, 1.0);
-  }
-`;
-
 const compositeFragment = /* glsl */ `
   uniform sampler2D uField;
   uniform sampler2D uDistance;
@@ -265,9 +243,7 @@ type Puff = {
   mobility: number;
 };
 
-// Draws with the sky's renderer, onto its canvas, after the sky. Calls
-// `onReady` once the hand it letters in has loaded, so a sky held still
-// knows to draw again.
+// Draws onto the sky's canvas. A still sky redraws when the font settles.
 export function createSkywriting(renderer: WebGLRenderer, onReady: () => void) {
   const camera = new OrthographicCamera();
 
@@ -318,10 +294,9 @@ export function createSkywriting(renderer: WebGLRenderer, onReady: () => void) {
   puffScene.userData.pass = "skywriting:target";
 
   // The field, lit and grained into cloud.
-  const empty = new DataTexture(new Uint8Array(1), 1, 1, RedFormat);
-  empty.needsUpdate = true;
+  let distance: DataTexture | null = null;
   const material = new ShaderMaterial({
-    vertexShader: compositeVertex,
+    vertexShader: skyVertex,
     fragmentShader: compositeFragment,
     // Over the sky, premultiplied.
     transparent: true,
@@ -335,7 +310,7 @@ export function createSkywriting(renderer: WebGLRenderer, onReady: () => void) {
     depthWrite: false,
     uniforms: {
       uField: { value: field.texture },
-      uDistance: { value: empty },
+      uDistance: { value: null },
       uSize: { value: [1, 1] },
       uLaid: { value: [1, 1] },
       uTrail: { value: 1 },
@@ -379,14 +354,21 @@ export function createSkywriting(renderer: WebGLRenderer, onReady: () => void) {
   // The letters' size (px), which the breath's reach is measured in.
   let stroke = 1;
   let written = "";
-  let loading = false;
-  // How the letters were laid out: on a mask this size, at this size; and
-  // how far the line has slid down since, when only the stage's height
-  // has changed.
+  const face = `40px ${SKY_HAND}`;
+  let ready = document.fonts.check(face);
+  if (!ready) {
+    // A failed download leaves the browser's fallback face available.
+    const resume = () => {
+      ready = true;
+      onReady();
+    };
+    void document.fonts.load(face).then(resume, resume);
+  }
+  // Puff positions depend on the stage width even when the mask is capped.
   let laid: {
     lines: string;
     width: number;
-    height: number;
+    maskHeight: number;
     fontSize: number;
   } | null = null;
   let lift = 0;
@@ -409,18 +391,7 @@ export function createSkywriting(renderer: WebGLRenderer, onReady: () => void) {
     // Letters the line, for a stage this size. Waits for the hand to load.
     write(lines: string[], width: number, height: number) {
       const key = `${lines.join("\n")}:${width}x${height}`;
-      if (key === written || !width || !height) return;
-      const face = `40px ${SKY_HAND}`;
-      if (!document.fonts.check(face)) {
-        if (!loading) {
-          loading = true;
-          void document.fonts.load(face).then(() => {
-            loading = false;
-            onReady();
-          });
-        }
-        return;
-      }
+      if (!ready || key === written || !width || !height) return;
       written = key;
       const scale = Math.max(1, width / MASK_WIDTH);
       const maskWidth = Math.round(width / scale);
@@ -431,20 +402,20 @@ export function createSkywriting(renderer: WebGLRenderer, onReady: () => void) {
       const text = lines.join("\n");
       if (
         laid?.lines === text &&
-        laid.width === maskWidth &&
+        laid.width === width &&
         Math.abs(
           letterSize(measuring, lines, maskWidth, maskHeight) / laid.fontSize -
             1,
         ) < 0.005
       ) {
-        lift = (maskHeight - laid.height) * 0.4 * scale;
+        lift = (maskHeight - laid.maskHeight) * 0.4 * scale;
         return;
       }
       const mask = lettered(lines, maskWidth, maskHeight);
       laid = {
         lines: text,
-        width: maskWidth,
-        height: maskHeight,
+        width,
+        maskHeight,
         fontSize: mask.fontSize,
       };
       lift = 0;
@@ -456,16 +427,10 @@ export function createSkywriting(renderer: WebGLRenderer, onReady: () => void) {
       const data = new Uint8Array(far.length);
       for (let i = 0; i < far.length; i++)
         data[i] = Math.min(255, Math.round(((far[i]! * scale) / reach) * 255));
-      const distance = new DataTexture(
-        data,
-        mask.width,
-        mask.height,
-        RedFormat,
-      );
+      distance?.dispose();
+      distance = new DataTexture(data, mask.width, mask.height, RedFormat);
       distance.magFilter = distance.minFilter = LinearFilter;
       distance.needsUpdate = true;
-      const previous = material.uniforms.uDistance!.value as DataTexture;
-      if (previous !== empty) previous.dispose();
       material.uniforms.uDistance!.value = distance;
       material.uniforms.uTrail!.value = trail;
       material.uniforms.uReach!.value = reach;
@@ -809,8 +774,7 @@ export function createSkywriting(renderer: WebGLRenderer, onReady: () => void) {
       puffMaterial.dispose();
       field.dispose();
       geometry.dispose();
-      (material.uniforms.uDistance!.value as DataTexture).dispose();
-      empty.dispose();
+      distance?.dispose();
       material.dispose();
     },
   };

@@ -8,7 +8,7 @@ export const viewport: Viewport = { viewportFit: "cover" };
 export default async function PartnerInvitePage({
   searchParams,
 }: {
-  searchParams: Promise<{ sky?: string }>;
+  searchParams: Promise<{ sky?: string | string[] }>;
 }) {
   const { sky } = await searchParams;
   return <PartnerInviteLab sky={sky === "night" ? "night" : "day"} />;

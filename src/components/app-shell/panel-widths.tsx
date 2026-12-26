@@ -12,7 +12,6 @@ import { INSPECTOR, SIDEBAR } from "./settings";
 
 // From here up the panels keep their own maximums.
 const UNLIMITED_FROM = 1800;
-// At and below this width both panels are drawers.
 const DRAWERS_BELOW = 861;
 const PHONE_BELOW = 561;
 
@@ -25,7 +24,7 @@ const SMALL_LAPTOP = { sidebar: 240, inspector: 340 };
 const TABLET_LANDSCAPE = { sidebar: 160, inspector: 340 };
 const DRAWERS = { sidebar: 320, inspector: 520 };
 
-export type PanelLimits = {
+type PanelLimits = {
   // Widest each panel can be at this width; null leaves the panel's own max.
   sidebarMax: number | null;
   inspectorMax: number | null;
@@ -63,15 +62,10 @@ export function usePanelLimits(): PanelLimits {
   const progress = (width - low.at) / (high.at - low.at);
   const between = (from: number, to: number) =>
     Math.round(from + (to - from) * progress);
-  const peekOnly = width < PEEK_ONLY_BELOW;
   return {
     sidebarMax: between(low.sidebar, high.sidebar),
-    // With the sidebar hidden, the details panel holds the tablet width and
-    // takes the sidebar's space; it narrows only when the sidebar returns.
-    inspectorMax: peekOnly
-      ? TABLET_LANDSCAPE.inspector
-      : between(low.inspector, high.inspector),
-    peekOnly,
+    inspectorMax: between(low.inspector, high.inspector),
+    peekOnly: width < PEEK_ONLY_BELOW,
   };
 }
 
@@ -102,5 +96,6 @@ function subscribeToResize(onChange: () => void) {
     window.removeEventListener("resize", onResize);
     cancelAnimationFrame(frame);
     window.clearTimeout(settle);
+    delete document.documentElement.dataset.windowResizing;
   };
 }

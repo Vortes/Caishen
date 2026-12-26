@@ -7,10 +7,7 @@ import {
   type HistoryDirection,
 } from "~/components/workspace/history-shortcuts";
 
-// Binds Cmd+Z, Cmd+Shift+Z, and Ctrl+Y to the budget's history while no
-// editor or popover is open. Outside a text field the shortcut belongs to
-// the budget: the browser's own undo would jump into the last edited field
-// and revert it, so it never runs here.
+// Outside an editor, the browser’s undo could revert the last edited field.
 export function useHistoryShortcuts({
   disabled,
   available,

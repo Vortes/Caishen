@@ -99,15 +99,17 @@ export function useReorderDrag<List extends HTMLElement = HTMLDivElement>({
     let order: string[] | null = null;
     let measured: (number | null)[] | null = null;
     let frame = 0;
+    let previousUserSelect: string | undefined;
     setArmed(true);
 
     const tops = () => measured ?? evenPlaces(list, ids.length);
     const top = () => pointerY - list.getBoundingClientRect().top - grab;
     const update = () => {
       if (!order) return;
-      y.set(top());
+      const position = top();
+      y.set(position);
       const places = tops();
-      const index = nearest(places, top());
+      const index = nearest(places, position);
       if (index < 0 || order.indexOf(id) === index) return;
       gapTarget.current = places[index]!;
       const rest = order.filter((value) => value !== id);
@@ -139,6 +141,7 @@ export function useReorderDrag<List extends HTMLElement = HTMLDivElement>({
         measured = places?.(id, list, "pointer") ?? null;
         gap.set(tops()[ids.indexOf(id)] ?? 0);
         window.getSelection()?.removeAllRanges();
+        previousUserSelect = document.body.style.userSelect;
         document.body.style.userSelect = "none";
         y.set(top());
         setDrag({ id, order });
@@ -197,7 +200,8 @@ export function useReorderDrag<List extends HTMLElement = HTMLDivElement>({
       window.removeEventListener("keydown", key, true);
       scroller?.removeEventListener("scroll", update);
       cancelAnimationFrame(frame);
-      document.body.style.userSelect = "";
+      if (previousUserSelect !== undefined)
+        document.body.style.userSelect = previousUserSelect;
       cleanup.current = null;
     };
     window.addEventListener("pointermove", move);

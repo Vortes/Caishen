@@ -1,3 +1,5 @@
+import { weekdaysIn } from "./auto-assign";
+import { isCalendarDate } from "./calendar-date";
 import {
   classifyRegisterEntry,
   TRANSACTION_ACTION_LIMIT,
@@ -15,24 +17,29 @@ import {
   isFullShare,
   shareAt,
   shareContribution,
+  spendingCategory,
 } from "./counterparty";
 export { counterpartyRegisterEntries } from "./counterparty";
 import {
+  indexTransfers,
   isTransfer,
   settledBudget,
-  transferCounterparts,
+  transferDirection,
   transferPayee,
   transferNeedsCategory,
   READY_TO_ASSIGN,
 } from "./transfers";
 import {
+  findBudget,
   isPersonalLedger,
   ledgerMembers,
   projectSharedLedger,
+  storedIdentifier,
   type AccountingState,
   type PersonalLedger,
+  type SharedLedgerFacts,
 } from "./shared-ledger";
-import { personalSpendingEntries } from "./spending";
+import { countsTowardAmountPaid, personalSpendingEntries } from "./spending";
 import {
   entryCounts,
   formerPartnerEntrySchema,
@@ -48,7 +55,6 @@ import {
   sideCategory,
   sideNeedsCategory,
   sideSpending,
-  spendingCategory,
   synchronizePartnerEntries,
   writeEntry,
   type FormerPartnerEntry,
@@ -56,6 +62,7 @@ import {
   type PartnerSide,
 } from "./partner-ledger";
 import {
+  acceptsSettlementLeg,
   activeSettlements,
   isSettlementLeg,
   openRequest,
@@ -63,17 +70,28 @@ import {
   partnerRequestSchema,
   partnerSettlementSchema,
   storedSettlementLegIssues,
-  type PartnerRequest,
   type PartnerSettlement,
 } from "./partner-settlements";
 import { canonicalJson } from "./canonical-json";
-import { Changes, type Ownership, type SharedRecordRef } from "./changes";
+import {
+  Changes,
+  SharedRecord,
+  type Ownership,
+  type SharedRecordRef,
+} from "./changes";
 import { payeeKey, rememberCategorizations } from "./payee-memory";
 import { personKey } from "./person-name";
 import { keepsCardRules, personRole } from "./person-role";
 import { foldAssignments, type ChangeSet } from "./rows";
 
-const identifier = z.string().min(1).max(160);
+const identifierLimit = 160;
+const identifier = z.string().min(1).max(identifierLimit);
+// A saved transaction ID, such as a transfer's other side, can be longer
+// than the operation ID it comes from.
+const transactionSelection = z
+  .array(storedIdentifier)
+  .min(1)
+  .max(TRANSACTION_ACTION_LIMIT);
 const cents = z.number().int().safe();
 const positiveCents = cents.refine(
   (value) => value > 0,
@@ -83,15 +101,8 @@ const nonnegativeCents = cents.refine(
   (value) => value >= 0,
   "Amount cannot be negative",
 );
-const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
-const daySchema = z
-  .string()
-  .regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/)
-  .refine(
-    (value) =>
-      new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value,
-    "Invalid calendar date",
-  );
+export const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
+const daySchema = z.string().refine(isCalendarDate, "Invalid calendar date");
 
 export const targetSchema = z
   .object({
@@ -187,7 +198,7 @@ const transactionInput = {
   memo: memoInput,
   counterpartyShare: shareInputSchema.nullable().optional(),
   recordedAt: z.string().datetime().optional(),
-  transactionId: identifier,
+  transactionId: storedIdentifier,
   accountId: identifier,
   date: daySchema,
   amount: cents,
@@ -305,7 +316,7 @@ export const commandSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("transaction.repayment"),
     id: identifier,
-    transactionId: identifier,
+    transactionId: storedIdentifier,
     counterpartyAccountId: identifier.nullable(),
     recordedAt: z.string().datetime().optional(),
   }),
@@ -492,39 +503,39 @@ export const commandSchema = z.discriminatedUnion("type", [
     type: z.literal("transaction.remove"),
     recordedAt: z.string().datetime().optional(),
     id: identifier,
-    transactionId: identifier,
+    transactionId: storedIdentifier,
   }),
   z.object({
     type: z.literal("transaction.approve"),
     id: identifier,
-    transactionIds: z.array(identifier).min(1).max(TRANSACTION_ACTION_LIMIT),
+    transactionIds: transactionSelection,
   }),
   z.object({
     type: z.literal("transaction.reject"),
     recordedAt: z.string().datetime().optional(),
     id: identifier,
-    transactionIds: z.array(identifier).min(1).max(TRANSACTION_ACTION_LIMIT),
+    transactionIds: transactionSelection,
   }),
   z.object({
     type: z.literal("transaction.categorize"),
     recordedAt: z.string().datetime().optional(),
     id: identifier,
-    transactionId: identifier,
+    transactionId: storedIdentifier,
     categoryId: identifier,
   }),
   z.object({
     type: z.literal("transaction.categorize.batch"),
     recordedAt: z.string().datetime().optional(),
     id: identifier,
-    transactionIds: z.array(identifier).min(1).max(TRANSACTION_ACTION_LIMIT),
+    transactionIds: transactionSelection,
     categoryId: identifier,
   }),
   z.object({
     type: z.literal("transaction.merge"),
     recordedAt: z.string().datetime().optional(),
     id: identifier,
-    transactionId: identifier,
-    duplicateId: identifier,
+    transactionId: storedIdentifier,
+    duplicateId: storedIdentifier,
   }),
   // Loans in sidebar order, like account.reorder.
   z.object({
@@ -765,18 +776,11 @@ export type Audit = {
   sequence: number;
   fingerprint: string;
 };
-export type Book = {
-  version: 1;
+export type Book = SharedLedgerFacts & {
   budgets: Record<string, Budget>;
   audit: Audit[];
-  // The partner ledger both budgets share (src/domain/partner-ledger.ts).
-  partnerEntries?: PartnerEntry[];
-  // Settling up between the partners (src/domain/partner-settlements.ts).
-  partnerSettlements?: PartnerSettlement[];
-  partnerRequests?: PartnerRequest[];
 };
 
-export const storedIdentifier = z.string().min(1).max(1024);
 export const counterpartyShareSchema = z.object({
   accountId: storedIdentifier,
   amount: nonnegativeCents,
@@ -1093,7 +1097,6 @@ export const householdSchema = z.object({
   partnerSettlements: z.array(partnerSettlementSchema).optional(),
   partnerRequests: z.array(partnerRequestSchema).optional(),
 });
-export type Household = z.infer<typeof householdSchema>;
 export const bookSchema: z.ZodType<Book, z.ZodTypeDef, unknown> = z
   .object({
     version: z.literal(1),
@@ -1118,9 +1121,9 @@ export class AccountingError extends Error {
     this.name = "AccountingError";
   }
 }
-const fail = (message: string): never => {
+function fail(message: string): never {
   throw new AccountingError(message);
-};
+}
 const safe = (amount: number): number =>
   Number.isSafeInteger(amount)
     ? amount
@@ -1129,7 +1132,7 @@ const sum = (values: number[]): number =>
   values.reduce((total, value) => safe(total + value), 0);
 const monthOf = (day: string): string => day.slice(0, 7);
 const endOf = (month: string): string => `${month}-31`;
-const nextMonth = (month: string, count = 1): string => {
+export const nextMonth = (month: string, count = 1): string => {
   const date = new Date(`${month}-01T00:00:00Z`);
   date.setUTCMonth(date.getUTCMonth() + count);
   return date.toISOString().slice(0, 7);
@@ -1139,14 +1142,12 @@ const monthDistance = (start: string, end: string): number => {
   const b = end.split("-").map(Number);
   return (b[0]! - a[0]!) * 12 + b[1]! - a[1]!;
 };
+function ledgerBudgets(book: AccountingState): Budget[] {
+  return isPersonalLedger(book) ? [book.budget] : Object.values(book.budgets);
+}
+
 export const ownBudget = (book: AccountingState, userId: string): Budget =>
-  (isPersonalLedger(book)
-    ? book.budget.userId === userId
-      ? book.budget
-      : undefined
-    : Object.hasOwn(book.budgets, userId)
-      ? book.budgets[userId]
-      : undefined) ?? fail("Budget access denied");
+  findBudget(book, userId) ?? fail("Budget access denied");
 const getAccount = (budget: Budget, id: string): Account =>
   budget.accounts.find((account) => account.id === id) ??
   fail("Account access denied");
@@ -1250,13 +1251,14 @@ function moveCategoryHistory(
   }
   for (const assignment of [...budget.assignments]) {
     if (!ids.has(assignment.categoryId) || !assignment.amount) continue;
-    const existing = changes.assignment(budget, moveTo, assignment.month);
-    if (existing) existing.amount = safe(existing.amount + assignment.amount);
-    else
-      changes.addAssignment(budget, {
-        ...assignment,
-        categoryId: moveTo,
-      });
+    addAssignment(
+      changes,
+      budget,
+      moveTo,
+      assignment.month,
+      assignment.amount,
+      assignment.id,
+    );
   }
   for (const [key, memory] of Object.entries(budget.payeeMemory ?? {}))
     if (memory.categoryId && ids.has(memory.categoryId))
@@ -1317,9 +1319,7 @@ export function createBook(userId: string, name: string, month: string): Book {
 // Every counterparty is a person: one account and one paired envelope in
 // People each. The person linked to the other member of a partnered
 // household is the partner, found by linkedUserId under any id.
-/** A new person's account id. */
 export const personAccountId = (key: string) => `counterparty:person:${key}`;
-/** The paired envelope of a person's account. */
 export const personEnvelopeId = (accountId: string) =>
   `envelope:${accountId.replace(/^counterparty:/, "")}`;
 export const PEOPLE_GROUP = "People";
@@ -1331,6 +1331,17 @@ function refusePairedEnvelope(category: Category): void {
     fail(
       "A paired envelope changes only with its counterparty account. Choose a spending category",
     );
+}
+
+function requireSpendingCategory(
+  budget: Budget,
+  id: string,
+  message: string,
+): Category {
+  const category = getCategory(budget, id);
+  refusePairedEnvelope(category);
+  if (category.pairedAccountId || category.pairedLoanId) fail(message);
+  return category;
 }
 
 /** Whether an account is a person's: what they owe you or you owe them. */
@@ -1401,9 +1412,7 @@ function frozenFacts(budget: Budget, transaction?: Transaction): string {
 }
 
 function refuseFrozenChanges(book: AccountingState, changes: Changes): void {
-  for (const budget of isPersonalLedger(book)
-    ? [book.budget]
-    : Object.values(book.budgets)) {
+  for (const budget of ledgerBudgets(book)) {
     if (!budget.accounts.some(isFormerPartner)) continue;
     for (const { before, after } of changes.transactionEdits(budget))
       if (frozenFacts(budget, before) !== frozenFacts(budget, after))
@@ -1411,8 +1420,6 @@ function refuseFrozenChanges(book: AccountingState, changes: Changes): void {
   }
 }
 
-// Until shares and settlements write them, a counterparty account holds no
-// entries of its own, so its balance stays what its paired envelope shows.
 function ensureNoCounterpartyEntries(budget: Budget): void {
   const counterpartyIds = new Set(
     budget.accounts.filter(isCounterparty).map((account) => account.id),
@@ -1426,16 +1433,18 @@ function ensureNoCounterpartyEntries(budget: Budget): void {
     fail(directEntryAccountMessage);
 }
 
-// Category groups in plan order: the named ones first, then those known only
-// through their categories, in category order. People, which holds the
-// paired envelopes, leads until it's been named.
-export function planGroups(budget: Budget): string[] {
-  const groups = [
+function groupNames(budget: Budget): string[] {
+  return [
     ...new Set([
       ...(budget.groups ?? []),
       ...budget.categories.map((category) => category.group),
     ]),
   ];
+}
+
+// People leads the plan until the user sets its position.
+export function planGroups(budget: Budget): string[] {
+  const groups = groupNames(budget);
   const people = budget.categories.find(
     (category) => category.counterpartyAccountId,
   )?.group;
@@ -1469,13 +1478,12 @@ export function addMember(
   if (book.budgets[userId]) return structuredClone(book);
   if (Object.keys(book.budgets).length >= 2)
     fail("A household supports two members");
-  return {
-    ...structuredClone(book),
-    budgets: {
-      ...structuredClone(book.budgets),
-      ...createBook(userId, name, month).budgets,
-    },
+  const result = structuredClone(book);
+  result.budgets = {
+    ...result.budgets,
+    ...createBook(userId, name, month).budgets,
   };
+  return result;
 }
 
 export function mergeBooks(
@@ -1496,6 +1504,24 @@ export function mergeBooks(
     })),
   );
   return result;
+}
+
+export function remapShareHistory(
+  history: Transaction["history"],
+  point: (share: CounterpartyShare) => CounterpartyShare,
+): Transaction["history"] {
+  return history.map((change) =>
+    change.shareChanges
+      ? {
+          ...change,
+          shareChanges: change.shareChanges.map((share) => ({
+            ...share,
+            previous: share.previous && point(share.previous),
+            next: share.next && point(share.next),
+          })),
+        }
+      : change,
+  );
 }
 
 /**
@@ -1561,18 +1587,7 @@ export function closePartnerLedger(
       ? { linkedCounterpartyAccountId: accountId }
       : {}),
     ...(transaction.lines ? { lines: transaction.lines.map(pointed) } : {}),
-    history: transaction.history.map((change) =>
-      change.shareChanges
-        ? {
-            ...change,
-            shareChanges: change.shareChanges.map((share) => ({
-              ...share,
-              previous: share.previous && point(share.previous),
-              next: share.next && point(share.next),
-            })),
-          }
-        : change,
-    ),
+    history: remapShareHistory(transaction.history, point),
   }));
   if (budget.payeeMemory)
     budget.payeeMemory = Object.fromEntries(
@@ -1770,15 +1785,7 @@ function indexReplay(book: AccountingState, budget: Budget): ReplayIndex {
     // transferCounterparts would find it.
     transferCounterpart: (transaction) => {
       if (!isTransfer(transaction) || !transaction.linkedId) return undefined;
-      if (!transfers) {
-        transfers = new Map();
-        for (const item of budget.transactions)
-          if (!item.removed && isTransfer(item) && item.linkedId) {
-            const linked = transfers.get(item.linkedId) ?? [];
-            linked.push(item);
-            transfers.set(item.linkedId, linked);
-          }
-      }
+      transfers ??= indexTransfers(budget.transactions);
       return transfers
         .get(transaction.linkedId)
         ?.find((item) => item.id !== transaction.id);
@@ -1794,10 +1801,14 @@ function budgetThrough(
 ): Budget {
   monthSchema.parse(month);
   const budget = ownBudget(book, userId);
+  checkMonthRange(budget, month);
+  return budget;
+}
+
+function checkMonthRange(budget: Budget, month: string): void {
   if (month < budget.startMonth) fail("Month precedes the budget start");
   if (monthDistance(budget.startMonth, month) > 1200)
     fail("Budget date is too far in the future");
-  return budget;
 }
 
 function cashPosition(
@@ -1932,10 +1943,6 @@ export function materialize(
   return replay(book, budgetThrough(book, userId, month), month, cutoff);
 }
 
-// A paired envelope's card spending is kept per counterparty, so a repayment
-// funds the card its payer's shares were fronted on. Other categories' card
-// spending is kept under the category's own ID.
-const creditKey = (categoryId: string) => categoryId;
 const creditCategory = (key: string) => key.split("\u0000")[0]!;
 
 // Replays the budget month by month from its start through the given month.
@@ -2099,14 +2106,13 @@ function replay(
       categoryId: string;
       amount: number;
     }[] = [];
-    const cashByCategory = new Map<string, number>();
     const payments: Transaction[] = [];
     const debtTransfers: { from: string; to: string; amount: number }[] = [];
     for (const assignment of rows.assignments) {
+      const category = index.category(assignment.categoryId);
       const state = categories.get(assignment.categoryId)!;
       state.assigned = safe(state.assigned + assignment.amount);
       state.available = safe(state.available + assignment.amount);
-      const category = index.category(assignment.categoryId);
       if (category.pairedAccountId)
         accounts.get(category.pairedAccountId)!.reserve = safe(
           accounts.get(category.pairedAccountId)!.reserve + assignment.amount,
@@ -2154,10 +2160,8 @@ function replay(
           transaction.linkedCounterpartyAccountId,
         )!;
         counterparty.balance = safe(counterparty.balance - transaction.amount);
-        const category = budget.categories.find(
-          (item) =>
-            item.counterpartyAccountId ===
-            transaction.linkedCounterpartyAccountId,
+        const category = pairedEnvelope.get(
+          transaction.linkedCounterpartyAccountId,
         )!;
         const state = categories.get(category.id)!;
         state.activity = safe(state.activity + transaction.amount);
@@ -2169,14 +2173,12 @@ function replay(
         );
         state.available = safe(state.available + transaction.amount);
         state.cashActivity = safe(state.cashActivity + transaction.amount);
-        cashByCategory.set(
-          category.id,
-          safe((cashByCategory.get(category.id) ?? 0) + transaction.amount),
-        );
-        const key = creditKey(category.id);
         repaidByKey.set(
-          key,
-          safe((repaidByKey.get(key) ?? 0) + Math.max(0, transaction.amount)),
+          category.id,
+          safe(
+            (repaidByKey.get(category.id) ?? 0) +
+              Math.max(0, transaction.amount),
+          ),
         );
         // A partner paying your card directly is a repayment you paid
         // straight into the card: it funds the cards their shares were
@@ -2186,7 +2188,7 @@ function replay(
       if (transaction.kind === "reimbursement" || transaction.kind === "income")
         continue;
       const accountingLines = counterpartyLines(transaction).flatMap(
-        (line): { categoryId: string; amount: number; key?: string }[] => {
+        (line): { categoryId: string; amount: number }[] => {
           const share = line.counterpartyShare;
           if (!share)
             return line.categoryId
@@ -2195,9 +2197,7 @@ function replay(
           const contribution = shareContribution(line.amount, share);
           const counterparty = accounts.get(share.accountId)!;
           counterparty.balance = safe(counterparty.balance + contribution);
-          const paired = budget.categories.find(
-            (item) => item.counterpartyAccountId === share.accountId,
-          )!;
+          const paired = pairedEnvelope.get(share.accountId)!;
           return [
             ...(line.categoryId
               ? [
@@ -2210,12 +2210,11 @@ function replay(
             {
               categoryId: paired.id,
               amount: -contribution,
-              key: creditKey(paired.id),
             },
           ];
         },
       );
-      for (const { categoryId, amount, key } of accountingLines) {
+      for (const { categoryId, amount } of accountingLines) {
         const state = categories.get(categoryId)!;
         state.activity = safe(state.activity + amount);
         addActivity(categoryId, "transaction", transaction.id, amount);
@@ -2228,23 +2227,17 @@ function replay(
             ? amount
             : Math.max(0, nextLineBalance) - Math.max(0, lineBalance);
         lineBalance = nextLineBalance;
-        if (cashAmount) {
+        if (cashAmount)
           state.cashActivity = safe(state.cashActivity + cashAmount);
-          cashByCategory.set(
-            categoryId,
-            safe((cashByCategory.get(categoryId) ?? 0) + cashAmount),
-          );
-        }
         const creditAmount = safe(amount - cashAmount);
         if (creditAmount) {
           const cards =
-            creditByCategory.get(key ?? categoryId) ??
-            new Map<string, number>();
+            creditByCategory.get(categoryId) ?? new Map<string, number>();
           cards.set(
             account.id,
             safe((cards.get(account.id) ?? 0) - creditAmount),
           );
-          creditByCategory.set(key ?? categoryId, cards);
+          creditByCategory.set(categoryId, cards);
         }
       }
     }
@@ -2271,15 +2264,13 @@ function replay(
             safe((cards.get(entry.accountId) ?? 0) - amount),
           );
           creditByCategory.set(id, cards);
+          ledgerParts.push({
+            entryId: entry.id,
+            accountId: entry.accountId,
+            categoryId: id,
+            amount,
+          });
         }
-        for (const [categoryId, amount] of spending)
-          if (amount)
-            ledgerParts.push({
-              entryId: entry.id,
-              accountId: entry.accountId,
-              categoryId,
-              amount,
-            });
         if (linkedEntries && entry.accountId === linked?.id && change < 0)
           linkedEntries.set(entry.id, {
             entry,
@@ -2303,7 +2294,6 @@ function replay(
         addActivity(id, "partner", entry.id, amount);
         state.available = safe(state.available + amount);
         state.cashActivity = safe(state.cashActivity + amount);
-        cashByCategory.set(id, safe((cashByCategory.get(id) ?? 0) + amount));
       }
     }
     const paymentNeeds = new Map<string, number>();
@@ -2335,7 +2325,7 @@ function replay(
           state.opening +
             (priorCounterpartyCredit.get(categoryId) ?? 0) +
             state.assigned +
-            (cashByCategory.get(categoryId) ?? 0),
+            state.cashActivity,
         ),
       );
     }
@@ -2742,12 +2732,10 @@ function targetProgress(
       monthsRemaining: 0,
     };
   if (target.cadence === "weekly") {
-    const date = new Date(`${month}-01T00:00:00Z`);
-    let days = 0;
-    while (monthOf(date.toISOString()) === month) {
-      if (date.getUTCDay() === target.weekday) days++;
-      date.setUTCDate(date.getUTCDate() + 1);
-    }
+    const days =
+      target.weekday === undefined
+        ? 0
+        : weekdaysIn(month, target.weekday).length;
     total = safe(total * days);
   }
   if (target.cadence === "yearly" || target.cadence === "custom") {
@@ -2785,30 +2773,22 @@ function targetProgress(
       target.behavior === "refill" && month <= currentMonth
         ? Math.max(0, openingOfPeriod)
         : 0;
+    let required: number;
     if (target.behavior === "balance") {
       funded = Math.max(0, state.available);
-      const required = Math.max(
+      required = Math.max(
         0,
         Math.ceil(
           (total - Math.max(0, state.available - state.assigned)) /
             monthsRemaining,
         ),
       );
-      const needed = Math.max(0, required - state.assigned);
-      return {
-        needed: snoozed ? 0 : needed,
-        required,
-        funded,
-        total,
-        snoozed,
-        dueMonth,
-        monthsRemaining,
-      };
+    } else {
+      const remainingAtStart = Math.max(0, total - previousAssigned - carried);
+      required = Math.ceil(remainingAtStart / monthsRemaining);
+      funded = Math.max(0, safe(previousAssigned + state.assigned + carried));
     }
-    const remainingAtStart = Math.max(0, total - previousAssigned - carried);
-    const required = Math.ceil(remainingAtStart / monthsRemaining);
     const needed = Math.max(0, required - state.assigned);
-    funded = Math.max(0, safe(previousAssigned + state.assigned + carried));
     return {
       needed: snoozed ? 0 : needed,
       required,
@@ -2868,6 +2848,17 @@ export type Forecast = {
 function monthlyInterest(principal: number, rateBps: number): number {
   return safe(Number((BigInt(principal) * BigInt(rateBps) + 60000n) / 120000n));
 }
+
+function loanRateForMonth(loan: Loan, month: string): number {
+  const cutoff = endOf(month);
+  return (
+    loan.rates
+      .filter((entry) => entry.effectiveDate <= cutoff)
+      .sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate))[0]
+      ?.annualRateBps ?? 0
+  );
+}
+
 export function plannedLoanPayment(
   loan: Loan,
   month: string,
@@ -2877,11 +2868,7 @@ export function plannedLoanPayment(
   if (!target.dueDate) return target.amount;
   const months = Math.max(1, monthDistance(month, monthOf(target.dueDate)) + 1);
   if (months > 1200) fail("Payoff date is too far in the future");
-  const rate =
-    [...loan.rates]
-      .filter((entry) => entry.effectiveDate <= endOf(month))
-      .sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate))[0]
-      ?.annualRateBps ?? 0;
+  const rate = loanRateForMonth(loan, month);
   const principal = Math.max(
     0,
     loan.principal -
@@ -2908,11 +2895,7 @@ export function plannedLoanPayment(
 }
 export function forecastLoan(loan: Loan, month: string, extra = 0): Forecast {
   nonnegativeCents.parse(extra);
-  const rate =
-    [...loan.rates]
-      .filter((item) => item.effectiveDate <= endOf(month))
-      .sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate))[0]
-      ?.annualRateBps ?? 0;
+  const rate = loanRateForMonth(loan, month);
   let principal = Math.max(
     0,
     loan.principal -
@@ -2966,28 +2949,21 @@ export function projectBook(
   month: string,
   currentMonth = month,
 ) {
-  return projectAccountingState(book, userId, month, currentMonth);
-}
-
-function projectAccountingState(
-  book: AccountingState,
-  userId: string,
-  month: string,
-  currentMonth: string,
-) {
   const budget = ownBudget(book, userId);
+  monthSchema.parse(month);
+  checkMonthRange(budget, month);
+  const cutoff = endOf(month);
   const activity = new Map<string, ActivityEntry[]>();
   const linkedEntries = new Map<string, LinkedEntryFunding>();
   const calculated = replay(
     book,
-    budgetThrough(book, userId, month),
+    budget,
     month,
-    endOf(month),
+    cutoff,
     undefined,
     activity,
     linkedEntries,
   );
-  const cutoff = endOf(month);
   // Adjustments correct existing debt, including debt first entered this
   // month. They belong in the payoff target without treating new purchases
   // or payments as changes to the month's original requirement.
@@ -3017,11 +2993,7 @@ function projectAccountingState(
       continue;
     if (transaction.kind === "income" && transaction.status === "posted")
       earnings = safe(earnings + transaction.amount);
-    if (
-      transaction.kind === "purchase" ||
-      transaction.kind === "refund" ||
-      (transaction.kind === "transfer" && transaction.categoryId)
-    )
+    if (countsTowardAmountPaid(transaction))
       amountPaid = safe(amountPaid - transaction.amount);
   }
   const partnerFunding = linkedFunding(
@@ -3030,6 +3002,16 @@ function projectAccountingState(
     linkedEntries,
     month,
   );
+  const partnerSettlements = activeSettlements(book.partnerSettlements);
+  const counterpartyRegister = counterpartyRegisterEntries(budget, { cutoff });
+  const clearedByPerson = new Map<string, number>(
+    budget.accounts.filter(isCounterparty).map(({ id }) => [id, 0]),
+  );
+  for (const { accountId, amount } of counterpartyRegister) {
+    const previous = clearedByPerson.get(accountId);
+    if (previous !== undefined)
+      clearedByPerson.set(accountId, safe(previous + amount));
+  }
   const result = {
     budget: settledBudget(budget),
     month,
@@ -3081,12 +3063,7 @@ function projectAccountingState(
       ...calculated.accounts.get(account.id)!,
       cleared: isCounterparty(account)
         ? safe(
-            sum(
-              counterpartyRegisterEntries(budget, {
-                accountId: account.id,
-                cutoff,
-              }).map((entry) => entry.amount),
-            ) +
+            clearedByPerson.get(account.id)! +
               sum(
                 mirroredEntries(
                   ledgerEntries(budget, book.partnerEntries, account.id),
@@ -3101,12 +3078,12 @@ function projectAccountingState(
     personalSpending,
     amountPaid,
     earnings,
-    counterpartyRegister: counterpartyRegisterEntries(budget, { cutoff }),
+    counterpartyRegister,
     partnerLedger: partnerLedgerRows(
       budget,
       book.partnerEntries,
       cutoff,
-      activeSettlements(book.partnerSettlements),
+      partnerSettlements,
     ),
     // Each former partner's register, as it stood when it closed.
     formerPartnerLedgers: Object.fromEntries(
@@ -3124,7 +3101,7 @@ function projectAccountingState(
         ]),
     ),
     partnerFunding,
-    partnerSettlements: activeSettlements(book.partnerSettlements),
+    partnerSettlements,
     partnerRequest: openRequest(book.partnerRequests, book.partnerSettlements),
     members: ledgerMembers(book),
     loans: budget.loans.map((loan) => ({
@@ -3259,13 +3236,9 @@ function validateCardPayment(
   book: AccountingState,
   budget: Budget,
   cashAccountId: string,
-  cardAccountId: string,
   date: string,
   amount: number,
 ) {
-  requireCash(budget, cashAccountId);
-  if (getAccount(budget, cardAccountId).kind !== "credit")
-    fail("Select a credit-card account");
   const calculated = materialize(book, budget.userId, monthOf(date), date);
   if (amount > calculated.accounts.get(cashAccountId)!.balance)
     fail("Card payment requires cash already received by its payment date");
@@ -3276,10 +3249,10 @@ function appendTransaction(
   budget: Budget,
   operationId: string,
   input: Omit<Transaction, "revision" | "history" | "reviewed">,
-): void {
+): Transaction {
   if (budget.transactions.some((transaction) => transaction.id === input.id))
     fail("Transaction ID already exists");
-  changes.addTransaction(budget, {
+  const transaction: Transaction = {
     ...input,
     revision: 1,
     reviewed: true,
@@ -3294,7 +3267,86 @@ function appendTransaction(
         reason: "created",
       },
     ],
+  };
+  changes.addTransaction(budget, transaction);
+  return transaction;
+}
+
+function recordTransactionChange(
+  transaction: Transaction,
+  operationId: string,
+  reason: "removed" | "categorized",
+) {
+  transaction.history.push({
+    revision: ++transaction.revision,
+    amount: transaction.amount,
+    date: transaction.date,
+    payee: transaction.payee,
+    status: transaction.status,
+    operationId,
+    reason,
   });
+}
+
+function removeLoanPayment(
+  changes: Changes,
+  budget: Budget,
+  transaction: Transaction,
+) {
+  const loan =
+    budget.loans.find((item) =>
+      item.payments.some((payment) => payment.id === transaction.linkedId),
+    ) ?? fail("The confirmed loan payment could not be found");
+  changes.loan(budget, loan).payments = loan.payments.filter(
+    (payment) => payment.id !== transaction.linkedId,
+  );
+}
+
+function requireUniqueProviderId(
+  budget: Budget,
+  providerId?: string,
+  exceptId?: string,
+) {
+  if (
+    providerId &&
+    budget.transactions.some(
+      (item) =>
+        active(item) && item.id !== exceptId && item.providerId === providerId,
+    )
+  )
+    fail("Provider transaction already exists");
+}
+
+// Reassigning a receipt must not count that receipt against what was owed.
+export function owedBeforeRepayment(
+  budget: Budget,
+  accountId: string,
+  receipt: {
+    date: string;
+    amount: number;
+    linkedCounterpartyAccountId?: string;
+  },
+) {
+  const entries = counterpartyRegisterEntries(budget, {
+    accountId,
+    cutoff: receipt.date,
+  });
+  const balance = sum(entries.map((entry) => entry.amount));
+  return receipt.linkedCounterpartyAccountId === accountId
+    ? safe(balance + receipt.amount)
+    : balance;
+}
+
+function requireRepaymentPerson(budget: Budget, accountId: string): Account {
+  const counterparty = getAccount(budget, accountId);
+  if (!isCounterparty(counterparty)) fail("Choose who paid you back");
+  if (isFormerPartner(counterparty)) fail(frozenLedgerMessage);
+  // A one-sided repayment can't keep the partners' ledgers mirrored.
+  if (isLinkedPerson(counterparty))
+    fail(
+      "Payments between partners come from both partners' bank imports, matched into one settlement",
+    );
+  return counterparty;
 }
 
 function nextCleared(
@@ -3519,11 +3571,8 @@ function executeAccountingState<T extends AccountingState>(
             command.type === "transaction.categorize.batch",
         );
     } catch (error) {
-      // Whatever went wrong after reaching for a shared record is decided
-      // by the next run, which owns it.
-      if (!ownership?.missing.length) throw error;
-    }
-    if (ownership?.missing.length) {
+      if (!(error instanceof SharedRecord) || !ownership?.missing.length)
+        throw error;
       own.push(...ownership.missing);
       continue;
     }
@@ -3562,9 +3611,7 @@ function namedRecords(
       named.add(entry.source.transactionId);
   const refs: SharedRecordRef[] = [];
   const transactionIds = new Set<string>();
-  for (const budget of isPersonalLedger(book)
-    ? [book.budget]
-    : Object.values(book.budgets)) {
+  for (const budget of ledgerBudgets(book)) {
     const { userId } = budget;
     const links = new Set<string>();
     for (const transaction of budget.transactions)
@@ -3593,9 +3640,7 @@ function namedRecords(
 }
 
 const foldBudgets = (book: AccountingState, owned?: Set<object>) => {
-  for (const budget of isPersonalLedger(book)
-    ? [book.budget]
-    : Object.values(book.budgets)) {
+  for (const budget of ledgerBudgets(book)) {
     const folded = foldAssignments(budget.assignments);
     // Folding makes new assignments, which the command may write.
     if (folded !== budget.assignments)
@@ -3610,13 +3655,8 @@ function wholeCopy<T extends AccountingState>(original: T): T {
   return book;
 }
 
-/**
- * A command's working copy of a ledger. What stays small is copied whole.
- * The collections that grow with the budget's history get a list of their
- * own that holds the same records, so a command costs what it changes, not
- * what the budget holds. The records named in `own` are copied too, for the
- * command to write (see Ownership in changes.ts).
- */
+// History lists are copied, but their records stay shared until a command
+// needs to write them. See Ownership in changes.ts.
 function workingCopy<T extends AccountingState>(
   original: T,
   own: SharedRecordRef[],
@@ -3666,17 +3706,12 @@ function workingCopy<T extends AccountingState>(
     if (index < 0 || owned.has(records![index]!)) return;
     owned.add((records![index] = structuredClone(records![index]!)));
   };
-  const budgetOf = (userId: string) =>
-    isPersonalLedger(book)
-      ? book.budget.userId === userId
-        ? book.budget
-        : undefined
-      : Object.hasOwn(book.budgets, userId)
-        ? book.budgets[userId]
-        : undefined;
   for (const ref of own)
     if (ref.collection === "transaction")
-      take(budgetOf(ref.userId)?.transactions, (item) => item.id === ref.id);
+      take(
+        findBudget(book, ref.userId)?.transactions,
+        (item) => item.id === ref.id,
+      );
     else if (ref.collection === "partnerEntry")
       take(book.partnerEntries, (item) => item.id === ref.id);
     else if (ref.collection === "partnerSettlement")
@@ -3750,7 +3785,7 @@ function categorizeSide(
 function partnerEntry(book: AccountingState, entryId: string): PartnerEntry {
   const entry = book.partnerEntries?.find((item) => item.id === entryId);
   if (!entry || entry.removed) fail("This shared entry was removed");
-  return entry!;
+  return entry;
 }
 
 // A change to a shared entry, from either partner. It changes the payer's
@@ -3774,19 +3809,11 @@ function editPartnerEntry(
     fail("A share can't be more than the shared amount");
   if (source === "user" && !command.recordedAt)
     fail("Share edits require their recorded time");
-  const payer = isPersonalLedger(book)
-    ? book.budget.userId === entry.payerId
-      ? book.budget
-      : undefined
-    : book.budgets[entry.payerId];
+  const payer = findBudget(book, entry.payerId);
   const sourceLine = entry.source;
   if (!payer || !sourceLine) {
     if (sourceLine) {
-      if (
-        sourceLine.onSplitPurchase &&
-        command.amount !== undefined &&
-        amount !== entry.amount
-      )
+      if (sourceLine.onSplitPurchase && amount !== entry.amount)
         fail(splitPurchaseAmountMessage);
       if (share < Math.abs(amount) && !sourceLine.hasPurposeCategory)
         fail(purposeCategoryMessage);
@@ -3824,16 +3851,14 @@ function editPartnerEntry(
   const line = counterpartyLines(transaction).find(
     (item) => item.id === sourceLine.lineId,
   );
-  if (transaction.removed || !line?.counterpartyShare)
-    fail("This shared entry was removed");
+  if (!line?.counterpartyShare) fail("This shared entry was removed");
   const shareMode = classifyRegisterEntry(payer, transaction).capabilities
     .share;
   if (shareMode.mode !== "edit") fail("Shares apply to purchases and refunds");
-  if (transaction.lines && amount !== line!.amount)
+  if (transaction.lines && amount !== line.amount)
     fail(splitPurchaseAmountMessage);
   const date = command.date ?? transaction.date;
-  requireDate(payer, date);
-  const counterpartyShare = { ...line!.counterpartyShare!, amount: share };
+  const counterpartyShare = { ...line.counterpartyShare, amount: share };
   applyCommand(
     book,
     payer,
@@ -3862,7 +3887,7 @@ function editPartnerEntry(
               categoryId: item.categoryId,
               amount: item.amount,
               counterpartyShare:
-                item.id === line!.id
+                item.id === line.id
                   ? counterpartyShare
                   : (item.counterpartyShare ?? null),
             })),
@@ -3928,23 +3953,13 @@ function recordSettlement(
     const budget = book.budgets[leg.userId]!;
     requireDate(budget, leg.date);
     const account = getAccount(budget, leg.accountId);
-    if (
-      account.kind !== "cash" &&
-      !(account.kind === "credit" && leg.amount > 0)
-    )
+    if (!acceptsSettlementLeg(account, leg.amount))
       fail(
         "A settlement leaves a cash account and arrives in a cash account or credit card",
       );
     const partner =
       partnerAccountOf(budget) ?? fail("Both budgets need a Partner account");
-    if (
-      leg.providerId &&
-      budget.transactions.some(
-        (transaction) =>
-          active(transaction) && transaction.providerId === leg.providerId,
-      )
-    )
-      fail("Provider transaction already exists");
+    requireUniqueProviderId(budget, leg.providerId);
     appendTransaction(changes, budget, command.id, {
       id: settlementLegId(command.settlementId, leg.userId),
       accountId: account.id,
@@ -3970,6 +3985,12 @@ function recordSettlement(
       { actorId: actor.userId, operationId: command.id, reason: "matched" },
     ],
   });
+}
+
+function addCategory(changes: Changes, budget: Budget, category: Category) {
+  if (budget.categories.some((item) => item.id === category.id))
+    fail("Category ID already exists");
+  changes.addCategory(budget, category);
 }
 
 function applyCommand(
@@ -4012,35 +4033,17 @@ function applyCommand(
     case "counterparty.receive": {
       requireDate(budget, command.date);
       requireCash(budget, command.cashAccountId);
-      const counterparty = getAccount(budget, command.counterpartyAccountId);
-      if (!isCounterparty(counterparty)) fail("Choose who paid you back");
-      if (isFormerPartner(counterparty)) fail(frozenLedgerMessage);
-      // A partner's payment changes both budgets' ledger, which a
-      // one-sided repayment can't keep mirrored.
-      if (isLinkedPerson(counterparty))
-        fail(
-          "Payments between partners come from both partners' bank imports, matched into one settlement",
-        );
-      if (
-        command.providerId &&
-        budget.transactions.some(
-          (transaction) =>
-            active(transaction) &&
-            transaction.providerId === command.providerId,
-        )
-      )
-        fail("Provider transaction already exists");
+      const counterparty = requireRepaymentPerson(
+        budget,
+        command.counterpartyAccountId,
+      );
+      requireUniqueProviderId(budget, command.providerId);
       if (source === "user" && !command.recordedAt)
         fail("Repayments require their recorded time");
-      const outstanding = sum(
-        counterpartyRegisterEntries(budget, {
-          accountId: counterparty.id,
-          cutoff: command.date,
-        }).map((entry) => entry.amount),
-      );
+      const outstanding = owedBeforeRepayment(budget, counterparty.id, command);
       if (command.amount > outstanding)
         fail("Receipt exceeds the outstanding counterparty balance");
-      appendTransaction(changes, budget, command.id, {
+      const receipt = appendTransaction(changes, budget, command.id, {
         id: `${command.id}:receipt`,
         accountId: command.cashAccountId,
         date: command.date,
@@ -4052,7 +4055,6 @@ function applyCommand(
         linkedCounterpartyAccountId: counterparty.id,
         ...(command.providerId ? { providerId: command.providerId } : {}),
       });
-      const receipt = getTransaction(budget, `${command.id}:receipt`);
       receipt.reviewed = source === "user";
       receipt.history[0]!.actorId = actorId;
       receipt.history[0]!.at = command.recordedAt;
@@ -4066,24 +4068,11 @@ function applyCommand(
       if (!from && !transaction.linkedCounterpartyAccountId)
         fail("This inflow isn't a repayment");
       if (from) {
-        const counterparty = getAccount(budget, from);
-        if (!isCounterparty(counterparty)) fail("Choose who paid you back");
-        if (isFormerPartner(counterparty)) fail(frozenLedgerMessage);
-        if (isLinkedPerson(counterparty))
-          fail(
-            "Payments between partners come from both partners' bank imports, matched into one settlement",
-          );
-        // What they owed when it arrived, before this payment counted.
-        const outstanding = safe(
-          sum(
-            counterpartyRegisterEntries(budget, {
-              accountId: counterparty.id,
-              cutoff: transaction.date,
-            }).map((item) => item.amount),
-          ) +
-            (transaction.linkedCounterpartyAccountId === counterparty.id
-              ? transaction.amount
-              : 0),
+        const counterparty = requireRepaymentPerson(budget, from);
+        const outstanding = owedBeforeRepayment(
+          budget,
+          counterparty.id,
+          transaction,
         );
         if (transaction.amount > outstanding)
           fail(`${counterparty.name} owed less than this when it arrived`);
@@ -4129,52 +4118,46 @@ function applyCommand(
       recordSettlement(book, budget, command, changes);
       break;
     }
+    case "partner.settlement.confirm":
     case "partner.settlement.reject": {
       const settlement = book.partnerSettlements?.find(
         (item) => item.id === command.settlementId && !item.removed,
       );
       if (!settlement) fail("This settlement was removed");
-      const budgets = isPersonalLedger(book)
-        ? [budget]
-        : Object.values(book.budgets);
-      for (const owner of budgets) {
+      if (command.type === "partner.settlement.confirm") {
+        confirmSettlement(changes, settlement, {
+          actorId,
+          operationId: command.id,
+          at: command.recordedAt,
+        });
+        break;
+      }
+      for (const owner of ledgerBudgets(book)) {
         const leg = owner.transactions.find(
           (item) =>
             item.partnerSettlementId === command.settlementId && !item.removed,
         );
         if (!leg) fail("This settlement's bank transaction is missing");
-        changes.transaction(owner, leg!).removed = true;
-        leg!.history.push({
-          revision: ++leg!.revision,
+        changes.transaction(owner, leg).removed = true;
+        leg.history.push({
+          revision: ++leg.revision,
           reason: "removed",
-          amount: leg!.amount,
-          date: leg!.date,
-          payee: leg!.payee,
-          status: leg!.status,
+          amount: leg.amount,
+          date: leg.date,
+          payee: leg.payee,
+          status: leg.status,
           operationId: command.id,
           actorId,
           ...(command.recordedAt ? { at: command.recordedAt } : {}),
         });
       }
-      const tracked = changes.partnerSettlement(settlement!);
+      const tracked = changes.partnerSettlement(settlement);
       tracked.removed = true;
       tracked.history.push({
         actorId,
         operationId: command.id,
         ...(command.recordedAt ? { at: command.recordedAt } : {}),
         reason: "removed",
-      });
-      break;
-    }
-    case "partner.settlement.confirm": {
-      const settlement = book.partnerSettlements?.find(
-        (item) => item.id === command.settlementId && !item.removed,
-      );
-      if (!settlement) fail("This settlement was removed");
-      confirmSettlement(changes, settlement!, {
-        actorId,
-        operationId: command.id,
-        at: command.recordedAt,
       });
       break;
     }
@@ -4188,7 +4171,7 @@ function applyCommand(
         kind: "person",
         date: `${budget.startMonth}-01`,
       });
-      changes.addCategory(budget, {
+      addCategory(changes, budget, {
         id: personEnvelopeId(command.accountId),
         name: command.name,
         group: PEOPLE_GROUP,
@@ -4231,7 +4214,7 @@ function applyCommand(
         kind: "adjustment",
       });
       if (command.kind === "credit")
-        changes.addCategory(budget, {
+        addCategory(changes, budget, {
           id: `card:${command.accountId}`,
           name: `${command.name} payment`,
           group: "Credit card payments",
@@ -4289,25 +4272,15 @@ function applyCommand(
       break;
     }
     case "group.add": {
-      const taken = new Set(
-        [
-          ...(budget.groups ?? []),
-          ...budget.categories.map((c) => c.group),
-        ].map((group) => group.toLowerCase()),
-      );
-      if (taken.has(command.name.toLowerCase()))
+      const name = command.name.toLowerCase();
+      if (groupNames(budget).some((group) => group.toLowerCase() === name))
         fail("Category group already exists");
       changes.groups(budget);
       budget.groups = [command.name, ...(budget.groups ?? [])];
       break;
     }
     case "group.reorder": {
-      const current = [
-        ...new Set([
-          ...(budget.groups ?? []),
-          ...budget.categories.map((c) => c.group),
-        ]),
-      ];
+      const current = groupNames(budget);
       const named = [...new Set(command.names)].filter((name) =>
         current.includes(name),
       );
@@ -4347,21 +4320,19 @@ function applyCommand(
       budget.groups = budget.groups?.filter((name) => name !== command.group);
       break;
     }
+    case "category.reorder":
     case "category.move": {
-      const category = getCategory(budget, command.categoryId);
-      const paired = (item: Category) =>
-        Boolean(
-          item.pairedAccountId ??
-          item.pairedLoanId ??
-          item.counterpartyAccountId,
-        );
-      if (category.group !== command.group) {
-        if (paired(category))
+      const category =
+        command.type === "category.move"
+          ? getCategory(budget, command.categoryId)
+          : undefined;
+      if (category && category.group !== command.group) {
+        if (!spendingCategory(category))
           fail("Payment and partner categories stay in their group");
         const members = budget.categories.filter(
           (item) => item.group === command.group,
         );
-        if (members.length > 0 && members.every(paired))
+        if (members.length > 0 && !members.some(spendingCategory))
           fail("That group can't hold your own categories");
         const groups = planGroups(budget);
         if (!groups.includes(command.group))
@@ -4382,23 +4353,8 @@ function applyCommand(
       );
       break;
     }
-    case "category.reorder": {
-      const ids = command.categoryIds.filter((id) =>
-        budget.categories.some(
-          (category) => category.id === id && category.group === command.group,
-        ),
-      );
-      budget.categories = reorder(budget.categories, ids, (item) =>
-        changes.category(budget, item),
-      );
-      break;
-    }
     case "category.add": {
-      if (
-        budget.categories.some((category) => category.id === command.categoryId)
-      )
-        fail("Category ID already exists");
-      changes.addCategory(budget, {
+      addCategory(changes, budget, {
         id: command.categoryId,
         name: command.name,
         group: command.group,
@@ -4438,31 +4394,19 @@ function applyCommand(
       }
       break;
     }
-    case "assign": {
-      getCategory(budget, command.categoryId);
-      checkAssignmentChange(book, budget, command.month, [
-        { categoryId: command.categoryId, amount: command.amount },
-      ]);
-      addAssignment(
-        changes,
-        budget,
-        command.categoryId,
-        command.month,
-        command.amount,
-        command.id,
-      );
-      if (command.amount > 0)
-        ensureLaterMonthsFunded(book, actorId, command.month);
-      break;
-    }
+    case "assign":
     case "assign.set": {
       getCategory(budget, command.categoryId);
-      const amount = safe(
-        command.amount -
-          (changes.assignment(budget, command.categoryId, command.month)
-            ?.amount ?? 0),
-      );
-      if (!amount) break;
+      let amount = command.amount;
+      if (command.type === "assign.set") {
+        const current = changes.assignment(
+          budget,
+          command.categoryId,
+          command.month,
+        );
+        amount = safe(amount - (current?.amount ?? 0));
+        if (!amount) break;
+      }
       checkAssignmentChange(book, budget, command.month, [
         { categoryId: command.categoryId, amount },
       ]);
@@ -4478,9 +4422,6 @@ function applyCommand(
       break;
     }
     case "assign.batch": {
-      // Auto-Assign applies every change or none, under the same rules as "assign":
-      // money released by the batch can fund its increases, but Ready to Assign
-      // never goes negative and no category gives back cash it does not hold.
       const ids = command.changes.map((change) => change.categoryId);
       if (new Set(ids).size !== ids.length)
         fail("Each category can appear only once");
@@ -4578,6 +4519,8 @@ function applyCommand(
       const existing = budget.transactions.find(
         (transaction) => transaction.id === command.transactionId,
       );
+      if (!existing && command.transactionId.length > identifierLimit)
+        fail(`New transaction IDs cannot exceed ${identifierLimit} characters`);
       const entry = classifyRegisterEntry(
         budget,
         existing ?? {
@@ -4600,7 +4543,7 @@ function applyCommand(
       )
         fail("A balance adjustment's category and kind cannot change");
       // A bank update may restore a removed transaction: a posting replaces
-      // the removed pending purchase it came from (banks.ts restoresPending).
+      // the removed pending purchase it came from (banks/imports.ts restoresPending).
       // The user may not.
       if (
         existing &&
@@ -4623,16 +4566,11 @@ function applyCommand(
         if (existing) ensureReconciledUnchanged(existing, command);
         if (command.transferAccountId && command.loanId)
           fail("Choose one payment or transfer destination");
-        if (
-          command.providerId &&
-          budget.transactions.some(
-            (item) =>
-              active(item) &&
-              item.id !== command.transactionId &&
-              item.providerId === command.providerId,
-          )
-        )
-          fail("Provider transaction already exists");
+        requireUniqueProviderId(
+          budget,
+          command.providerId,
+          command.transactionId,
+        );
         const paired =
           existing &&
           (isTransfer(existing) || existing.kind === "loan-payment");
@@ -4644,32 +4582,22 @@ function applyCommand(
         )
           fail("Resolve counterparty shares before converting to a transfer");
         if (!command.amount) fail("Enter a nonzero amount");
-        const counterparts = existing
-          ? transferCounterparts(budget, existing)
-          : [];
-        if (
-          existing &&
-          "counterpart" in entry.shape &&
-          counterparts.length !== 1
-        )
+        const counterpart =
+          existing && "counterpart" in entry.shape
+            ? entry.shape.counterpart
+            : undefined;
+        if (counterpart === null)
           fail("The other side of this transfer is missing or ambiguous");
         const previous = existing ? structuredClone(existing) : undefined;
-        const otherPrevious = counterparts[0]
-          ? structuredClone(counterparts[0])
+        const otherPrevious = counterpart
+          ? structuredClone(counterpart)
           : undefined;
         // Exclude the old facts while checking the replacement's cash, reserve and debt.
         if (existing) changes.transaction(budget, existing).removed = true;
-        for (const item of counterparts)
-          changes.transaction(budget, item).removed = true;
-        if (existing?.kind === "loan-payment") {
-          const loan =
-            budget.loans.find((item) =>
-              item.payments.some((payment) => payment.id === existing.linkedId),
-            ) ?? fail("The confirmed loan payment could not be found");
-          changes.loan(budget, loan).payments = loan.payments.filter(
-            (payment) => payment.id !== existing.linkedId,
-          );
-        }
+        if (counterpart)
+          changes.transaction(budget, counterpart).removed = true;
+        if (existing?.kind === "loan-payment")
+          removeLoanPayment(changes, budget, existing);
         const write = (
           facts: Omit<Transaction, "revision" | "history" | "reviewed">,
           before?: Transaction,
@@ -4732,15 +4660,11 @@ function applyCommand(
           const other = getAccount(budget, command.transferAccountId);
           if (command.transferCounterpart) {
             requireDate(budget, command.transferCounterpart.date);
-            if (
-              budget.transactions.some(
-                (item) =>
-                  active(item) &&
-                  item.id !== otherPrevious?.id &&
-                  item.providerId === command.transferCounterpart!.providerId,
-              )
-            )
-              fail("Provider transaction already exists");
+            requireUniqueProviderId(
+              budget,
+              command.transferCounterpart.providerId,
+              otherPrevious?.id,
+            );
           }
           let categoryId: string | undefined;
           if (transferNeedsCategory(account, other)) {
@@ -4750,19 +4674,18 @@ function applyCommand(
               if (budgetAmount < 0)
                 fail("Choose a spending category for money leaving the budget");
             } else {
-              const category = getCategory(budget, command.categoryId ?? "");
-              refusePairedEnvelope(category);
-              if (category.pairedAccountId || category.pairedLoanId)
-                fail("Choose a spending category for this transfer");
-              categoryId = category.id;
+              categoryId = requireSpendingCategory(
+                budget,
+                command.categoryId ?? "",
+                "Choose a spending category for this transfer",
+              ).id;
             }
           }
-          const sending = command.amount < 0 ? account : other;
-          const receiving = command.amount < 0 ? other : account;
-          const kind =
-            sending.kind === "cash" && receiving.kind === "credit"
-              ? "card-payment"
-              : "transfer";
+          const { sending, kind } = transferDirection(
+            account,
+            other,
+            command.amount,
+          );
           // A bank update records a payment the bank already made, so the
           // cash left whether or not its deposits are recorded yet.
           if (kind === "card-payment" && source !== "provider")
@@ -4770,7 +4693,6 @@ function applyCommand(
               book,
               budget,
               sending.id,
-              receiving.id,
               sending.id === account.id ? command.date : counterpartDate,
               Math.abs(command.amount),
             );
@@ -4846,8 +4768,7 @@ function applyCommand(
             fail("Loan payments require confirmed posted activity");
           if (command.date < loan.rates[0]!.effectiveDate)
             fail("Payment predates the loan");
-          const interest =
-            command.interest ?? fail("Enter lender-confirmed interest");
+          const interest = command.interest;
           const principal = -command.amount - interest;
           if (
             principal >
@@ -4878,41 +4799,20 @@ function applyCommand(
             delete existing.linkedId;
             delete existing.categoryId;
           }
-          applyCommand(
-            book,
-            budget,
-            { ...command, type: "transaction.upsert" },
-            source,
-            changes,
-          );
+          applyCommand(book, budget, command, source, changes);
         }
-        for (const item of counterparts) {
-          if (item.id === retainedCounterpart) continue;
-          item.history.push({
-            revision: ++item.revision,
-            amount: item.amount,
-            status: item.status,
-            date: item.date,
-            payee: item.payee,
-            operationId: command.id,
-            reason: "removed",
-          });
-        }
+        if (counterpart && counterpart.id !== retainedCounterpart)
+          recordTransactionChange(counterpart, command.id, "removed");
         break;
       }
       if (existing && existing.accountId !== command.accountId)
         fail("A transaction cannot move between accounts");
       if (existing) ensureReconciledUnchanged(existing, command);
-      if (
-        command.providerId &&
-        budget.transactions.some(
-          (transaction) =>
-            active(transaction) &&
-            transaction.providerId === command.providerId &&
-            transaction.id !== command.transactionId,
-        )
-      )
-        fail("Provider transaction already exists");
+      requireUniqueProviderId(
+        budget,
+        command.providerId,
+        command.transactionId,
+      );
       if (
         existing &&
         command.revision !== undefined &&
@@ -5030,10 +4930,11 @@ function applyCommand(
             if (!isFullShare(line)) fail(purposeCategoryMessage);
             continue;
           }
-          const category = getCategory(budget, line.categoryId);
-          refusePairedEnvelope(category);
-          if (category.pairedAccountId || category.pairedLoanId)
-            fail("Choose a spending category for every split line");
+          requireSpendingCategory(
+            budget,
+            line.categoryId,
+            "Choose a spending category for every split line",
+          );
         }
         if (sum(lines.map((line) => line.amount)) !== command.amount)
           fail("Split lines must add up to the transaction amount");
@@ -5046,19 +4947,14 @@ function applyCommand(
         !categoryId &&
         !lines &&
         !counterpartyShare;
-      if (
-        counterpartyShare &&
-        ((!categoryId &&
-          !isFullShare({ amount: command.amount, counterpartyShare })) ||
-          lines)
-      )
+      if (counterpartyShare && ((!categoryId && !fullyShared) || lines))
         fail("A counterparty share requires its own purpose category");
-      if (categoryId) {
-        const category = getCategory(budget, categoryId);
-        refusePairedEnvelope(category);
-        if (category.pairedAccountId || category.pairedLoanId)
-          fail("Use the paired payment operation");
-      }
+      if (categoryId)
+        requireSpendingCategory(
+          budget,
+          categoryId,
+          "Use the paired payment operation",
+        );
       const revision = existing
         ? Math.max(existing.revision + 1, command.revision ?? 0)
         : (command.revision ?? 1);
@@ -5085,7 +4981,7 @@ function applyCommand(
         memo: nextMemo(command.memo, existing),
         categoryId,
         lines,
-        counterpartyShare: lines ? undefined : counterpartyShare,
+        counterpartyShare,
         expenseMonth,
         providerId: command.providerId ?? existing?.providerId,
         revision,
@@ -5116,18 +5012,13 @@ function applyCommand(
             reason: existing ? "updated" : "created",
             ...(() => {
               const before = existing ? counterpartyLines(existing) : [];
-              const after =
-                lines ??
-                (categoryId || counterpartyShare
-                  ? [
-                      {
-                        id: command.transactionId,
-                        categoryId,
-                        amount: command.amount,
-                        counterpartyShare,
-                      },
-                    ]
-                  : []);
+              const after = counterpartyLines({
+                id: command.transactionId,
+                categoryId,
+                amount: command.amount,
+                counterpartyShare,
+                lines,
+              });
               const shareChanges = [
                 ...new Set([...before, ...after].map((line) => line.id)),
               ].flatMap((lineId) => {
@@ -5157,64 +5048,43 @@ function applyCommand(
         .remove;
       if (!capability.ok) fail(capability.reason);
       changes.transaction(budget, transaction).removed = true;
-      transaction.history.push({
-        revision: ++transaction.revision,
-        amount: transaction.amount,
-        date: transaction.date,
-        payee: transaction.payee,
-        status: transaction.status,
-        operationId: command.id,
-        reason: "removed",
-      });
+      recordTransactionChange(transaction, command.id, "removed");
       break;
     }
     case "transaction.reject": {
       const rejected = new Map<string, Transaction>();
       for (const id of command.transactionIds) {
         const transaction = getTransaction(budget, id);
-        const capability = classifyRegisterEntry(budget, transaction)
-          .capabilities.reject;
-        if (!capability.ok) fail(capability.reason);
-        const counterparts = transferCounterparts(budget, transaction);
-        for (const item of [transaction, ...counterparts]) {
-          rejected.set(item.id, item);
-        }
+        const { capabilities, shape } = classifyRegisterEntry(
+          budget,
+          transaction,
+        );
+        if (!capabilities.reject.ok) fail(capabilities.reject.reason);
+        rejected.set(transaction.id, transaction);
+        if ("counterparts" in shape)
+          for (const item of shape.counterparts) rejected.set(item.id, item);
       }
       for (const transaction of rejected.values()) {
         changes.transaction(budget, transaction);
-        if (transaction.kind === "loan-payment") {
-          const loan =
-            budget.loans.find((item) =>
-              item.payments.some(
-                (payment) => payment.id === transaction.linkedId,
-              ),
-            ) ?? fail("The confirmed loan payment could not be found");
-          changes.loan(budget, loan).payments = loan.payments.filter(
-            (payment) => payment.id !== transaction.linkedId,
-          );
-        }
+        if (transaction.kind === "loan-payment")
+          removeLoanPayment(changes, budget, transaction);
         transaction.removed = true;
-        transaction.history.push({
-          revision: ++transaction.revision,
-          amount: transaction.amount,
-          date: transaction.date,
-          payee: transaction.payee,
-          status: transaction.status,
-          operationId: command.id,
-          reason: "removed",
-        });
+        recordTransactionChange(transaction, command.id, "removed");
       }
       break;
     }
     case "transaction.approve": {
       for (const id of command.transactionIds) {
         const transaction = getTransaction(budget, id);
-        const capability = classifyRegisterEntry(budget, transaction)
-          .capabilities.approve;
-        if (!capability.ok) fail(capability.reason);
+        const { capabilities, shape } = classifyRegisterEntry(
+          budget,
+          transaction,
+        );
+        if (!capabilities.approve.ok) fail(capabilities.approve.reason);
         changes.transaction(budget, transaction).reviewed = true;
-        for (const counterpart of transferCounterparts(budget, transaction))
-          changes.transaction(budget, counterpart).reviewed = true;
+        if ("counterparts" in shape)
+          for (const counterpart of shape.counterparts)
+            changes.transaction(budget, counterpart).reviewed = true;
         // Approving one partner's leg confirms the settlement for both.
         const settlement = book.partnerSettlements?.find(
           (item) => item.id === transaction.partnerSettlementId,
@@ -5227,86 +5097,56 @@ function applyCommand(
       }
       break;
     }
-    case "transaction.categorize.batch": {
+    case "transaction.categorize.batch":
+    case "transaction.categorize": {
+      const transactionIds =
+        command.type === "transaction.categorize"
+          ? [command.transactionId]
+          : command.transactionIds;
       const categorized = new Set<string>();
-      for (const transactionId of command.transactionIds) {
+      for (const transactionId of transactionIds) {
         if (categorized.has(transactionId)) continue;
         const transaction = getTransaction(budget, transactionId);
-        for (const item of [
-          transaction,
-          ...transferCounterparts(budget, transaction),
-        ])
-          categorized.add(item.id);
-        applyCommand(
-          book,
+        const { capabilities, shape } = classifyRegisterEntry(
           budget,
-          {
-            type: "transaction.categorize",
-            id: command.id,
-            transactionId,
-            categoryId: command.categoryId,
-            recordedAt: command.recordedAt,
-          },
-          source,
-          changes,
+          transaction,
         );
-      }
-      break;
-    }
-    case "transaction.categorize": {
-      const transaction = getTransaction(budget, command.transactionId);
-      const capability = classifyRegisterEntry(budget, transaction).capabilities
-        .categorize;
-      if (!capability.ok) fail(capability.reason);
-      if (isTransfer(transaction)) {
-        const counterparts = transferCounterparts(budget, transaction);
-        const category = getCategory(budget, command.categoryId);
-        refusePairedEnvelope(category);
-        if (category.pairedAccountId || category.pairedLoanId)
-          fail("Choose a spending category for this transfer");
-        for (const item of [transaction, ...counterparts]) {
-          changes.transaction(budget, item).categoryId = category.id;
-          item.reviewed = approvalAfterCategorize(source, item);
-          item.history.push({
-            revision: ++item.revision,
-            amount: item.amount,
-            date: item.date,
-            payee: item.payee,
-            status: item.status,
-            operationId: command.id,
-            reason: "categorized",
-          });
+        if (!capabilities.categorize.ok) fail(capabilities.categorize.reason);
+        const transfer = "counterparts" in shape;
+        const category = requireSpendingCategory(
+          budget,
+          command.categoryId,
+          transfer
+            ? "Choose a spending category for this transfer"
+            : "Payment categories cannot categorize purchases",
+        );
+        if (transfer) {
+          for (const item of [transaction, ...shape.counterparts]) {
+            categorized.add(item.id);
+            changes.transaction(budget, item).categoryId = category.id;
+            item.reviewed = approvalAfterCategorize(source, item);
+            recordTransactionChange(item, command.id, "categorized");
+          }
+          continue;
         }
-        break;
+        categorized.add(transactionId);
+        changes.transaction(budget, transaction);
+        if (transaction.lines?.some((line) => line.counterpartyShare)) {
+          transaction.lines = transaction.lines.map((line) => ({
+            ...line,
+            categoryId: isFullShare(line) ? undefined : category.id,
+          }));
+          delete transaction.categoryId;
+        } else {
+          transaction.categoryId = isFullShare(transaction)
+            ? undefined
+            : category.id;
+          delete transaction.lines;
+        }
+        if (transaction.amount > 0) transaction.kind = "refund";
+        transaction.reviewed = approvalAfterCategorize(source, transaction);
+        recordTransactionChange(transaction, command.id, "categorized");
       }
-      const category = getCategory(budget, command.categoryId);
-      refusePairedEnvelope(category);
-      if (category.pairedAccountId || category.pairedLoanId)
-        fail("Payment categories cannot categorize purchases");
-      changes.transaction(budget, transaction);
-      if (transaction.lines?.some((line) => line.counterpartyShare)) {
-        transaction.lines = transaction.lines.map((line) => ({
-          ...line,
-          categoryId: isFullShare(line) ? undefined : category.id,
-        }));
-        delete transaction.categoryId;
-      } else {
-        transaction.categoryId = isFullShare(transaction)
-          ? undefined
-          : category.id;
-        delete transaction.lines;
-      }
-      if (transaction.amount > 0) transaction.kind = "refund";
-      transaction.reviewed = approvalAfterCategorize(source, transaction);
-      transaction.history.push({
-        revision: ++transaction.revision,
-        amount: transaction.amount,
-        date: transaction.date,
-        payee: transaction.payee,
-        status: transaction.status,
-        operationId: command.id,
-        reason: "categorized",
-      });
       break;
     }
     case "transaction.merge": {
@@ -5321,7 +5161,6 @@ function applyCommand(
       if (source !== "user")
         fail("Uncertain matches require explicit user review");
       changes.transaction(budget, duplicate).removed = true;
-      // The record kept takes the duplicate's memo when it has none.
       if (!target.memo && duplicate.memo)
         changes.transaction(budget, target).memo = duplicate.memo;
       changes.transaction(budget, target).history.push(...duplicate.history, {

@@ -39,10 +39,18 @@ for (const verdict of ["some", "none"] as const) {
       }),
     ).toBeVisible();
     await expect(dialog.getByText(/second login.*stop updates/)).toBeVisible();
-    if (verdict === "none")
-      await expect(
-        dialog.getByText(/selected accounts look different/),
-      ).toBeVisible();
+    const different = dialog.getByText(/selected accounts look different/);
+    if (verdict === "none") await expect(different).toBeVisible();
+    else await expect(different).toHaveCount(0);
+    await expect(
+      dialog.getByText(/names or last digits are missing/),
+    ).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(dialog).not.toBeVisible();
+    await page.reload();
+    await bankCount(page, 1);
+
+    await completePlaidLink(page, verdict);
     await dialog
       .getByRole("button", { name: "Connect anyway", exact: true })
       .click();
@@ -54,6 +62,7 @@ for (const verdict of ["some", "none"] as const) {
       }),
     ).toBeVisible({ timeout: 30_000 });
     await page.keyboard.press("Escape");
+    await page.reload();
     await bankCount(page, 2);
   });
 }

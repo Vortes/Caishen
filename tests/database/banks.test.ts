@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { TRPCError } from "@trpc/server";
 
 import { PrismaClient } from "../../src/generated/prisma";
 import {
@@ -9,17 +10,24 @@ import {
   type Book,
   type Command,
 } from "../../src/domain/engine";
-import { createDatabaseCaller as createCaller } from "./fixtures";
-import { ObservedRevision } from "../../src/server/api/trpc";
 import {
   applyTransactionSync,
   normalizePlaidTransaction,
   type StoredImport,
 } from "../../src/server/integrations/transactions";
-import { commandHash, jsonValue } from "../../src/server/services/safety";
-import { bankMappingsSchema } from "../../src/server/services/bank-account-setup";
+import { jsonValue } from "../../src/server/services/safety";
+import {
+  bankImportFingerprint,
+  bankMappingsSchema,
+} from "../../src/server/services/bank-account-setup";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
-import { createBankConnection, createHousehold } from "./fixtures";
+import {
+  createBankConnection,
+  createDatabaseCaller as createCaller,
+  createHousehold,
+  deleteWorkspaces,
+  setConnectionImports,
+} from "./fixtures";
 import { withPeople } from "../../src/domain/people";
 
 assertDevelopmentDatabase(process.env);
@@ -40,13 +48,6 @@ const readyBank = {
     },
   ],
 };
-
-const fixtureFingerprint = (record: StoredImport) =>
-  commandHash({
-    current: record.current,
-    removed: record.removed,
-    matchStatus: record.matchStatus,
-  });
 
 function fixtureBook(userId: string, accountPrefix: string): Book {
   let book = createBook(userId, `Fixture ${accountPrefix}`, "2026-10");
@@ -139,15 +140,8 @@ void test(
     const users = [aliceId, bobId];
     const aliceConnectionId = `fixture-bank-${randomUUID()}`;
     const bobConnectionId = `fixture-bank-${randomUUID()}`;
-    const api = (userId: string) =>
-      createCaller({
-        revision: new ObservedRevision(),
-        db,
-        userId,
-        headers: new Headers(),
-      });
-    const alice = api(aliceId);
-    const bob = api(bobId);
+    const alice = createCaller({ db, userId: aliceId });
+    const bob = createCaller({ db, userId: bobId });
     const state = () => alice.budget.state({ month: "2026-10" });
     const preopening = fixtureRecord(aliceConnectionId, "fixture-preopening", {
       date: "2026-10-01",
@@ -176,8 +170,27 @@ void test(
       name: "Fixture conflict merchant",
       merchant_name: "Fixture conflict merchant",
     });
-    const confirmedConflictFingerprint = fixtureFingerprint(conflict);
-    conflict.matchStatus = "needs_review";
+    const aliceImports = {
+      ...readyBank,
+      records: [preopening, exact, pendingIncome, conflict],
+      resolved: {
+        [conflict.id]: {
+          fingerprint: bankImportFingerprint(conflict),
+          transactionId: "existing-conflict",
+        },
+      },
+      errors: {
+        [conflict.id]: "Fixture conflicting provider identity requires review.",
+      },
+      reviews: {
+        [conflict.id]: [
+          {
+            kind: "conflicting_identity",
+            message: "Fixture evidence requires explicit review.",
+          },
+        ],
+      },
+    };
     const bobPrivate = fixtureRecord(bobConnectionId, "fixture-bob-private", {
       name: "Bob private fixture merchant",
       merchant_name: "Bob private fixture merchant",
@@ -199,28 +212,7 @@ void test(
           lastSyncedAt: new Date(),
           itemId: `fixture-item-${randomUUID()}`,
           encryptedToken: "fixture-only-no-provider-token",
-          imports: jsonValue({
-            ...readyBank,
-            records: [preopening, exact, pendingIncome, conflict],
-            resolved: {
-              [conflict.id]: {
-                fingerprint: confirmedConflictFingerprint,
-                transactionId: "existing-conflict",
-              },
-            },
-            errors: {
-              [conflict.id]:
-                "Fixture conflicting provider identity requires review.",
-            },
-            reviews: {
-              [conflict.id]: [
-                {
-                  kind: "conflicting_identity",
-                  message: "Fixture evidence requires explicit review.",
-                },
-              ],
-            },
-          }),
+          imports: jsonValue(aliceImports),
           accountMappings: {},
         },
       });
@@ -266,9 +258,6 @@ void test(
         !JSON.stringify(ownInbox).includes("Bob private fixture merchant"),
       );
       assert.ok(
-        !JSON.stringify(otherInbox).includes("Fixture pending payroll"),
-      );
-      assert.ok(
         !JSON.stringify(ownInbox).includes("fixture-only-no-provider-token"),
       );
       assert.ok(
@@ -301,11 +290,28 @@ void test(
       });
       assert.deepEqual(mapped.accountIds, ["alice-checking"]);
       assert.deepEqual(mapped.changeSet?.after, []);
-      const mappedState = await state();
-      assert.equal(mappedState.revision, ownInbox.revision + 1);
+      const confirmed = await state();
+      assert.equal(confirmed.revision, ownInbox.revision + 1);
       assert.ok(
-        !mappedState.imports.some((item) => item.logicalId === preopening.id),
+        !confirmed.imports.some((item) => item.logicalId === conflict.id),
       );
+      assert.ok(
+        !confirmed.imports.some((item) => item.logicalId === preopening.id),
+      );
+      assert.equal(
+        confirmed.imports.find((item) => item.logicalId === pendingIncome.id)
+          ?.payee,
+        "Fixture pending payroll",
+      );
+      assert.ok(
+        !JSON.stringify(await bob.budget.state({ month: "2026-10" })).includes(
+          "Fixture pending payroll",
+        ),
+      );
+
+      conflict.matchStatus = "needs_review";
+      await setConnectionImports(db, aliceId, aliceConnectionId, aliceImports);
+      const mappedState = await state();
       const matchConflict = mappedState.imports.find(
         (item) => item.logicalId === conflict.id,
       );
@@ -326,7 +332,7 @@ void test(
             expectedRevision: mappedState.revision,
             existingTransactionId: "existing-exact",
           }),
-        { code: "BAD_REQUEST" },
+        { code: "BAD_REQUEST", message: /predates the import start date/ },
       );
 
       for (const transactionId of [
@@ -414,12 +420,7 @@ void test(
       await db.bankConnection.deleteMany({
         where: { clerkUserId: { in: users } },
       });
-      const memberships = await db.workspaceMember.findMany({
-        where: { clerkUserId: { in: users } },
-      });
-      await db.workspace.deleteMany({
-        where: { id: { in: memberships.map((member) => member.workspaceId) } },
-      });
+      await deleteWorkspaces(db, users);
       await db.user.deleteMany({ where: { clerkUserId: { in: users } } });
       await db.$disconnect();
     }
@@ -433,12 +434,7 @@ void test(
     const db = new PrismaClient();
     const userId = `test-bank-history-${randomUUID()}`;
     const connectionId = `fixture-bank-history-${randomUUID()}`;
-    const api = createCaller({
-      revision: new ObservedRevision(),
-      db,
-      userId,
-      headers: new Headers(),
-    });
+    const api = createCaller({ db, userId });
     const record = fixtureRecord(connectionId, "history-purchase");
     try {
       await db.user.create({ data: { clerkUserId: userId } });
@@ -502,6 +498,8 @@ void test(
         }),
         { code: "CONFLICT", message: /bank connection uses it/ },
       );
+      state = await api.budget.state({ month: "2026-10" });
+      assert.equal(state.revision, start + 2);
       assert.ok(
         state.view!.budget.accounts.some(
           (account) => account.id === "mapped-account",
@@ -544,13 +542,17 @@ void test(
         }),
         { code: "CONFLICT", message: /bank connection uses it/ },
       );
+      const afterUndo = await api.budget.state({ month: "2026-10" });
+      assert.equal(afterUndo.revision, linked.revision);
       assert.ok(
-        linked.view!.budget.transactions.some(
+        afterUndo.view!.budget.transactions.some(
           (transaction) =>
             transaction.id === "linked-transaction" && !transaction.removed,
         ),
       );
-      assert.ok(!linked.imports.some((item) => item.logicalId === record.id));
+      assert.ok(
+        !afterUndo.imports.some((item) => item.logicalId === record.id),
+      );
     } finally {
       await db.bankConnection.deleteMany({ where: { clerkUserId: userId } });
       await db.workspace.deleteMany({
@@ -571,12 +573,7 @@ for (const boundary of ["mapping", "existing transaction link"] as const)
       const userId = `test-bank-race-${randomUUID()}`;
       const connectionId = `fixture-bank-race-${randomUUID()}`;
       const record = fixtureRecord(connectionId, "race-purchase");
-      const api = createCaller({
-        revision: new ObservedRevision(),
-        db,
-        userId,
-        headers: new Headers(),
-      });
+      const api = createCaller({ db, userId });
       const accountId =
         boundary === "mapping" ? "race-account" : "race-checking";
       try {
@@ -655,10 +652,8 @@ for (const boundary of ["mapping", "existing transaction link"] as const)
           },
         }) as unknown as PrismaClient;
         const racer = createCaller({
-          revision: new ObservedRevision(),
           db: concurrentDb,
           userId,
-          headers: new Headers(),
         });
         const results = await Promise.allSettled([
           boundary === "mapping"
@@ -697,7 +692,11 @@ for (const boundary of ["mapping", "existing transaction link"] as const)
           results.filter((result) => result.status === "fulfilled").length,
           1,
         );
+        const loser = results.find((result) => result.status === "rejected");
+        assert.ok(loser?.reason instanceof TRPCError);
+        assert.equal(loser.reason.code, "CONFLICT");
         const saved = await api.budget.state({ month: "2026-10" });
+        assert.equal(saved.revision, expected + 1);
         const budget = saved.view!.budget;
         const connection = saved.connections.find(
           (item) => item.id === connectionId,
@@ -707,7 +706,10 @@ for (const boundary of ["mapping", "existing transaction link"] as const)
           const mapping = bankMappingsSchema.parse(connection.accountMappings)[
             "fixture-provider-checking"
           ];
-          assert.equal(Boolean(mapping), externalCommitted);
+          assert.equal(
+            mapping?.accountId,
+            externalCommitted ? accountId : undefined,
+          );
           assert.equal(
             budget.accounts.some((account) => account.id === accountId),
             externalCommitted,

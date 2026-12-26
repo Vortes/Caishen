@@ -8,8 +8,10 @@ import {
 } from "~/domain/engine";
 import { withPeople } from "~/domain/people";
 import type userEvent from "@testing-library/user-event";
+import { withPerson } from "../domain/fixtures/people";
 import { SyncError } from "~/components/sync/transport";
 import {
+  bankImport,
   budgetFixture,
   deferred,
   findToast,
@@ -20,14 +22,7 @@ import {
   type Overview,
 } from "./shell-harness";
 
-// The household's budgets with one person, Mom, in the owner's.
-const withMom = (book: Book) =>
-  execute(withPeople(book), "owner", {
-    type: "person.add",
-    id: "add-mom",
-    accountId: personAccountId("mom"),
-    name: "Mom",
-  });
+const withMom = (book: Book) => withPerson(withPeople(book), "owner", "Mom");
 
 // The imports the shell resolved and the bank facts it recorded for each,
 // by import.
@@ -36,10 +31,15 @@ const resolvedImports = (shell: Awaited<ReturnType<typeof renderShell>>) =>
     .map(([input]) => input)
     .sort((a, b) => a.logicalId.localeCompare(b.logicalId));
 
-const recorded = (logicalId: string, amount: number, extra = {}) => ({
+const recorded = (
+  logicalId: string,
+  expectedFingerprint: string,
+  amount: number,
+  extra = {},
+) => ({
   connectionId: "bank",
   logicalId,
-  expectedFingerprint: logicalId.padEnd(64, "0"),
+  expectedFingerprint,
   expectedRevision: expect.any(Number) as number,
   command: expect.objectContaining({
     type: "transaction.upsert",
@@ -50,7 +50,6 @@ const recorded = (logicalId: string, amount: number, extra = {}) => ({
   }) as unknown,
 });
 
-// Picks how much of it is a person's, on their row under "Who is this for".
 async function pickShare(
   user: ReturnType<typeof userEvent.setup>,
   person: string,
@@ -61,34 +60,17 @@ async function pickShare(
   );
 }
 
-function bankImport(
-  logicalId: string,
-  payee: string,
-  extra: Partial<Overview["imports"][number]> = {},
-): Overview["imports"][number] {
-  return {
-    connectionId: "bank",
-    logicalId,
-    fingerprint: logicalId.padEnd(64, "0"),
-    transactionId: undefined,
-    categoryId: undefined,
-    categoryName: null,
-    providerAccountId: "provider-checking",
-    accountId: "checking",
+const coffee = (extra: Partial<Overview["imports"][number]> = {}) =>
+  bankImport({ date: "2026-10-12", payee: "Imported coffee", ...extra });
+
+const lunch = (amount = -2500) =>
+  bankImport({
+    logicalId: "lunch",
+    fingerprint: "b".repeat(64),
     date: "2026-10-12",
-    payee,
-    amount: -2500,
-    pending: false,
-    removed: false,
-    needsMatchReview: false,
-    error: null,
-    history: [],
-    reviewEvidence: [],
-    quarantined: false,
-    eligibility: "eligible",
-    ...extra,
-  };
-}
+    payee: "Imported lunch",
+    amount,
+  });
 
 test("mixed selections offer Share for eligible purchases and leave transfers selected", async () => {
   const shell = await renderShell({
@@ -164,13 +146,10 @@ test("mixed selections offer Share for eligible purchases and leave transfers se
 });
 
 test("sharing previews the whole selection before the server answers and restores only a refused import", async () => {
-  const sending = deferred<void>();
+  const sending = deferred();
   let refuse = true;
-  const imports = [
-    bankImport("coffee", "Imported coffee", { amount: -2501 }),
-    bankImport("lunch", "Imported lunch", { amount: -1501 }),
-  ];
-  const { user } = await renderShell({
+  const imports = [coffee({ amount: -2501 }), lunch(-1501)];
+  const { user, reload } = await renderShell({
     book: withMom(
       budgetFixture({
         seedCommands: [
@@ -192,7 +171,7 @@ test("sharing previews the whole selection before the server answers and restore
       await sending.promise;
       return server.execute("owner", input);
     },
-    resolveImport: (input, server) => {
+    beforeResolveImport: (input) => {
       if (input.logicalId === "coffee" && refuse) {
         refuse = false;
         throw new SyncError(
@@ -200,12 +179,6 @@ test("sharing previews the whole selection before the server answers and restore
           "Your bank updated Imported coffee. Reopen Share before saving.",
         );
       }
-      const result = server.execute("owner", {
-        command: input.command!,
-        baseRevision: input.expectedRevision,
-        clientId: "import",
-      });
-      return { ...result, resolved: true };
     },
   });
   await user.click(screen.getByRole("link", { name: "All accounts" }));
@@ -281,6 +254,14 @@ test("sharing previews the whole selection before the server answers and restore
       }),
     ).toBeTruthy(),
   );
+  await waitForSaves();
+  await reload();
+  for (const name of [
+    "Mom’s share of Market: $10.00. Change",
+    "Mom’s share of Imported coffee: $25.01. Change",
+    "Mom’s share of Imported lunch: $15.01. Change",
+  ])
+    expect(screen.getByRole("button", { name })).toBeTruthy();
   await user.click(
     within(
       screen.getByRole("navigation", { name: "Budget navigation" }),
@@ -290,12 +271,11 @@ test("sharing previews the whole selection before the server answers and restore
 });
 
 test("a rejected import also rolls back edits made to its preview instead of creating an unlinked purchase", async () => {
-  const sending = deferred<void>();
+  const sending = deferred();
   const { user } = await renderShell({
     book: withMom(budgetFixture()),
-    overview: () =>
-      readyOverview({ imports: [bankImport("coffee", "Imported coffee")] }),
-    resolveImport: async () => {
+    overview: () => readyOverview({ imports: [coffee()] }),
+    beforeResolveImport: async () => {
       await sending.promise;
       throw new SyncError(
         "rejected",
@@ -356,10 +336,7 @@ test("a rejected import also rolls back edits made to its preview instead of cre
 });
 
 test("the action bar fully reimburses unequal imports to someone else without requiring a purpose category", async () => {
-  const imports = [
-    bankImport("coffee", "Imported coffee", { amount: -2501 }),
-    bankImport("lunch", "Imported lunch", { amount: -1501 }),
-  ];
+  const imports = [coffee({ amount: -2501 }), lunch(-1501)];
   const shell = await renderShell({
     book: withMom(budgetFixture()),
     overview: () => readyOverview({ imports }),
@@ -408,10 +385,10 @@ test("the action bar fully reimburses unequal imports to someone else without re
   ).toBeNull();
   await waitForSaves();
   expect(resolvedImports(shell)).toEqual([
-    recorded("coffee", -2501, {
+    recorded("coffee", "a".repeat(64), -2501, {
       counterpartyShare: { accountId: "counterparty:person:mom", amount: 2501 },
     }),
-    recorded("lunch", -1501, {
+    recorded("lunch", "b".repeat(64), -1501, {
       counterpartyShare: { accountId: "counterparty:person:mom", amount: 1501 },
     }),
   ]);
@@ -419,9 +396,15 @@ test("the action bar fully reimburses unequal imports to someone else without re
 
 test("the action bar splits each uncategorized import and categorizes only the personal portions", async () => {
   const imports = [
-    bankImport("coffee", "Imported coffee", { amount: -2501 }),
-    bankImport("lunch", "Imported lunch", { amount: -1501 }),
-    bankImport("tiny", "One cent purchase", { amount: -1 }),
+    coffee({ amount: -2501 }),
+    lunch(-1501),
+    bankImport({
+      logicalId: "tiny",
+      fingerprint: "c".repeat(64),
+      date: "2026-10-12",
+      payee: "One cent purchase",
+      amount: -1,
+    }),
   ];
   const shell = await renderShell({
     book: withMom(addMember(budgetFixture(), "anna", "Anna budget", "2026-10")),
@@ -481,23 +464,22 @@ test("the action bar splits each uncategorized import and categorizes only the p
   expect(ledger.getByText("Imported coffee", { exact: true })).toBeTruthy();
   expect(ledger.getByText("Imported lunch", { exact: true })).toBeTruthy();
   await waitForSaves();
+  expect(ledger.queryByText("One cent purchase")).toBeNull();
+  expect(screen.getByText("$20.00", { selector: "dd" })).toBeTruthy();
   expect(resolvedImports(shell)).toEqual([
-    recorded("coffee", -2501, { categoryId: "gifts" }),
-    recorded("lunch", -1501, { categoryId: "gifts" }),
-    recorded("tiny", -1, { categoryId: "gifts" }),
+    recorded("coffee", "a".repeat(64), -2501, { categoryId: "gifts" }),
+    recorded("lunch", "b".repeat(64), -1501, { categoryId: "gifts" }),
+    recorded("tiny", "c".repeat(64), -1, { categoryId: "gifts" }),
   ]);
 });
 
 test("a refused shared import stays selected for retry while saved rows leave the selection", async () => {
-  const imports = [
-    bankImport("coffee", "Imported coffee"),
-    bankImport("lunch", "Imported lunch"),
-  ];
+  const imports = [coffee(), lunch()];
   let refuse = true;
-  const { user } = await renderShell({
+  const { user, reload } = await renderShell({
     book: withMom(addMember(budgetFixture(), "anna", "Anna budget", "2026-10")),
     overview: () => readyOverview({ imports, partnerFirstName: "Anna" }),
-    resolveImport: (input, server) => {
+    beforeResolveImport: (input) => {
       if (input.logicalId === "coffee" && refuse) {
         refuse = false;
         throw new SyncError(
@@ -505,12 +487,6 @@ test("a refused shared import stays selected for retry while saved rows leave th
           "Your bank updated this transaction. Reopen Share before saving.",
         );
       }
-      const result = server.execute("owner", {
-        command: input.command!,
-        baseRevision: input.expectedRevision,
-        clientId: "import",
-      });
-      return { ...result, resolved: true };
     },
   });
   await user.click(screen.getByRole("link", { name: "All accounts" }));
@@ -566,10 +542,18 @@ test("a refused shared import stays selected for retry while saved rows leave th
   expect(
     screen.getAllByRole("checkbox", { name: "Select Imported lunch" }),
   ).toHaveLength(1);
+  await waitForSaves();
+  await reload();
+  for (const payee of ["Imported coffee", "Imported lunch"])
+    expect(
+      screen.getByRole("button", {
+        name: `Anna’s share of ${payee}: $25.00. Change`,
+      }),
+    ).toBeTruthy();
 });
 
 test("sharing a saved purchase and a bank import keeps keyboard focus and needs no category for full shares", async () => {
-  const imports = [bankImport("coffee", "Imported coffee", { amount: -1800 })];
+  const imports = [coffee({ amount: -1800 })];
   const { user } = await renderShell({
     book: withMom(
       addMember(
@@ -632,9 +616,7 @@ test.each([
 ])(
   "a bank purchase in $kind (pending: $pending) carries its chosen share into the editor and becomes one shared purchase",
   async ({ pending, accountId }) => {
-    const imports = [
-      bankImport("coffee", "Imported coffee", { pending, accountId }),
-    ];
+    const imports = [coffee({ pending, accountId })];
     const shell = await renderShell({
       book: withMom(
         addMember(
@@ -690,8 +672,7 @@ test.each([
       {
         connectionId: "bank",
         logicalId: "coffee",
-        expectedFingerprint:
-          "coffee0000000000000000000000000000000000000000000000000000000000",
+        expectedFingerprint: "a".repeat(64),
         expectedRevision: expect.any(Number) as number,
         command: expect.objectContaining({
           type: "transaction.upsert",
@@ -727,14 +708,20 @@ test.each([
       ).getByRole("link", { name: /^Anna/ }),
     );
     const ledger = within(screen.getByRole("group", { name: "Anna ledger" }));
-    expect(ledger.getByText("Imported coffee", { exact: true })).toBeTruthy();
-    expect(
-      ledger.getAllByText("$12.50", { exact: true }).length,
-    ).toBeGreaterThan(0);
+    const purchase = within(
+      ledger.getByRole("button", { name: /Imported coffee/ }),
+    );
+    expect(purchase.getByText("Imported coffee", { exact: true })).toBeTruthy();
+    expect(purchase.getByLabelText("$12.50 more owed to you")).toBeTruthy();
   },
 );
 
 test("the register offers Share for purchases and categorized refunds while blocked imports and income stay excluded", async () => {
+  const item = (
+    logicalId: string,
+    payee: string,
+    extra: Partial<Overview["imports"][number]> = {},
+  ) => bankImport({ logicalId, payee, date: "2026-10-12", ...extra });
   const shell = await renderShell({
     book: withMom(
       budgetFixture({
@@ -754,28 +741,28 @@ test("the register offers Share for purchases and categorized refunds while bloc
     overview: () =>
       readyOverview({
         imports: [
-          bankImport("purchase", "Uncategorized purchase"),
-          bankImport("refund", "Categorized refund", {
+          item("purchase", "Uncategorized purchase"),
+          item("refund", "Categorized refund", {
             amount: 1500,
             categoryId: "gifts",
             categoryName: "Gifts",
           }),
-          bankImport("income", "Income", { amount: 10000 }),
-          bankImport("zero", "Zero amount", { amount: 0 }),
-          bankImport("removed", "Removed import", { removed: true }),
-          bankImport("unmapped", "Unmapped import", { accountId: null }),
-          bankImport("tracking", "Tracking import", { accountId: "tracking" }),
-          bankImport("quarantined", "Quarantined import", {
+          item("income", "Income", { amount: 10000 }),
+          item("zero", "Zero amount", { amount: 0 }),
+          item("removed", "Removed import", { removed: true }),
+          item("unmapped", "Unmapped import", { accountId: null }),
+          item("tracking", "Tracking import", { accountId: "tracking" }),
+          item("quarantined", "Quarantined import", {
             quarantined: true,
             eligibility: "eligible",
           }),
-          bankImport("resolved", "Resolved import", {
+          item("resolved", "Resolved import", {
             transactionId: "existing",
           }),
-          bankImport("error", "Errored import", {
+          item("error", "Errored import", {
             error: "The bank changed this transaction",
           }),
-          bankImport("match", "Import awaiting a match", {
+          item("match", "Import awaiting a match", {
             needsMatchReview: true,
           }),
         ],

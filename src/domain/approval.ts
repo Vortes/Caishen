@@ -26,12 +26,9 @@ type Approved = Pick<
 const paired = (transaction: Pick<Transaction, "kind">) =>
   isTransfer(transaction) || transaction.kind === "loan-payment";
 
-/**
- * Whether a transaction is approved once a save replaces `before` with
- * `after`. A person's save is approved unless they ask otherwise. A bank or
- * agent update never approves anything: it keeps an approval only while the
- * approved facts stand.
- */
+// Unless the user specifies otherwise, creating a transaction approves it
+// and editing it preserves its review status. A bank or agent update keeps
+// approval only while the approved facts stand.
 export function approvalAfterSave(
   source: CommandSource,
   before: (Approved & Pick<Transaction, "reviewed">) | undefined,

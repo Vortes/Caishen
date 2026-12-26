@@ -1,7 +1,7 @@
 type Row = Record<string, unknown>;
 
-const TOP = -Math.PI / 2;
-const TAU = Math.PI * 2;
+export const TOP = -Math.PI / 2;
+export const TAU = Math.PI * 2;
 
 export type PieSlice = {
   name: string;
@@ -34,37 +34,14 @@ export function pieSlices(
   });
 }
 
-/** Which slice a pointer angle falls in (or -1). */
+// Measure clockwise from the top, in the same range as pieSlices.
+export function pieAngle(dx: number, dy: number) {
+  let angle = Math.atan2(dy, dx);
+  if (angle < TOP) angle += TAU;
+  if (angle >= TOP + TAU) angle -= TAU;
+  return angle;
+}
+
 export function sliceAtAngle(slices: PieSlice[], angle: number): number {
-  // Normalize so comparisons against [start, end) (which begin at TOP) work.
-  let a = angle;
-  while (a < TOP) a += TAU;
-  while (a >= TOP + TAU) a -= TAU;
-  return slices.findIndex((s) => a >= s.start && a < s.end);
-}
-
-export type RadarAxis = { label: string; angle: number };
-
-/** Evenly-spaced spokes, one per data row, labelled by `nameKey`. */
-export function radarAxes(data: Row[], nameKey: string): RadarAxis[] {
-  const n = Math.max(data.length, 1);
-  return data.map((r, i) => ({
-    label: String((r[nameKey] as string | number | undefined) ?? i),
-    angle: TOP + (i / n) * TAU,
-  }));
-}
-
-/** Nearest radar spoke to a pointer angle. */
-export function axisAtAngle(axes: RadarAxis[], angle: number): number {
-  let best = 0;
-  let bestD = Infinity;
-  axes.forEach((ax, i) => {
-    let d = Math.abs(((angle - ax.angle + Math.PI * 3) % TAU) - Math.PI);
-    d = Math.abs(d);
-    if (d < bestD) {
-      bestD = d;
-      best = i;
-    }
-  });
-  return best;
+  return slices.findIndex((s) => angle >= s.start && angle < s.end);
 }

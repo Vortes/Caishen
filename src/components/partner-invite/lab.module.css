@@ -14,8 +14,9 @@
 .flat[data-night] {
   background: linear-gradient(oklch(0.12 0.02 270), oklch(0.2 0.04 270));
 }
-/* The sky fills the stage behind everything. */
-.sky {
+.sky,
+.banner,
+.plane {
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -41,7 +42,8 @@
     animation: none;
   }
 }
-.sky canvas {
+.sky canvas,
+.plane canvas {
   display: block;
 }
 .canvas {
@@ -53,11 +55,11 @@
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
-/* Over the signing line the pointer is a pencil, drawing from its tip:
-   dark like the ink, with a white halo so it shows on the paper's creases. */
 .catch {
   cursor: pointer;
 }
+/* Over the signing line the pointer is a pencil, drawing from its tip:
+   dark like the ink, with a white halo so it shows on the paper's creases. */
 .signZone {
   cursor:
     url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2224%22 height=%2224%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497zM15 5l4 4%22 stroke=%22white%22 stroke-width=%224%22/%3E%3Cpath d=%22M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497zM15 5l4 4%22 fill=%22white%22 stroke=%22%231d2540%22 stroke-width=%221.75%22/%3E%3C/svg%3E")
@@ -128,11 +130,6 @@
 /* The banner plane flies over the sky, under everything else, and never
    takes the pointer: a tap anywhere, banner included, catches the paper
    plane. A painted world, so its colors are its own, not tokens. */
-.banner {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
 .bannerHull {
   fill: oklch(0.95 0.02 85);
   stroke: oklch(0.42 0.03 260);
@@ -180,18 +177,6 @@
   filter: brightness(0.72) saturate(0.8);
 }
 
-/* The 3D plane is drawn over the SVG, in the same box, and never takes
-   the pointer. */
-.plane {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-}
-.plane canvas {
-  display: block;
-}
-
-/* Mute, in the stage's corner, on every screen. */
 .mute {
   position: fixed;
   z-index: 2;

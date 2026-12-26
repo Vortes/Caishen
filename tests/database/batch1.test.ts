@@ -2,29 +2,22 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { PrismaClient } from "../../src/generated/prisma";
-import { createCaller } from "../../src/server/api/root";
-import { ObservedRevision } from "../../src/server/api/trpc";
-import {
-  CLIENT_FORMAT,
-  CLIENT_FORMAT_HEADER,
-} from "../../src/domain/client-format";
+import { findOperation } from "../../src/server/storage/rows";
 import { emailPreferenceToken } from "../../src/server/services/email-preferences";
 import { deletePersonalBudget } from "../../src/server/services/account-deletion";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
 import type { Command } from "../../src/domain/engine";
-import { invitationFrom } from "./fixtures";
+import {
+  createDatabaseCaller as createCaller,
+  setEnvironment,
+  invitationFrom,
+} from "./fixtures";
 
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
 const users: string[] = [];
 const workspaces = new Set<string>();
-const caller = (userId: string) =>
-  createCaller({
-    db,
-    userId,
-    headers: new Headers({ [CLIENT_FORMAT_HEADER]: String(CLIENT_FORMAT) }),
-    revision: new ObservedRevision(),
-  });
+const caller = (userId: string) => createCaller({ db, userId });
 const month = "2026-10";
 
 async function member(name: string) {
@@ -36,7 +29,7 @@ async function member(name: string) {
     where: { clerkUserId: id },
   });
   workspaces.add(membership.workspaceId);
-  return { id, api };
+  return { id, api, workspaceId: membership.workspaceId };
 }
 
 test.after(async () => {
@@ -82,8 +75,23 @@ void test("revisiting setup replaces only the categories selected during onboard
     });
   };
   await save(["Groceries", "Dining out"]);
+  await owner.api.budget.execute({
+    clientId: "batch1-test",
+    baseRevision: (await owner.api.budget.state({ month })).revision,
+    command: {
+      type: "category.add",
+      id: randomUUID(),
+      categoryId: "manual",
+      name: "Travel",
+    },
+  });
   await save(["Groceries", "Climbing gym"]);
   const state = await owner.api.budget.state({ month });
+  assert.equal(
+    state.view?.budget.categories.find((category) => category.id === "manual")
+      ?.name,
+    "Travel",
+  );
   assert.deepEqual(
     state.view?.budget.categories
       .filter((category) => category.id.startsWith("setup:"))
@@ -92,16 +100,11 @@ void test("revisiting setup replaces only the categories selected during onboard
   );
 });
 
-void test("opening an email link leaves delivery on until its signed token is submitted", async () => {
-  process.env.CLERK_SECRET_KEY = "batch1-test-signing-key";
+void test("opening an email link leaves delivery on until its signed token is submitted", async (t) => {
+  setEnvironment(t, { CLERK_SECRET_KEY: "batch1-test-signing-key" });
   const owner = await member("My budget");
   const token = emailPreferenceToken(owner.id);
-  const visitor = createCaller({
-    db,
-    userId: null,
-    headers: new Headers(),
-    revision: new ObservedRevision(),
-  });
+  const visitor = createCaller({ db, userId: null });
   assert.equal(
     (await visitor.budget.emailSubscription({ token })).enabled,
     true,
@@ -147,10 +150,11 @@ void test("deleting a personal budget erases private data and freezes the partne
       clientId: "batch1-test",
     });
   };
+  const accountOperationId = randomUUID();
   for (const person of [owner, partner]) {
     await run(person.api, {
       type: "account.add",
-      id: randomUUID(),
+      id: person === owner ? accountOperationId : randomUUID(),
       accountId: "checking",
       name: "Private bank",
       kind: "cash",
@@ -164,6 +168,10 @@ void test("deleting a personal budget erases private data and freezes the partne
       name: "Food",
     });
   }
+  const savedAccount = () =>
+    findOperation(db, owner.workspaceId, accountOperationId);
+  const original = await savedAccount();
+  assert.ok(original?.command && original.changeSet);
   const partnerId = (
     await owner.api.budget.state({ month })
   ).view!.accounts.find(
@@ -193,6 +201,9 @@ void test("deleting a personal budget erases private data and freezes the partne
     data: { active: false, deletedAt: new Date() },
   });
   await deletePersonalBudget(db, owner.id);
+  const erased = await savedAccount();
+  assert.equal(erased?.command, null);
+  assert.equal(erased.changeSet, null);
   const after = await partner.api.budget.state({ month });
   const closed = (view: typeof after.view) =>
     view?.accounts.find(

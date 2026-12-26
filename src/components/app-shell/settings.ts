@@ -1,7 +1,8 @@
 "use client";
 
 import { useMemo, useSyncExternalStore } from "react";
-import type { PlanView } from "./plan-views";
+import { z } from "zod";
+import { views, type PlanView } from "./plan-view";
 import type { PanelState } from "./use-panel";
 
 // Keep the existing key so upgrading the shell preserves device preferences.
@@ -32,12 +33,40 @@ export const defaults: Settings = {
   sidebarSectionOrder: ["cash", "credit", "tracking", "people", "loans"],
 };
 
+const panel = z.object({
+  width: z.number().finite().positive(),
+  collapsed: z.boolean(),
+});
+const storedSettings = z.object({
+  sidebar: panel.catch(defaults.sidebar),
+  inspector: panel.catch(defaults.inspector),
+  theme: z.enum(["dark", "light"]).catch(defaults.theme),
+  palette: z.string().nullable().catch(null),
+  planView: z
+    .string()
+    .transform((id) => views.find((view) => view.id === id)?.id ?? null)
+    .catch(null),
+  sidebarSectionOrder: z.array(z.string()).optional().catch(undefined),
+  peopleBefore: z.string().nullable().optional().catch(undefined),
+});
+
 function parse(saved: string | null): Settings {
   if (!saved) return defaults;
-  const { peopleBefore, ...stored } = JSON.parse(saved) as Partial<Settings> & {
-    peopleBefore?: string | null;
+  let value: unknown;
+  try {
+    value = JSON.parse(saved);
+  } catch (error) {
+    if (error instanceof SyntaxError) return defaults;
+    throw error;
+  }
+  const parsed = storedSettings.safeParse(value);
+  if (!parsed.success) return defaults;
+  const { peopleBefore, ...stored } = parsed.data;
+  const settings = {
+    ...stored,
+    sidebarSectionOrder:
+      stored.sidebarSectionOrder ?? defaults.sidebarSectionOrder,
   };
-  const settings = { ...defaults, ...stored };
   if (!stored.sidebarSectionOrder && peopleBefore !== undefined) {
     const order = defaults.sidebarSectionOrder.filter((id) => id !== "people");
     const before = order.indexOf(peopleBefore ?? "");
@@ -47,10 +76,20 @@ function parse(saved: string | null): Settings {
   return settings;
 }
 
+function savedSettings() {
+  try {
+    return window.localStorage.getItem(STORAGE_KEY);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "SecurityError")
+      return null;
+    throw error;
+  }
+}
+
 // The settings saved on this device, read once.
 export function readSettings() {
   if (typeof window === "undefined") return defaults;
-  return parse(localStorage.getItem(STORAGE_KEY));
+  return parse(savedSettings());
 }
 
 const subscribe = (onChange: () => void) => {
@@ -61,10 +100,6 @@ const subscribe = (onChange: () => void) => {
 // The saved settings for a server-rendered screen: the defaults on the
 // server, then this device's settings from the first client render.
 export function useSavedSettings() {
-  const saved = useSyncExternalStore(
-    subscribe,
-    () => localStorage.getItem(STORAGE_KEY),
-    () => null,
-  );
+  const saved = useSyncExternalStore(subscribe, savedSettings, () => null);
   return useMemo(() => parse(saved), [saved]);
 }

@@ -9,7 +9,7 @@
     }
   },
   {
-    "lineId": "supplies",
+    "lineId": "stationery",
     "previous": {
       "accountId": "counterparty:reimbursements",
       "amount": 1000,

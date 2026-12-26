@@ -4,7 +4,12 @@ import {
   clerkSetup,
   setupClerkTestingToken,
 } from "@clerk/testing/playwright";
-import { expect, test as base, type Page } from "@playwright/test";
+import {
+  expect,
+  test as base,
+  type APIRequestContext,
+  type Page,
+} from "@playwright/test";
 import { createTRPCClient, httpLink } from "@trpc/client";
 import { randomUUID } from "node:crypto";
 import superjson from "superjson";
@@ -24,6 +29,35 @@ import { calendarAt } from "./calendar";
 import { showMonth } from "./shell-controls";
 
 export { expect, shellPath };
+
+export function budgetApi(request: APIRequestContext, baseURL: string) {
+  return createTRPCClient<AppRouter>({
+    links: [
+      httpLink({
+        url: `${baseURL}/api/trpc`,
+        transformer: superjson,
+        headers: { [CLIENT_FORMAT_HEADER]: String(CLIENT_FORMAT) },
+        fetch: async (url, options) => {
+          const address =
+            typeof url === "string"
+              ? url
+              : url instanceof URL
+                ? url.href
+                : url.url;
+          const response = await request.fetch(address, {
+            method: options?.method,
+            headers: Object.fromEntries(new Headers(options?.headers)),
+            data: typeof options?.body === "string" ? options.body : undefined,
+          });
+          return new Response(await response.text(), {
+            status: response.status(),
+            headers: response.headers(),
+          });
+        },
+      }),
+    ],
+  });
+}
 
 type BudgetOptions = {
   name?: string;
@@ -124,10 +158,26 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
           deliverProfile(await auth.users.getUser(userId)),
         newcomer: () => journal.reserveIdentity(),
         claim: async (email) => {
-          const [user] = (
-            await auth.users.getUserList({ emailAddress: [email], limit: 2 })
-          ).data;
+          const reservation = journal.identities.find(
+            (entry) => entry.email === email,
+          );
+          if (!reservation) throw new Error("Unreserved E2E email address.");
+          const { data } = await auth.users.getUserList({
+            emailAddress: [email],
+            limit: 2,
+          });
+          const [user] = data;
           if (!user) throw new Error("The newcomer's account wasn't created.");
+          const owner = user.privateMetadata.caishenE2ERun;
+          if (
+            data.length !== 1 ||
+            !user.emailAddresses.some(
+              (address) => address.emailAddress === email,
+            ) ||
+            (reservation.userId && reservation.userId !== user.id) ||
+            (owner !== undefined && owner !== journal.runId)
+          )
+            throw new Error("Refusing to claim an unrelated E2E identity.");
           await auth.users.updateUserMetadata(user.id, {
             privateMetadata: { caishenE2ERun: journal.runId },
           });
@@ -170,37 +220,7 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
                 name: "Welcome. Let’s set up your budget.",
               }),
             ).toBeVisible({ timeout: 30_000 });
-            const api = createTRPCClient<AppRouter>({
-              links: [
-                httpLink({
-                  url: `${baseURL}/api/trpc`,
-                  transformer: superjson,
-                  headers: { [CLIENT_FORMAT_HEADER]: String(CLIENT_FORMAT) },
-                  fetch: async (url, options) => {
-                    const address =
-                      typeof url === "string"
-                        ? url
-                        : url instanceof URL
-                          ? url.href
-                          : url.url;
-                    const response = await context.request.fetch(address, {
-                      method: options?.method,
-                      headers: Object.fromEntries(
-                        new Headers(options?.headers),
-                      ),
-                      data:
-                        typeof options?.body === "string"
-                          ? options.body
-                          : undefined,
-                    });
-                    return new Response(await response.text(), {
-                      status: response.status(),
-                      headers: response.headers(),
-                    });
-                  },
-                }),
-              ],
-            });
+            const api = budgetApi(context.request, baseURL);
             let { revision } = await api.budget.onboard.mutate({
               name: budget.name,
               month,
@@ -262,44 +282,30 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
                 id: randomUUID(),
                 date: budget.date,
               });
+            const addPurchase = (
+              purchase: { payee: string; amount: number; reviewed?: boolean },
+              transactionId: string,
+              categoryId?: string,
+            ) => {
+              commands.push({
+                type: "transaction.upsert",
+                id: randomUUID(),
+                transactionId,
+                accountId: "checking",
+                ...(categoryId ? { categoryId } : {}),
+                date: budget.date,
+                payee: purchase.payee,
+                amount: -purchase.amount,
+                status: "posted",
+                reviewed: purchase.reviewed ?? true,
+              });
+            };
             if (options.purchase)
-              commands.push({
-                type: "transaction.upsert",
-                id: randomUUID(),
-                transactionId: budget.purchaseId,
-                accountId: "checking",
-                categoryId: "groceries",
-                date: budget.date,
-                payee: options.purchase.payee,
-                amount: -options.purchase.amount,
-                status: "posted",
-                reviewed: options.purchase.reviewed ?? true,
-              });
+              addPurchase(options.purchase, budget.purchaseId, "groceries");
             for (const purchase of options.uncategorizedPurchases ?? [])
-              commands.push({
-                type: "transaction.upsert",
-                id: randomUUID(),
-                transactionId: randomUUID(),
-                accountId: "checking",
-                date: budget.date,
-                payee: purchase.payee,
-                amount: -purchase.amount,
-                status: "posted",
-                reviewed: true,
-              });
+              addPurchase(purchase, randomUUID());
             for (const purchase of options.purchases ?? [])
-              commands.push({
-                type: "transaction.upsert",
-                id: randomUUID(),
-                transactionId: purchase.transactionId,
-                accountId: "checking",
-                categoryId: "groceries",
-                date: budget.date,
-                payee: purchase.payee,
-                amount: -purchase.amount,
-                status: "posted",
-                reviewed: true,
-              });
+              addPurchase(purchase, purchase.transactionId, "groceries");
             for (const command of commands) {
               ({ revision } = await api.budget.execute.mutate({
                 command,

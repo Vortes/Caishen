@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Margins } from "./chart-context";
 
 export type Dimensions = { width: number; height: number };
 
@@ -34,4 +35,24 @@ export function useChartDimensions<T extends HTMLElement>() {
   }, []);
 
   return { ref, size };
+}
+
+// Roots spread margin overrides on each render. Pin the geometry to the four
+// values so hovering doesn't invalidate every chart layer.
+export function useChartPlot(
+  dimensions: Dimensions,
+  { top, right, bottom, left }: Margins,
+) {
+  const stableMargins = useMemo(
+    () => ({ top, right, bottom, left }),
+    [top, right, bottom, left],
+  );
+  const plotWidth = Math.max(0, dimensions.width - left - right);
+  const plotHeight = Math.max(0, dimensions.height - top - bottom);
+  return {
+    stableMargins,
+    plotWidth,
+    plotHeight,
+    ready: plotWidth > 0 && plotHeight > 0,
+  };
 }

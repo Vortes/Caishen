@@ -9,7 +9,7 @@ import { CARD, type Point } from "./geometry";
 import { clamp, spring } from "./motion";
 import type { Sound } from "./sound";
 import { timeline } from "./timeline";
-import { fullReach, type Peel } from "./torn-card";
+import { extent, fullReach, type Peel } from "./torn-card";
 
 const hh = CARD.height / 2;
 const { curl: CURL, flick: FLICK } = timeline;
@@ -56,12 +56,13 @@ const flicks = (t: number) => {
   return lift;
 };
 
-// How fast the tip was going over the last tenth of a second before
-// `time`: held still before letting go, it wasn't going anywhere.
-const speed = (samples: { at: number; reach: number }[], time: number) => {
-  const recent = samples.filter((sample) => time - sample.at < 100);
-  const [first] = recent;
-  const last = recent[recent.length - 1];
+type Sample = { at: number; reach: number };
+const recent = (samples: Sample[], time: number) =>
+  samples.filter((sample) => time - sample.at < 100);
+
+const speed = (samples: Sample[]) => {
+  const [first] = samples;
+  const last = samples[samples.length - 1];
   return first && last && last.at > first.at
     ? ((last.reach - first.reach) / (last.at - first.at)) * 1000
     : 0;
@@ -96,7 +97,7 @@ export function usePeel({
     start: Point;
     base: Peel | null;
     gap: number | null;
-    samples: { at: number; reach: number }[];
+    samples: Sample[];
   } | null>(null);
   const [holding, setHolding] = useState<Peel | null>(null);
   // A peel let go short of taking it, snapping back.
@@ -123,12 +124,6 @@ export function usePeel({
   // How far the finger went for a reach `give` returned.
   const ungive = (reach: number) =>
     reach > needed ? needed + (reach - needed) / EASIER : reach;
-  const lead = (along: Point) =>
-    Math.min(
-      ...[0, CARD.width / 2].flatMap((x) =>
-        [-hh, hh].map((y) => x * along.x + y * along.y),
-      ),
-    );
 
   const curlAt = (state: Curl | null, time: number) => {
     const current = state ?? {
@@ -248,7 +243,7 @@ export function usePeel({
       0,
       current.start.x * along.x +
         current.start.y * along.y -
-        lead(along) -
+        extent(along).lead -
         from,
     );
     const moved = length - from;
@@ -260,12 +255,10 @@ export function usePeel({
     );
     const time = performance.now();
     const previous = current.samples[current.samples.length - 1];
-    current.samples = [
-      ...current.samples.filter((sample) => time - sample.at < 100),
-      { at: time, reach },
-    ];
+    current.samples = recent(current.samples, time);
+    current.samples.push({ at: time, reach });
     if (previous)
-      sound?.peel(speed(current.samples, time), (time - previous.at) / 1000);
+      sound?.peel(speed(current.samples), (time - previous.at) / 1000);
     setHolding({ along, reach });
   };
   const letGo = () => {
@@ -273,7 +266,8 @@ export function usePeel({
     if (!current) return;
     grip.current = null;
     const time = performance.now();
-    const velocity = speed(current.samples, time);
+    // A pause before release can age the last movement out of the window.
+    const velocity = speed(recent(current.samples, time));
     sound?.peelStop();
     if (holding && holding.reach >= needed) return take(holding, velocity);
     if (holding) {

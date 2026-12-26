@@ -1,21 +1,21 @@
-export function currentMonth(timezone = "America/Los_Angeles") {
-  return new Date()
-    .toLocaleDateString("en-CA", {
-      year: "numeric",
-      month: "2-digit",
-      timeZone: timezone,
-    })
-    .slice(0, 7);
+import { budgetDay } from "~/domain/calendar-date";
+
+export function currentMonth(timezone?: string) {
+  return today(timezone).slice(0, 7);
 }
 export function today(timezone = "America/Los_Angeles") {
-  return new Date().toLocaleDateString("en-CA", {
-    timeZone: timezone,
-  });
+  return budgetDay(timezone);
 }
 export function monthName(month: string) {
   return new Date(`${month}-15T12:00:00`).toLocaleDateString("en-US", {
     month: "long",
     year: "numeric",
+  });
+}
+export function shortMonth(month: string, includeYear = true) {
+  return new Date(`${month}-15T12:00:00`).toLocaleDateString("en-US", {
+    month: "short",
+    year: includeYear ? "numeric" : undefined,
   });
 }
 export function moveMonth(month: string, delta: number) {
@@ -44,17 +44,15 @@ export function caretAfterSameDigit(text: string, at: number, grouped: string) {
     if (grouped[caret] !== ",") seen++;
   return caret;
 }
-export function text(data: FormData, key: string) {
-  const value = data.get(key);
-  return typeof value === "string" ? value.trim() : "";
-}
 export function newId() {
   return crypto.randomUUID();
 }
 
+const currency = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+});
+
 export function formatMoney(cents: number) {
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-  }).format(cents / 100);
+  return currency.format(cents / 100);
 }

@@ -1,10 +1,35 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { assertE2EClerk, e2eEnvironment } from "./environment";
 
 export const recoveryDirectory = ".e2e-recovery";
+type Environment = Record<string, string | undefined>;
+
+function recoveryTarget(env: Environment, temporary: boolean) {
+  const databases = temporary
+    ? []
+    : [env.DATABASE_URL, env.DATABASE_URL_UNPOOLED].map((value) => {
+        if (!value) throw new Error("Missing E2E database URL.");
+        const url = new URL(value);
+        return [
+          url.host,
+          url.pathname,
+          url.searchParams.get("schema"),
+          url.searchParams.get("host"),
+          url.searchParams.get("options"),
+        ];
+      });
+  return createHash("sha256")
+    .update(JSON.stringify([env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY, databases]))
+    .digest("hex");
+}
+
 const recordSchema = z.object({
+  target: z.string(),
+  temporary: z.boolean(),
   runId: z.string().uuid(),
   pid: z.number().int().positive(),
   identities: z.array(
@@ -19,10 +44,21 @@ export class RunJournal {
   private constructor(
     private directory: string,
     private record: RunRecord,
+    readonly databaseDiscarded = false,
   ) {}
 
-  static async create(directory = recoveryDirectory) {
+  static async create(
+    directory = recoveryDirectory,
+    env: Environment = process.env,
+  ) {
+    const db = new URL(env.DATABASE_URL!);
+    const temporary =
+      db.hostname === "127.0.0.1" &&
+      db.host === env.CAISHEN_E2E_TEMPORARY_POSTGRES &&
+      env.DATABASE_URL === env.DATABASE_URL_UNPOOLED;
     const journal = new RunJournal(directory, {
+      target: recoveryTarget(env, temporary),
+      temporary,
       runId: randomUUID(),
       pid: process.pid,
       identities: [],
@@ -31,11 +67,20 @@ export class RunJournal {
     return journal;
   }
 
-  static async open(directory: string, runId: string) {
+  static async open(
+    directory: string,
+    runId: string,
+    env: Environment = process.env,
+  ) {
     z.string().uuid().parse(runId);
-    const record = recordSchema.parse(
-      JSON.parse(await readFile(join(directory, `${runId}.json`), "utf8")),
+    const stored: unknown = JSON.parse(
+      await readFile(join(directory, `${runId}.json`), "utf8"),
     );
+    if (stored && typeof stored === "object" && !("target" in stored))
+      throw new Error(
+        "This E2E journal has no recorded target. Verify the original database and Clerk instance manually before cleanup.",
+      );
+    const record = recordSchema.parse(stored);
     if (
       record.runId !== runId ||
       record.identities.some(
@@ -45,7 +90,15 @@ export class RunJournal {
       )
     )
       throw new Error("Invalid E2E recovery ownership record.");
-    return new RunJournal(directory, record);
+    if (record.temporary) assertE2EClerk(env);
+    else e2eEnvironment(env);
+    if (record.target !== recoveryTarget(env, record.temporary))
+      throw new Error(
+        "E2E recovery target does not match the recorded database and Clerk instance.",
+      );
+    // The worker still checks and cleans its own live temporary database.
+    // Only the later CLI recovery can assume that database was discarded.
+    return new RunJournal(directory, record, record.temporary);
   }
 
   get runId() {
@@ -136,10 +189,11 @@ export async function cleanupRun(
         // Persist ownership before deleting Clerk; a later retry must still be
         // able to remove database records after that identity has disappeared.
         await journal.recordIdentity(entry.email, identity.id);
-        await services.assertOwnedData(identity.id);
+        if (!journal.databaseDiscarded)
+          await services.assertOwnedData(identity.id);
         await services.deleteIdentity(identity.id);
       }
-      if (entry.userId) {
+      if (entry.userId && !journal.databaseDiscarded) {
         await services.assertOwnedData(entry.userId);
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
@@ -149,13 +203,13 @@ export async function cleanupRun(
             // Concurrent Clerk webhooks can invalidate a serializable cleanup.
             // P2034 guarantees rollback; retry the whole transaction only.
             if (
-              attempt < 2 &&
-              error instanceof Error &&
-              "code" in error &&
-              error.code === "P2034"
+              attempt === 2 ||
+              !(error instanceof Error) ||
+              !("code" in error) ||
+              error.code !== "P2034"
             )
-              continue;
-            throw error;
+              throw error;
+            await delay((attempt + 1) * 200);
           }
         }
       }

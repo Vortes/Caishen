@@ -24,7 +24,7 @@ import {
 // an empty stage.
 
 // The loaded chart's innerRadius, so the hole lines up.
-const INNER = 0.62;
+export const INNER_RADIUS = 0.62;
 // The gradient's 100deg direction, and the shine's half-width as a share of
 // the gradient line (transparent at 40%, peak at 50%).
 const DIRECTION = {
@@ -63,17 +63,21 @@ export function RingSkeleton({
   useEffect(() => {
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d");
-    if (!canvas || !context) return;
+    // Palettes can use oklch. A second canvas converts CSS colors to sRGB bytes.
+    const probe =
+      context &&
+      document.createElement("canvas").getContext("2d", {
+        willReadFrequently: true,
+      });
+    if (!canvas || !context || !probe) {
+      if (sweep) onSwept?.();
+      return;
+    }
     const cells = Math.max(8, Math.round(size / CELL));
     canvas.width = cells;
     canvas.height = cells;
     const image = context.createImageData(cells, cells);
 
-    // Token values can be any CSS color (the palettes use oklch), so a 1px
-    // canvas turns each into the sRGB bytes the image data needs.
-    const probe = document.createElement("canvas").getContext("2d", {
-      willReadFrequently: true,
-    })!;
     const toRgb = (color: string): Rgb => {
       probe.clearRect(0, 0, 1, 1);
       probe.fillStyle = color;
@@ -99,7 +103,7 @@ export function RingSkeleton({
     const start = performance.now();
     const radius = cells / 2;
     const rim = radius - 1;
-    const hole = radius * INNER;
+    const hole = radius * INNER_RADIUS;
 
     const paint = (now: number) => {
       const { bone, shine } = readColors();

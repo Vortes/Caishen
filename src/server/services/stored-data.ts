@@ -29,7 +29,6 @@ type StoredRecord =
 export type StoredFailure = {
   part?: string;
   ownerId?: string;
-  viewerId?: string;
   issues: StoredIssue[];
 };
 
@@ -53,7 +52,6 @@ export function reportUnreadable(
       failures: failures.map((failure) => ({
         ...(failure.part ? { part: failure.part } : {}),
         ...(failure.ownerId ? { budgetOwnerId: failure.ownerId } : {}),
-        ...(failure.viewerId ? { viewerId: failure.viewerId } : {}),
         issues: failure.issues.slice(0, 20),
       })),
     })}`,

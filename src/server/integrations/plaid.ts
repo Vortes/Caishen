@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import {
+  plaidIdentitySchema,
   readPlaidTransaction,
   type QuarantinedTransaction,
   type TransactionSyncDelta,
@@ -58,6 +59,8 @@ export function validatePlaidRedirectUri(
     );
   return value;
 }
+
+const tokenSchema = z.string().min(1).max(2048);
 
 export const bankAccountSchema = z.object({
   accountId: providerIdSchema,
@@ -132,11 +135,6 @@ const syncPageSchema = z.object({
   has_more: z.boolean(),
   transactions_update_status: z.string().optional(),
   request_id: z.string().optional(),
-});
-
-const removedTransactionSchema = z.object({
-  transaction_id: providerIdSchema,
-  account_id: providerIdSchema,
 });
 
 function readSyncedTransactions(
@@ -297,7 +295,7 @@ export function createPlaidClient(
     async removeItem(accessToken: string): Promise<void> {
       try {
         await request("/item/remove", {
-          access_token: z.string().min(1).max(2048).parse(accessToken),
+          access_token: tokenSchema.parse(accessToken),
         });
       } catch (error) {
         if (
@@ -309,14 +307,14 @@ export function createPlaidClient(
     },
     async updateWebhook(accessToken: string, webhook: string): Promise<void> {
       await request("/item/webhook/update", {
-        access_token: z.string().min(1).max(2048).parse(accessToken),
+        access_token: tokenSchema.parse(accessToken),
         webhook: z.string().url().parse(webhook),
       });
     },
     async getItem(accessToken: string): Promise<PlaidItemHealth> {
       const result = itemResponseSchema.parse(
         await request("/item/get", {
-          access_token: z.string().min(1).max(2048).parse(accessToken),
+          access_token: tokenSchema.parse(accessToken),
         }),
       );
       return {
@@ -355,7 +353,7 @@ export function createPlaidClient(
             country_codes: ["US"],
             ...(accessToken !== undefined
               ? {
-                  access_token: z.string().min(1).max(2048).parse(accessToken),
+                  access_token: tokenSchema.parse(accessToken),
                   update: { account_selection_enabled: true },
                 }
               : { products: ["transactions"] }),
@@ -372,12 +370,12 @@ export function createPlaidClient(
     ): Promise<{ accessToken: string; itemId: string }> {
       const result = z
         .object({
-          access_token: z.string().min(1).max(2048),
+          access_token: tokenSchema,
           item_id: providerIdSchema,
         })
         .parse(
           await request("/item/public_token/exchange", {
-            public_token: z.string().min(1).max(2048).parse(publicToken),
+            public_token: tokenSchema.parse(publicToken),
           }),
         );
       return { accessToken: result.access_token, itemId: result.item_id };
@@ -390,7 +388,7 @@ export function createPlaidClient(
     }> {
       const result = accountsResponseSchema.parse(
         await request("/accounts/get", {
-          access_token: z.string().min(1).max(2048).parse(accessToken),
+          access_token: tokenSchema.parse(accessToken),
         }),
       );
       return {
@@ -411,9 +409,9 @@ export function createPlaidClient(
         accounts: BankAccount[];
       }
     > {
-      z.string().min(1).max(2048).parse(accessToken);
+      tokenSchema.parse(accessToken);
       z.string().max(4096).nullish().parse(cursor);
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      for (let attempt = 0; ; attempt += 1) {
         const delta: TransactionSyncDelta = {
           added: [],
           modified: [],
@@ -453,7 +451,7 @@ export function createPlaidClient(
             readSyncedTransactions(page.added, delta.added, skipped);
             readSyncedTransactions(page.modified, delta.modified, skipped);
             for (const entry of page.removed) {
-              const removed = removedTransactionSchema.safeParse(entry);
+              const removed = plaidIdentitySchema.safeParse(entry);
               if (removed.success)
                 delta.removed.push({
                   providerTransactionId: removed.data.transaction_id,
@@ -493,11 +491,6 @@ export function createPlaidClient(
           // Plaid requires restarting the entire paginated update at the saved cursor.
         }
       }
-      throw new IntegrationError(
-        "Plaid",
-        "SYNC_FAILED",
-        "Plaid sync could not complete.",
-      );
     },
   };
 }

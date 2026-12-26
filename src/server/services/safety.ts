@@ -2,6 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { canonicalJson } from "~/domain/canonical-json";
 import type { Prisma } from "~/generated/prisma";
+import { isCronSecret } from "../integrations/validation";
 import { refusal } from "./sync-refusal";
 
 const prismaErrorNames = new Set([
@@ -83,7 +84,7 @@ export function domainRefusal(error: unknown): TRPCError {
 
 export function requireCronAuthorization(header: string | null): void {
   const secret = process.env.CRON_SECRET;
-  if (!secret || secret.length < 32)
+  if (!isCronSecret(secret))
     throw new TRPCError({
       code: "PRECONDITION_FAILED",
       message: "Hosted scheduling is not configured.",

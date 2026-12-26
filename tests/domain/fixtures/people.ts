@@ -6,12 +6,10 @@ import {
   type CounterpartyShare,
 } from "../../../src/domain/engine";
 
-// A person's account and envelope ids as these tests name them.
 export const personId = (name: string) =>
   personAccountId(name.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
 export const envelopeOf = (name: string) => personEnvelopeId(personId(name));
 
-/** The book with one more person in a member's budget. */
 export function withPerson(book: Book, userId: string, name: string): Book {
   return execute(book, userId, {
     type: "person.add",
@@ -124,7 +122,6 @@ export function asLegacyReimbursements(
   return legacy;
 }
 
-/** The id of a member's person linked to the other member: the partner. */
 export const linkedPersonId = (book: Book, userId: string) =>
   book.budgets[userId]!.accounts.find(
     (account) => account.linkedUserId && !account.closed,

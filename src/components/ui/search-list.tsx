@@ -8,6 +8,7 @@ import {
   useId,
   useRef,
   useState,
+  type ComponentPropsWithRef,
   type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
@@ -15,11 +16,14 @@ import {
   type Ref,
 } from "react";
 import { formatMoney } from "~/components/budget/format";
+import { normalizePersonName, personKey } from "~/domain/person-name";
 import { Field, FieldError, FormError, useFieldControl } from "./field";
 import field from "./field.module.css";
 import { IconButton } from "./icon-button";
+import { nextRowIndex } from "./move-selection";
 import { Popover } from "./popover";
 import styles from "./search-list.module.css";
+import { useInputMethod } from "./surface";
 import { Tag } from "./tag";
 
 export type SearchListOption = {
@@ -76,7 +80,6 @@ export function SearchList({
   // register entry's Split.
   displayValue?: string;
 }) {
-  const control = useFieldControl();
   const listId = useId();
   const [expanded, setExpanded] = useState(false);
   // The field's text while the list is open: the chosen name until typing
@@ -106,12 +109,12 @@ export function SearchList({
     (search ? undefined : pickable.find((option) => option.value === value)) ??
     pickable.find((option) => !pinned.includes(option)) ??
     creatable;
-  const optionId = (option: SearchListOption) =>
+  const optionId = (option: SearchListOption, index?: number) =>
     option === creatable
       ? `${listId}-create`
       : option === acting
         ? `${listId}-action`
-        : `${listId}-${visible.indexOf(option)}`;
+        : `${listId}-${index ?? visible.indexOf(option)}`;
 
   const show = (text?: string) => {
     setQuery(text ?? chosen?.label ?? displayValue ?? "");
@@ -131,10 +134,9 @@ export function SearchList({
       if (advance) onPicked?.(option.value);
     }
   };
-  const step = (by: number) => {
+  const step = (key: "ArrowDown" | "ArrowUp") => {
     const index = current ? pickable.indexOf(current) : -1;
-    const next =
-      pickable[Math.min(pickable.length - 1, Math.max(0, index + by))];
+    const next = pickable[nextRowIndex(key, index, pickable.length)];
     if (!next) return;
     setActive(next.value);
     listRef.current
@@ -145,7 +147,7 @@ export function SearchList({
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!open) show();
-      else step(event.key === "ArrowDown" ? 1 : -1);
+      else step(event.key);
     } else if (event.key === "Enter" && open) {
       event.preventDefault();
       if (current) pick(current);
@@ -165,29 +167,133 @@ export function SearchList({
     }
   };
   return (
+    <SearchPopover
+      listId={listId}
+      open={open}
+      activeId={current && optionId(current)}
+      show={() => {
+        if (!open) show();
+      }}
+      close={() => setExpanded(false)}
+      ref={inputRef}
+      disabled={disabled}
+      readOnly={readOnly}
+      maxLength={maxLength}
+      placeholder={placeholder}
+      value={open ? query : (chosen?.label ?? displayValue ?? "")}
+      onChange={(event) => show(event.target.value)}
+      onKeyDown={onKeyDown}
+    >
+      {pinned.length > 0 && (
+        <>
+          <div className={styles.pinned}>
+            {creatable && onCreate && (
+              <Row
+                id={optionId(creatable)}
+                icon={<PlusIcon size={13} strokeWidth={2.5} />}
+                label={`New ${onCreate.noun}${creatable.label && ` “${creatable.label}”`}`}
+                pinned
+                active={creatable === current}
+                onActivate={() => setActive(CREATE)}
+                onPick={() => pick(creatable)}
+              />
+            )}
+            {acting && action && (
+              <Row
+                id={optionId(acting)}
+                icon={action.icon}
+                label={action.label}
+                pinned
+                active={acting === current}
+                compact={creatable !== undefined}
+                onActivate={() => setActive(ACTION)}
+                onPick={() => pick(acting)}
+              />
+            )}
+          </div>
+          {(visible.length > 0 || !creatable?.label) && (
+            <hr className={styles.divider} aria-hidden />
+          )}
+        </>
+      )}
+      <div ref={listRef} className={styles.scroll}>
+        {/* The New row already offers what was typed. */}
+        {visible.length === 0 && !creatable?.label && (
+          <p className={styles.empty}>No matches for “{query.trim()}”</p>
+        )}
+        {visible.map((option, index) => [
+          groupHeading(visible, index),
+          <Row
+            key={option.value}
+            id={optionId(option, index)}
+            label={option.label}
+            selected={option.value === value}
+            disabled={option.disabled}
+            amount={option.amount}
+            tag={option.tag}
+            active={option === current}
+            onActivate={() => setActive(option.value)}
+            onPick={() => pick(option)}
+          />,
+        ])}
+      </div>
+    </SearchPopover>
+  );
+}
+
+function SearchPopover({
+  listId,
+  label,
+  open,
+  expanded = open,
+  activeId,
+  show,
+  close,
+  children,
+  ...input
+}: Pick<
+  ComponentPropsWithRef<"input">,
+  | "ref"
+  | "disabled"
+  | "readOnly"
+  | "maxLength"
+  | "placeholder"
+  | "value"
+  | "onChange"
+  | "onKeyDown"
+> & {
+  listId: string;
+  label?: string;
+  open: boolean;
+  // Suggestions can be expanded with no matches to show.
+  expanded?: boolean;
+  activeId?: string;
+  show: () => void;
+  close: () => void;
+  children: ReactNode;
+}) {
+  const control = useFieldControl();
+  const origin = useInputMethod();
+  const name = label ?? control.label;
+  return (
     <Popover
-      label={control.label}
+      label={name}
       size="trigger"
       open={open}
       onOpenChange={(next) => {
-        if (!next) setExpanded(false);
+        if (!next) close();
       }}
       anchor={
         <div
           className={`${field.well} ${styles.well}`}
           data-well=""
           data-invalid={control.invalid ? "" : undefined}
-          data-disabled={disabled ? "" : undefined}
+          data-disabled={input.disabled ? "" : undefined}
           onMouseDown={keepFocus}
-          onClick={(event) =>
-            fromWell(event, () => {
-              if (open) setExpanded(false);
-              else show();
-            })
-          }
+          onClick={(event) => fromWell(event, expanded ? close : show)}
         >
           <input
-            ref={inputRef}
+            {...input}
             id={control.id}
             role="combobox"
             className={`${field.input} ${styles.input}`}
@@ -196,24 +302,15 @@ export function SearchList({
             aria-autocomplete="list"
             aria-expanded={open}
             aria-controls={open ? listId : undefined}
-            aria-activedescendant={
-              open && current ? optionId(current) : undefined
-            }
+            aria-activedescendant={open ? activeId : undefined}
             aria-invalid={control.invalid ? true : undefined}
             aria-describedby={control.describedBy}
             data-holds-escape={open ? "" : undefined}
-            disabled={disabled}
-            readOnly={readOnly}
-            maxLength={maxLength}
-            placeholder={placeholder}
-            value={open ? query : (chosen?.label ?? displayValue ?? "")}
-            onChange={(event) => show(event.target.value)}
             onFocus={(event) => {
-              if (!open && arrivedByKeyboard()) show();
+              if (origin.current.focus === "keyboard") show();
               event.currentTarget.select();
             }}
-            onBlur={() => setExpanded(false)}
-            onKeyDown={onKeyDown}
+            onBlur={close}
           />
           <ChevronDownIcon size={14} className={styles.chevron} aria-hidden />
         </div>
@@ -222,91 +319,28 @@ export function SearchList({
       <div
         id={listId}
         role="listbox"
-        aria-label={control.label}
+        aria-label={name}
         className={styles.list}
         // Keeps focus in the field while the pointer picks.
         onMouseDown={(event) => event.preventDefault()}
       >
-        {pinned.length > 0 && (
-          <>
-            <div className={styles.pinned}>
-              {creatable && onCreate && (
-                <Row
-                  id={optionId(creatable)}
-                  icon={<PlusIcon size={13} strokeWidth={2.5} />}
-                  label={`New ${onCreate.noun}${creatable.label && ` “${creatable.label}”`}`}
-                  pinned
-                  active={creatable === current}
-                  onActivate={() => setActive(CREATE)}
-                  onPick={() => pick(creatable)}
-                />
-              )}
-              {acting && action && (
-                <Row
-                  id={optionId(acting)}
-                  icon={action.icon}
-                  label={action.label}
-                  pinned
-                  active={acting === current}
-                  compact={creatable !== undefined}
-                  onActivate={() => setActive(ACTION)}
-                  onPick={() => pick(acting)}
-                />
-              )}
-            </div>
-            {(visible.length > 0 || !creatable?.label) && (
-              <hr className={styles.divider} aria-hidden />
-            )}
-          </>
-        )}
-        <div ref={listRef} className={styles.scroll}>
-          {/* The New row already offers what was typed. */}
-          {visible.length === 0 && !creatable?.label && (
-            <p className={styles.empty}>No matches for “{query.trim()}”</p>
-          )}
-          {visible.map((option, index) => [
-            option.group && option.group !== visible[index - 1]?.group && (
-              <p
-                key={`group-${option.group}`}
-                className={styles.group}
-                aria-hidden
-              >
-                {option.group}
-              </p>
-            ),
-            <Row
-              key={option.value}
-              id={optionId(option)}
-              icon={
-                option.value === value && (
-                  <CheckIcon size={13} strokeWidth={2.5} />
-                )
-              }
-              label={option.label}
-              selected={option.value === value}
-              disabled={option.disabled}
-              amount={option.amount}
-              tag={option.tag}
-              active={option === current}
-              onActivate={() => setActive(option.value)}
-              onPick={() => pick(option)}
-            />,
-          ])}
-        </div>
+        {children}
       </div>
     </Popover>
   );
 }
 
-// Whether the keyboard, not a pointer, was used last. Arriving by Tab opens
-// the list; focus a click put there (on the label, or on a button that
-// opened the form) leaves it closed until the well itself is clicked.
-let pointerLast = false;
-if (typeof document !== "undefined") {
-  document.addEventListener("pointerdown", () => (pointerLast = true), true);
-  document.addEventListener("keydown", () => (pointerLast = false), true);
+function groupHeading(options: readonly SearchListOption[], index: number) {
+  const group = options[index]?.group;
+  return (
+    group &&
+    group !== options[index - 1]?.group && (
+      <p key={`group-${group}`} className={styles.group} aria-hidden>
+        {group}
+      </p>
+    )
+  );
 }
-const arrivedByKeyboard = () => !pointerLast;
 
 // A click anywhere in the well, the input or the chevron, opens the list
 // or closes it, and focuses the input. A press around the input keeps focus
@@ -349,8 +383,6 @@ function Row({
   onPick,
 }: {
   id: string;
-  // Absent for a suggestion, whose label lines up with the typed text
-  // instead of a check column.
   icon?: ReactNode;
   label: string;
   selected?: boolean;
@@ -374,14 +406,14 @@ function Row({
       data-active={active || undefined}
       data-pinned={pinned ? true : undefined}
       data-compact={compact ? true : undefined}
-      className={styles.option}
+      className={`${field.option} ${styles.option}`}
       onMouseMove={disabled ? undefined : onActivate}
       onClick={disabled ? undefined : onPick}
     >
-      <span className={styles.icon} aria-hidden>
-        {icon}
+      <span className={`${field.check} ${styles.icon}`} aria-hidden>
+        {icon ?? (selected && <CheckIcon size={13} strokeWidth={2.5} />)}
       </span>
-      <span className={styles.label}>{label}</span>
+      <span className={field.optionLabel}>{label}</span>
       {tag && (
         <span className={styles.tag}>
           <Tag>{tag}</Tag>
@@ -398,42 +430,13 @@ function Row({
 
 type ChoiceOption = Pick<SearchListOption, "value" | "label">;
 
-// A row of a SearchListChoices: an option, or the New row with the name
-// typed for it.
 export type SearchListRow =
   { kind: "option"; option: ChoiceOption } | { kind: "create"; name: string };
 
-// One of the choices each row can offer: its value, and the word it shows.
-export type SearchListChoice = { value: string; label: string };
+type SearchListChoice = { value: string; label: string };
 
 // Stands for the footer among the rows the arrow keys walk.
 const FOOTER = "\u0000footer";
-
-const normalize = (text: string) => text.trim().replace(/\s+/g, " ");
-const sameName = (a: string, b: string) =>
-  normalize(a).toLowerCase() === normalize(b).toLowerCase();
-
-// Whether a click came from a finger.
-const tapped = (event: MouseEvent) =>
-  (event.nativeEvent as PointerEvent).pointerType === "touch";
-
-// What a search shows: the options holding the typed text, and whether the
-// New row is due.
-function narrowed(
-  options: readonly ChoiceOption[],
-  query: string,
-  createNoun: string | undefined,
-) {
-  const search = normalize(query).toLowerCase();
-  const visible = search
-    ? options.filter((option) => option.label.toLowerCase().includes(search))
-    : options;
-  const creatable =
-    createNoun !== undefined &&
-    search !== "" &&
-    !options.some((option) => sameName(option.label, search));
-  return { visible, creatable };
-}
 
 // Its height at open is the least it keeps, so a search that narrows the
 // list doesn't pull the edge up under the pointer (rows.md, Nothing moves).
@@ -542,6 +545,16 @@ export function SearchListChoices({
   const [acted, setActed] = useState<string | null>(null);
   const frame = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const touchPress = useRef(false);
+  // Some browsers send a plain MouseEvent after a touch. Keyboard clicks
+  // have no click count and must not inherit an earlier press.
+  const tapped = (event: MouseEvent) => {
+    const touch = touchPress.current;
+    touchPress.current = false;
+    return "pointerType" in event.nativeEvent
+      ? event.nativeEvent.pointerType === "touch"
+      : touch && event.detail > 0;
+  };
   // Focus starts in the search. On a phone its keyboard would cover the
   // list, so the list takes focus and the search waits for a tap.
   useEffect(() => {
@@ -549,7 +562,15 @@ export function SearchListChoices({
     (coarse ? frame : input).current?.focus();
   }, []);
 
-  const { visible, creatable } = narrowed(options, query, createNoun);
+  const name = normalizePersonName(query);
+  const search = name.toLowerCase();
+  const visible = search
+    ? options.filter((option) => personKey(option.label).includes(search))
+    : options;
+  const exact = search
+    ? visible.find((option) => personKey(option.label) === search)
+    : undefined;
+  const creatable = createNoun !== undefined && search !== "" && !exact;
   const rows: { key: string; row: SearchListRow }[] = [
     ...visible.map((option) => ({
       key: option.value,
@@ -559,7 +580,7 @@ export function SearchListChoices({
       ? [
           {
             key: CREATE,
-            row: { kind: "create" as const, name: normalize(query) },
+            row: { kind: "create" as const, name },
           },
         ]
       : []),
@@ -586,10 +607,7 @@ export function SearchListChoices({
   // Taking a choice on the New row can add that option before the choice is
   // refused. The option's row is then the row that was acted on: what was
   // highlighted, opened or said on the New row stays with it.
-  const heir =
-    acted !== null && !creatable
-      ? visible.find((option) => sameName(option.label, acted))?.value
-      : undefined;
+  const heir = acted === name ? exact?.value : undefined;
   const here = (key: string) =>
     key === CREATE && heir !== undefined ? heir : key;
 
@@ -604,7 +622,8 @@ export function SearchListChoices({
       ? { key: here(active.key), choice: active.choice }
       : null;
   const currentKey = at?.key ?? keys[0];
-  const currentEntry = entries.find((entry) => entry.key === currentKey);
+  const currentIndex = currentKey === undefined ? -1 : keys.indexOf(currentKey);
+  const currentEntry = entries[currentIndex];
   const currentChoice = (
     currentEntry?.cells.find((cell) =>
       at ? cell.value === at.choice : cell.pressed,
@@ -613,8 +632,8 @@ export function SearchListChoices({
   const editingEntry =
     editing && entries.find((entry) => entry.key === here(editing.key));
   const refused = refusal && here(refusal.key);
-  const rowId = (key: string) => `${listId}-${keys.indexOf(key)}`;
-  const choiceId = (key: string, value: string) => `${rowId(key)}-${value}`;
+  const rowId = (index: number) => `${listId}-${index}`;
+  const choiceId = (id: string, value: string) => `${id}-${value}`;
 
   const take = (entry: Entry, value: string, keyboard = false) => {
     setRefusal(null);
@@ -664,19 +683,13 @@ export function SearchListChoices({
     );
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      const index = currentKey === undefined ? -1 : keys.indexOf(currentKey);
-      const next =
-        keys[
-          Math.min(
-            keys.length - 1,
-            Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)),
-          )
-        ];
+      const index = nextRowIndex(event.key, currentIndex, keys.length);
+      const next = keys[index];
       if (next === undefined) return;
       // The same choice on the next row, where that row offers it.
       setActive({ key: next, choice: currentChoice ?? "" });
       document
-        .getElementById(rowId(next))
+        .getElementById(rowId(index))
         ?.scrollIntoView({ block: "nearest" });
     } else if (
       event.key === "ArrowRight" &&
@@ -710,8 +723,7 @@ export function SearchListChoices({
       setActed(null);
     }
   };
-  // The grid is the rows and the footer under them, so whatever the search
-  // highlights is inside what it controls. With neither there is no grid.
+  // The footer belongs to the grid so the active descendant stays inside it.
   const listed = keys.length > 0;
 
   return (
@@ -731,8 +743,8 @@ export function SearchListChoices({
               editingEntry || currentKey === undefined
                 ? undefined
                 : currentEntry && currentChoice !== undefined
-                  ? choiceId(currentKey, currentChoice)
-                  : rowId(currentKey)
+                  ? choiceId(rowId(currentIndex), currentChoice)
+                  : rowId(currentIndex)
             }
             data-holds-escape={query ? "" : undefined}
             className={`${field.input} ${styles.input}`}
@@ -763,15 +775,19 @@ export function SearchListChoices({
         <div ref={lockHeight} className={styles.choicesBody}>
           {entries.length === 0 ? (
             <p className={styles.empty}>
-              {normalize(query)
-                ? `No matches for “${normalize(query)}”`
-                : empty}
+              {name ? `No matches for “${name}”` : empty}
             </p>
           ) : (
             <div
               role="rowgroup"
               className={styles.choicesGrid}
               style={{ "--choices": choices.length } as CSSProperties}
+              onPointerDown={(event) => {
+                touchPress.current = event.pointerType === "touch";
+              }}
+              onPointerCancel={() => {
+                touchPress.current = false;
+              }}
               // Keeps focus in the search, or in an open editor, while the
               // pointer picks.
               onMouseDown={(event) => {
@@ -779,7 +795,8 @@ export function SearchListChoices({
                   event.preventDefault();
               }}
             >
-              {entries.map((entry) => {
+              {entries.map((entry, index) => {
+                const id = rowId(index);
                 const isEditing = entry === editingEntry;
                 const lit = entry.key === currentKey && !editingEntry;
                 return (
@@ -787,7 +804,7 @@ export function SearchListChoices({
                     // The New row's person keeps its row, and so the editor
                     // open in it.
                     key={entry.key === heir ? CREATE : entry.key}
-                    id={rowId(entry.key)}
+                    id={id}
                     role="row"
                     className={styles.choicesRow}
                     data-active={lit ? "" : undefined}
@@ -814,6 +831,7 @@ export function SearchListChoices({
                     // tap lights the row first, since its choices weren't
                     // showing.
                     onClick={(event) => {
+                      const touch = tapped(event);
                       const first = entry.cells[0]?.value;
                       if (first === undefined || isEditing) return;
                       const under =
@@ -821,7 +839,7 @@ export function SearchListChoices({
                       if (editingEntry) return leave(entry, under);
                       if (lit && currentChoice !== undefined)
                         take(entry, currentChoice);
-                      else if (tapped(event))
+                      else if (touch)
                         setActive({ key: entry.key, choice: first });
                       else take(entry, under);
                     }}
@@ -830,7 +848,7 @@ export function SearchListChoices({
                       {entry.row.kind === "create" && (
                         <PlusIcon size={13} strokeWidth={2.5} aria-hidden />
                       )}
-                      <span className={styles.label}>
+                      <span className={field.optionLabel}>
                         {entry.row.kind === "create"
                           ? `New ${createNoun} “${entry.row.name}”`
                           : entry.row.option.label}
@@ -845,7 +863,7 @@ export function SearchListChoices({
                       >
                         <button
                           type="button"
-                          id={choiceId(entry.key, cell.value)}
+                          id={choiceId(id, cell.value)}
                           className={styles.choice}
                           // Focus stays in the search, or the editor.
                           tabIndex={-1}
@@ -857,10 +875,11 @@ export function SearchListChoices({
                           disabled={isEditing}
                           onClick={(event) => {
                             event.stopPropagation();
+                            const touch = tapped(event);
                             if (editingEntry) leave(entry, cell.value);
                             // The choice an unlit row shows is lit by a tap
                             // too, before a tap takes it.
-                            else if (!lit && tapped(event))
+                            else if (!lit && touch)
                               setActive({ key: entry.key, choice: cell.value });
                             else take(entry, cell.value);
                           }}
@@ -905,7 +924,7 @@ export function SearchListChoices({
                 )}
                 <button
                   type="button"
-                  id={rowId(FOOTER)}
+                  id={rowId(entries.length)}
                   className={styles.footerRow}
                   // Focus stays in the search.
                   tabIndex={-1}
@@ -1034,13 +1053,9 @@ export function SearchListChoiceEditor({
   );
 }
 
-// Free text, with earlier names suggested under the well, such as a
-// payee. Whatever is typed reaches onChange. Arriving opens the
-// suggestions, most recent first, and typing filters them; destinations,
-// such as a register's transfers, come first under their own group. A
-// suggestion is taken only with the arrow keys or a click, so Enter on
-// typed text still sends the form. Escape closes only the list. Inside a
-// Field, which names and describes it.
+// Free text with earlier names suggested under the well. Destinations,
+// such as a register's transfers, come first under their own group.
+// Enter picks a highlighted suggestion or submits the form if none is lit.
 export function SearchSuggestions({
   value,
   onChange,
@@ -1118,18 +1133,12 @@ export function SearchSuggestions({
       if (options.length === 0) return;
       event.preventDefault();
       setExpanded(true);
-      const next = open
-        ? Math.min(
-            options.length - 1,
-            Math.max(0, active + (event.key === "ArrowDown" ? 1 : -1)),
-          )
-        : 0;
+      const next = open ? nextRowIndex(event.key, active, options.length) : 0;
       setActive(next);
       listRef.current
         ?.querySelector(`[id="${optionId(next)}"]`)
         ?.scrollIntoView({ block: "nearest" });
     } else if (event.key === "Enter" && open && current) {
-      // Only a suggestion the arrows moved to; otherwise the form sends.
       event.preventDefault();
       pick(active);
     } else if (event.key === "Escape" && open) {
@@ -1139,107 +1148,46 @@ export function SearchSuggestions({
     }
   };
   return (
-    <Popover
+    <SearchPopover
       label={`${control.label} suggestions`}
-      size="trigger"
+      listId={listId}
       open={open}
-      onOpenChange={(next) => {
-        if (!next) setExpanded(false);
+      expanded={expanded}
+      activeId={current && optionId(active)}
+      show={show}
+      close={() => setExpanded(false)}
+      ref={inputRef}
+      maxLength={maxLength}
+      disabled={disabled}
+      readOnly={readOnly}
+      placeholder={placeholder}
+      value={value}
+      onChange={(event) => {
+        onChange(event.target.value);
+        setQuery(event.target.value);
+        setActive(-1);
+        setExpanded(true);
       }}
-      anchor={
-        <div
-          className={`${field.well} ${styles.well}`}
-          data-well=""
-          data-invalid={control.invalid ? "" : undefined}
-          data-disabled={disabled ? "" : undefined}
-          onMouseDown={keepFocus}
-          onClick={(event) =>
-            fromWell(event, () => {
-              if (expanded) setExpanded(false);
-              else show();
-            })
-          }
-        >
-          <input
-            ref={inputRef}
-            id={control.id}
-            role="combobox"
-            className={`${field.input} ${styles.input}`}
-            autoComplete="off"
-            spellCheck={false}
-            maxLength={maxLength}
-            aria-autocomplete="list"
-            aria-expanded={open}
-            aria-controls={open ? listId : undefined}
-            aria-activedescendant={
-              open && current ? optionId(active) : undefined
-            }
-            aria-invalid={control.invalid ? true : undefined}
-            aria-describedby={control.describedBy}
-            data-holds-escape={open ? "" : undefined}
-            disabled={disabled}
-            readOnly={readOnly}
-            placeholder={placeholder}
-            value={value}
-            onChange={(event) => {
-              onChange(event.target.value);
-              setQuery(event.target.value);
-              setActive(-1);
-              setExpanded(true);
-            }}
-            onFocus={(event) => {
-              if (arrivedByKeyboard()) show();
-              event.currentTarget.select();
-            }}
-            onBlur={() => setExpanded(false)}
-            onKeyDown={onKeyDown}
-          />
-          <ChevronDownIcon size={14} className={styles.chevron} aria-hidden />
-        </div>
-      }
+      onKeyDown={onKeyDown}
     >
-      <div
-        id={listId}
-        role="listbox"
-        aria-label={`${control.label} suggestions`}
-        className={styles.list}
-        // Keeps focus in the field while the pointer picks.
-        onMouseDown={(event) => event.preventDefault()}
-      >
-        <div ref={listRef} className={styles.scroll}>
-          {options.map((option, index) => [
-            option.group && option.group !== options[index - 1]?.group && (
-              <p
-                key={`group-${option.group}`}
-                className={styles.group}
-                aria-hidden
-              >
-                {option.group}
-              </p>
-            ),
-            <Row
-              key={option.value}
-              id={optionId(index)}
-              icon={
-                (index < shown.length
-                  ? option.value === destination
-                  : option.label === value) && (
-                  <CheckIcon size={13} strokeWidth={2.5} />
-                )
-              }
-              label={option.label}
-              selected={
-                index < shown.length
-                  ? option.value === destination
-                  : option.label === value
-              }
-              active={index === active}
-              onActivate={() => setActive(index)}
-              onPick={() => pick(index)}
-            />,
-          ])}
-        </div>
+      <div ref={listRef} className={styles.scroll}>
+        {options.map((option, index) => [
+          groupHeading(options, index),
+          <Row
+            key={option.value}
+            id={optionId(index)}
+            label={option.label}
+            selected={
+              index < shown.length
+                ? option.value === destination
+                : option.label === value
+            }
+            active={index === active}
+            onActivate={() => setActive(index)}
+            onPick={() => pick(index)}
+          />,
+        ])}
       </div>
-    </Popover>
+    </SearchPopover>
   );
 }

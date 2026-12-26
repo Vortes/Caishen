@@ -1,5 +1,3 @@
-/* The transaction editor, in a register row. Its fields are ui fields. */
-
 /* The row rises into a card where it stood, so opening it moves no text:
    the card starts at the row's top and its fields fill the row's band. */
 .form {
@@ -27,7 +25,7 @@
 /* Centers each well in the row's band, and keeps it there when an error
    opens under one. The cell holds the top itself: the shared row columns
    center their cells, and which of two equal rules wins depends on the
-   order the stylesheets load, which moved the wells 3px before. */
+   order the stylesheets load. */
 .entryRow > .cell {
   align-self: start;
   padding-top: calc((var(--size-row-lg) - var(--size-control)) / 2);

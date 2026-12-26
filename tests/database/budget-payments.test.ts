@@ -76,37 +76,32 @@ void test("expected income persists without creating cash or Ready to Assign", a
       startMonth: month,
     },
   });
-  for (const [amount, gap] of [
-    [35_000, -5_000],
-    [100_000, 60_000],
-  ] as const) {
+  for (const amount of [35_000, 100_000]) {
     await run({ type: "income.expect", id: randomUUID(), month, amount });
     const view = (await state()).view!;
     assert.equal(view.expectedIncome, amount);
     assert.equal(view.costToBeMe, 40_000);
-    assert.equal(view.expectedIncome - view.costToBeMe, gap);
     assert.equal(view.cash, 100_000);
     assert.equal(view.readyToAssign, 100_000);
   }
 });
 void test("approving a transaction persists without creating another purchase", async (t) => {
   const { run, state } = await cardPurchase(t);
-  assert.equal(
-    (await state()).view!.budget.transactions.find(
-      (item) => item.id === "purchase",
-    )!.reviewed,
-    false,
-  );
+  const active = async () =>
+    (await state()).view!.budget.transactions.filter((item) => !item.removed);
+  const before = await active();
+  assert.equal(before.find((item) => item.id === "purchase")?.reviewed, false);
   await run({
     type: "transaction.approve",
     id: randomUUID(),
     transactionIds: ["purchase"],
   });
-  const purchases = (await state()).view!.budget.transactions.filter(
-    (item) => item.id === "purchase" && !item.removed,
+  const after = await active();
+  assert.deepEqual(
+    after.map((item) => item.id).sort(),
+    before.map((item) => item.id).sort(),
   );
-  assert.equal(purchases.length, 1);
-  assert.equal(purchases[0]!.reviewed, true);
+  assert.equal(after.find((item) => item.id === "purchase")?.reviewed, true);
 });
 void test("a card payment persists and consumes its reserve without new spending", async (t) => {
   const { run, state } = await cardPurchase(t);

@@ -1,6 +1,7 @@
 import { screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import type { Command } from "~/domain/engine";
+import { assignedAmount } from "./assignment-controls";
 import { findToast, renderShell } from "./shell-harness";
 
 const groceries: Command[] = [
@@ -33,12 +34,8 @@ test("Auto-Assign in a category's details assigns only that category", async () 
   );
 
   await findToast("Assigned $100.00 to Gifts");
-  const assigned = (category: string) =>
-    screen.getByRole("button", {
-      name: new RegExp(`assigned to ${category}\\. Edit assigned amount$`),
-    }).textContent;
-  expect(assigned("Gifts")).toBe("$100.00");
-  expect(assigned("Groceries")).toBe("$0.00");
+  expect(assignedAmount("Gifts").textContent).toBe("$100.00");
+  expect(assignedAmount("Groceries").textContent).toBe("$0.00");
   // Close category details to show Ready to Assign.
   await shell.user.click(
     screen.getByRole("checkbox", { name: "Select Gifts" }),

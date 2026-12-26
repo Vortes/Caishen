@@ -3,7 +3,7 @@ import type { View } from "~/components/budget/types";
 
 type Category = View["categories"][number];
 
-export type CategoryStatus =
+type CategoryStatus =
   "overspent" | "credit" | "snoozed" | "underfunded" | "funded" | "empty";
 
 // Cash overspending (red) is money that already left a bank account. Overspending

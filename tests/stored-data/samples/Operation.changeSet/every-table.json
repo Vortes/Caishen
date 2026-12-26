@@ -391,6 +391,31 @@
         "amount": 1500,
         "sort": 0
       }
+    },
+    {
+      "table": "formerPartnerEntry",
+      "id": "alex/counterparty:former:parted/shared-market",
+      "revision": 7,
+      "deleted": false,
+      "data": {
+        "userId": "alex",
+        "accountId": "counterparty:former:parted",
+        "id": "shared-market",
+        "payerId": "alex",
+        "date": "2026-01-20",
+        "payee": "Market",
+        "status": "posted",
+        "amount": -4000,
+        "share": 1500,
+        "history": [
+          {
+            "actorId": "alex",
+            "operationId": "entry-recorded",
+            "reason": "recorded"
+          }
+        ],
+        "sort": 0
+      }
     }
   ],
   "before": [
@@ -538,6 +563,13 @@
       "table": "partnerRequest",
       "id": "market-request",
       "revision": 6,
+      "deleted": true,
+      "data": null
+    },
+    {
+      "table": "formerPartnerEntry",
+      "id": "alex/counterparty:former:parted/shared-market",
+      "revision": 0,
       "deleted": true,
       "data": null
     }

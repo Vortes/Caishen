@@ -60,7 +60,9 @@
   font-size: var(--type-small);
   font-weight: 500;
 }
-.banks {
+.banks,
+.accounts,
+.setupList {
   display: flex;
   flex-direction: column;
   margin: 0;
@@ -106,8 +108,7 @@
   display: inline-flex;
   flex: none;
 }
-/* A 13px icon in a 24px target; the pseudo-element stretches the target
-   without moving the icon off the name. */
+/* Extend the hit target without moving the icon away from the bank name. */
 .status {
   position: relative;
   display: grid;
@@ -184,13 +185,6 @@
 /* Matches Button's disabled state. */
 .action:disabled {
   opacity: 0.45;
-}
-.accounts {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
 .account {
   display: flex;
@@ -311,13 +305,6 @@
   overflow-y: auto;
   border-top: 1px solid var(--border-subtle);
   border-bottom: 1px solid var(--border-subtle);
-}
-.setupList {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
 .setupRow {
   display: flex;

@@ -162,7 +162,7 @@ void test("disabled email has no targets; invalid timezone, time and batch date 
     );
 });
 
-void test("daily email links to private persistent inbox and states actual freshness without merchant details", () => {
+void test("daily email links to private persistent inbox and states actual freshness", () => {
   const message = buildDailyReviewMessage({
     appBaseUrl: "https://caishen.example",
     inboxCount: 4,
@@ -242,14 +242,12 @@ void test("Resend adapter sends only to the specified address with the daily ide
       "daily-review:owner:2026-10-17",
     );
     assert.equal(typeof init?.body, "string");
-    assert.deepEqual(
-      (JSON.parse(init?.body as string) as { to: string[] }).to,
-      ["owner@example.com"],
-    );
-    assert.equal(
-      "scheduled_at" in (JSON.parse(init?.body as string) as object),
-      false,
-    );
+    assert.deepEqual(JSON.parse(init?.body as string), {
+      from: "Caishen <review@example.com>",
+      to: ["owner@example.com"],
+      subject: "Daily review",
+      text: "Private inbox",
+    });
     return Response.json({ id: "email-1" });
   };
   const client = createResendClient(
@@ -404,37 +402,68 @@ void test("production Plaid status requires a registered HTTPS OAuth redirect", 
   assert.equal(plaidStatus().status, "not configured");
   assert.match(plaidStatus().detail, /PLAID_REDIRECT_URI/);
   for (const redirect of [
-    "http://localhost:3000/plaid/oauth",
-    "https://caishen.example/plaid/oauth?next=1",
-    "https://caishen.example/plaid/oauth#return",
+    "http://localhost:3000/banks/oauth",
+    "https://caishen.example/banks/oauth?next=1",
+    "https://caishen.example/banks/oauth#return",
   ])
     assert.equal(plaidStatus(redirect).status, "not configured");
   assert.equal(
-    plaidStatus("https://caishen.example/plaid/oauth").status,
+    plaidStatus("https://caishen.example/banks/oauth").status,
     "configured",
   );
 });
 
+void test("service status flags secrets rejected by the webhook and scheduler", () => {
+  const services = integrationStatus({
+    CLERK_WEBHOOK_SIGNING_SECRET: "whsec_not-base64",
+    CRON_SECRET: "s".repeat(31),
+  });
+  for (const name of ["Clerk profile sync", "Hosted daily updates"]) {
+    const service = services.find((item) => item.name === name)!;
+    assert.equal(service.status, "not configured");
+    assert.doesNotMatch(service.detail, /whsec_not-base64|s{31}/);
+  }
+});
+
 void test("service status reports missing credentials and labels sandbox as test data", () => {
   const missing = integrationStatus({});
-  assert.ok(missing.every((service) => service.status === "not configured"));
+  const services = [
+    "Clerk profile sync",
+    "Plaid",
+    "Daily email",
+    "Hosted daily updates",
+  ];
+  assert.deepEqual(
+    missing.map(({ name, status }) => [name, status]),
+    services.map((name) => [name, "not configured"]),
+  );
   assert.match(
     missing.find((service) => service.name === "Plaid")!.detail,
     /PLAID_CLIENT_ID/,
   );
+  const credentials = {
+    PLAID_CLIENT_ID: "private-client-fixture",
+    PLAID_SECRET: "private-secret-fixture",
+    BANK_TOKEN_ENCRYPTION_KEY: "f4".repeat(32),
+    CLERK_WEBHOOK_SIGNING_SECRET: `whsec_${Buffer.from("private-clerk-fixture").toString("base64")}`,
+    RESEND_API_KEY: "private-resend-fixture",
+    CRON_SECRET: "s".repeat(32),
+  };
   const sandbox = integrationStatus({
-    PLAID_CLIENT_ID: "present",
-    PLAID_SECRET: "present",
+    ...credentials,
     PLAID_ENV: "sandbox",
-    BANK_TOKEN_ENCRYPTION_KEY: "a".repeat(64),
+    EMAIL_FROM: "review@example.com",
+    APP_BASE_URL: "https://caishen.example",
   });
-  assert.equal(
-    sandbox.find((service) => service.name === "Plaid")!.status,
-    "configured",
+  assert.deepEqual(
+    sandbox.map(({ name, status }) => [name, status]),
+    services.map((name) => [name, "configured"]),
   );
   assert.match(
     sandbox.find((service) => service.name === "Plaid")!.detail,
     /test bank data/,
   );
-  assert.ok(!JSON.stringify(sandbox).includes('"present"'));
+  const serialized = JSON.stringify(sandbox);
+  for (const secret of Object.values(credentials))
+    assert.ok(!serialized.includes(secret));
 });

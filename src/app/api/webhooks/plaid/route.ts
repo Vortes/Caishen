@@ -1,5 +1,6 @@
 import { after } from "next/server";
 import { db } from "~/server/db";
+import { isPrismaError } from "~/server/services/safety";
 import {
   cachedKeyFetcher,
   respondToPlaidWebhook,
@@ -21,7 +22,10 @@ export async function POST(request: Request) {
       fetchKey,
       schedule: (task) => after(task),
     });
-  } catch {
+  } catch (error) {
+    console.error("Plaid webhook processing failed", {
+      error: isPrismaError(error) ? error.name : "unexpected",
+    });
     return Response.json(
       { error: "The webhook could not be recorded. Retry the delivery." },
       { status: 500 },

@@ -6,14 +6,14 @@ import {
   isLinkedPerson,
   personAccountId,
   personEnvelopeId,
+  remapShareHistory,
   type Account,
   type Book,
   type Budget,
-  type CounterpartyShare,
+  type Category,
+  type RememberedShare,
 } from "./engine";
 import { personKey } from "./person-name";
-
-export { personKey } from "./person-name";
 
 // Every counterparty is a person with an account and a paired envelope of
 // their own (ADR 0014). Budgets stored before then held one Reimbursements
@@ -109,15 +109,24 @@ function ensureEnvelope(budget: Budget, accountId: string, name: string) {
   if (envelopes.length > 1)
     throw new AccountingError("A person has more than one paired envelope");
   if (envelopes.length) return;
-  const envelopeId = personEnvelopeId(accountId);
-  if (budget.categories.some((item) => item.id === envelopeId))
+  budget.categories.push(personEnvelope(budget, accountId, name));
+}
+
+function personEnvelope(
+  budget: Budget,
+  accountId: string,
+  name: string,
+  replacing?: Category,
+): Category {
+  const id = personEnvelopeId(accountId);
+  if (budget.categories.some((item) => item !== replacing && item.id === id))
     throw new AccountingError("A category already uses a paired envelope's ID");
-  budget.categories.push({
-    id: envelopeId,
+  return {
+    id,
     name,
-    group: PEOPLE_GROUP,
+    group: replacing?.group ?? PEOPLE_GROUP,
     counterpartyAccountId: accountId,
-  });
+  };
 }
 
 /**
@@ -207,16 +216,10 @@ function migrateLegacyCounterparties(
           if (side?.accountId === legacy.id) personFor(side.counterpartyName);
   }
 
-  const point = (share: CounterpartyShare): CounterpartyShare => {
-    if (share.accountId !== legacy.id) {
-      const kept = { ...share };
-      delete kept.counterpartyName;
-      return kept;
-    }
-    return {
-      accountId: personFor(share.counterpartyName).id,
-      amount: share.amount,
-    };
+  const point = ({ counterpartyName, ...share }: RememberedShare) => {
+    if (share.accountId === legacy.id)
+      share.accountId = personFor(counterpartyName).id;
+    return share;
   };
   budget.transactions = budget.transactions.map((transaction) => {
     const next = { ...transaction };
@@ -231,28 +234,12 @@ function migrateLegacyCounterparties(
     if (next.linkedCounterpartyAccountId === legacy.id)
       next.linkedCounterpartyAccountId = personFor(next.counterpartyName).id;
     delete next.counterpartyName;
-    next.history = next.history.map((change) =>
-      change.shareChanges
-        ? {
-            ...change,
-            shareChanges: change.shareChanges.map((share) => ({
-              ...share,
-              previous: share.previous && point(share.previous),
-              next: share.next && point(share.next),
-            })),
-          }
-        : change,
-    );
+    next.history = remapShareHistory(transaction.history, point);
     return next;
   });
-  if (budget.payeeMemory)
-    budget.payeeMemory = Object.fromEntries(
-      Object.entries(budget.payeeMemory).flatMap(([key, memory]) => {
-        const share = memory.counterpartyShare;
-        if (!share) return [[key, memory]];
-        return [[key, { ...memory, counterpartyShare: point(share) }]];
-      }),
-    );
+  for (const memory of Object.values(budget.payeeMemory ?? {}))
+    if (memory.counterpartyShare)
+      memory.counterpartyShare = point(memory.counterpartyShare);
 
   const created = [...people.values()];
   const at = budget.accounts.indexOf(legacy);
@@ -267,12 +254,9 @@ function migrateLegacyCounterparties(
     })),
   );
   const envelopeAt = envelope ? budget.categories.indexOf(envelope) : -1;
-  const envelopes = created.map((person) => ({
-    id: personEnvelopeId(person.id),
-    name: person.name,
-    group: envelope?.group ?? PEOPLE_GROUP,
-    counterpartyAccountId: person.id,
-  }));
+  const envelopes = created.map((person) =>
+    personEnvelope(budget, person.id, person.name, envelope),
+  );
   if (envelopeAt < 0) budget.categories.push(...envelopes);
   else budget.categories.splice(envelopeAt, 1, ...envelopes);
 

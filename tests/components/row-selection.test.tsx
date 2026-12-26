@@ -35,7 +35,7 @@ async function openRegister() {
   return user;
 }
 
-test("category checkboxes add to the selection and remove only the unchecked category", async () => {
+async function openCategories() {
   const { user } = await renderShell({
     seedCommands: [
       {
@@ -55,6 +55,11 @@ test("category checkboxes add to the selection and remove only the unchecked cat
     ],
   });
   const categories = within(screen.getByRole("group", { name: "Categories" }));
+  return { user, categories };
+}
+
+test("category checkboxes add to the selection and remove only the unchecked category", async () => {
+  const { user, categories } = await openCategories();
   const gifts = await categories.findByRole("checkbox", {
     name: "Select Gifts",
   });
@@ -155,24 +160,7 @@ test("select-all clears a partial transaction selection and selects all from non
 });
 
 test("select-all clears a partial category selection", async () => {
-  const { user } = await renderShell({
-    seedCommands: [
-      {
-        type: "category.add",
-        id: "groceries",
-        categoryId: "groceries",
-        name: "Groceries",
-      },
-      {
-        type: "category.add",
-        id: "rent",
-        categoryId: "rent",
-        name: "Rent",
-        group: "Bills",
-      },
-    ],
-  });
-  const categories = within(screen.getByRole("group", { name: "Categories" }));
+  const { user, categories } = await openCategories();
   const all = await categories.findByRole("checkbox", {
     name: "Select all categories",
   });
@@ -253,25 +241,7 @@ test("the keyboard shortcut toggles the focused transaction and its selection to
 });
 
 test("a category group's checkbox selects all of a partial selection and then clears the group", async () => {
-  const { user } = await renderShell({
-    seedCommands: [
-      {
-        type: "category.add",
-        id: "groceries",
-        categoryId: "groceries",
-        name: "Groceries",
-      },
-      // Selecting every category shows only Auto-Assign.
-      {
-        type: "category.add",
-        id: "rent",
-        categoryId: "rent",
-        name: "Rent",
-        group: "Bills",
-      },
-    ],
-  });
-  const categories = within(screen.getByRole("group", { name: "Categories" }));
+  const { user, categories } = await openCategories();
   const group = await categories.findByRole("checkbox", {
     name: "Select Everyday",
   });

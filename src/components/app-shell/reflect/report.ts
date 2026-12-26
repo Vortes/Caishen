@@ -1,4 +1,4 @@
-import { moveMonth } from "~/components/budget/format";
+import { moveMonth, shortMonth } from "~/components/budget/format";
 import type { SpendingEntry } from "~/domain/spending";
 
 // YNAB's Reflect spending reports: Spending Breakdown and Spending Trends share
@@ -11,7 +11,7 @@ export type ReportKind = "breakdown" | "trends";
 // groups that drill into their categories.
 export type Grouping = "categories" | "groups";
 
-export type Preset =
+type Preset =
   | "this-month"
   | "latest-3"
   | "latest-6"
@@ -23,14 +23,27 @@ export type Preset =
 export type DateRange =
   { preset: Preset } | { preset: "custom"; from: string; to: string };
 
+// Category IDs and group names are user-provided strings. This choice is
+// local to Reflect, never a stored category.
+export const UNCATEGORIZED = Symbol("Uncategorized");
+export type ReportId = string | typeof UNCATEGORIZED;
+
 export type ReflectFilters = {
   range: DateRange;
   // null means everything, including categories and accounts added later.
-  categoryIds: string[] | null;
+  categoryIds: ReportId[] | null;
   accountIds: string[] | null;
 };
 
-export type DrillPath = { group?: string; categoryId?: string };
+export type DrillPath = { group?: ReportId; categoryId?: ReportId };
+
+export function itemKey(id: ReportId) {
+  return id === UNCATEGORIZED ? "uncategorized" : `item:${id}`;
+}
+
+export function groupLabel(group: ReportId) {
+  return group === UNCATEGORIZED ? "Uncategorized" : group;
+}
 
 export const defaultFilters: ReflectFilters = {
   range: { preset: "latest-6" },
@@ -48,11 +61,6 @@ export const presets: { id: Preset; label: string }[] = [
   { id: "all", label: "All dates" },
 ];
 
-// Purchases without a category still count as spending.
-export const UNCATEGORIZED = "uncategorized";
-// Shared expenses a partner paid have no account of yours.
-export const PARTNER_ACCOUNT = "partner";
-
 export function monthsBetween(from: string, to: string) {
   const months: string[] = [];
   for (let month = from; month <= to; month = moveMonth(month, 1))
@@ -60,9 +68,12 @@ export function monthsBetween(from: string, to: string) {
   return months;
 }
 
-// Preset ranges include the current month, even though it isn't over, and
-// never reach back before the budget started.
-export function resolveRange(range: DateRange, current: string, start: string) {
+type ReportMonth = { current: string; start: string };
+
+export function resolveRange(
+  range: DateRange,
+  { current, start }: ReportMonth,
+) {
   const year = current.slice(0, 4);
   const [from, to] =
     range.preset === "custom"
@@ -84,20 +95,18 @@ export function resolveRange(range: DateRange, current: string, start: string) {
   return { from: clamped, to, months: monthsBetween(clamped, to) };
 }
 
-const monthYear = (month: string, options: Intl.DateTimeFormatOptions) =>
-  new Date(`${month}-15T12:00:00`).toLocaleDateString("en-US", options);
+export type ResolvedRange = ReturnType<typeof resolveRange>;
 
 // The date filter's arrows: the same number of months, one span earlier or
 // later. Null when that span would leave the budget's months entirely.
 export function shiftRange(
-  range: DateRange,
+  { from, to, months }: ResolvedRange,
   direction: -1 | 1,
   current: string,
   start: string,
 ): DateRange | null {
-  const { from, to } = resolveRange(range, current, start);
-  if (from > to) return null;
-  const span = monthsBetween(from, to).length * direction;
+  if (!months.length) return null;
+  const span = months.length * direction;
   const next = { from: moveMonth(from, span), to: moveMonth(to, span) };
   if (next.to < start || next.from > current) return null;
   return {
@@ -108,13 +117,18 @@ export function shiftRange(
 }
 
 export function rangeLabel(from: string, to: string) {
-  if (from === to) return monthYear(from, { month: "short", year: "numeric" });
-  if (from.slice(0, 4) === to.slice(0, 4))
-    return `${monthYear(from, { month: "short" })} – ${monthYear(to, { month: "short", year: "numeric" })}`;
-  return `${monthYear(from, { month: "short", year: "numeric" })} – ${monthYear(to, { month: "short", year: "numeric" })}`;
+  if (from === to) return shortMonth(from);
+  const differentYears = from.slice(0, 4) !== to.slice(0, 4);
+  return `${shortMonth(from, differentYears)} – ${shortMonth(to)}`;
 }
 
-export type CategoryRef = { id: string; name: string; group: string };
+type CategoryRef = { id: ReportId; name: string; group: ReportId };
+
+const uncategorized: CategoryRef = {
+  id: UNCATEGORIZED,
+  name: "Uncategorized",
+  group: UNCATEGORIZED,
+};
 
 // Card payments are never spending, so their categories are left out of the
 // category filter; Uncategorized is offered as one more choice.
@@ -124,11 +138,10 @@ export function filterableCategories<T extends { pays?: { type: string } }>(
   return categories.filter((item) => item.pays?.type !== "card");
 }
 
-export type ReportItem = {
+type ReportItem = {
   id: string;
   name: string;
   total: number;
-  average: number;
   share: number;
   // Categorical slot, or null when folded into "Other" on the chart.
   slot: number | null;
@@ -158,7 +171,7 @@ export type Report = {
   items: ReportItem[];
   chartItems: ChartItem[];
   trend: { month: string; total: number; values: Record<string, number> }[];
-  inflows: { id: string; name: string; group: string; total: number }[];
+  inflows: (CategoryRef & { total: number })[];
   entries: SpendingEntry[];
   // Each chart item's transactions, newest first, for the slice popover.
   itemEntries: Record<string, SpendingEntry[]>;
@@ -172,8 +185,7 @@ export function buildReport({
   filters,
   path,
   grouping,
-  today,
-  start,
+  month,
   slots,
 }: {
   entries: SpendingEntry[];
@@ -181,36 +193,31 @@ export function buildReport({
   filters: ReflectFilters;
   path: DrillPath;
   grouping: Grouping;
-  // YYYY-MM-DD in the budget's timezone.
-  today: string;
-  start: string;
+  month: ReportMonth;
   // Categorical hues available; past that, the smallest items fold into
   // "Other" rather than reusing a hue.
   slots: number;
 }): Report {
-  const current = today.slice(0, 7);
-  const { months } = resolveRange(filters.range, current, start);
+  const { months } = resolveRange(filters.range, month);
   const inRange = new Set(months);
   const known = new Map(categories.map((item) => [item.id, item]));
   const categoryOf = (entry: SpendingEntry): CategoryRef =>
-    (entry.categoryId ? known.get(entry.categoryId) : undefined) ?? {
-      id: UNCATEGORIZED,
-      name: "Uncategorized",
-      group: "Uncategorized",
-    };
+    (entry.categoryId ? known.get(entry.categoryId) : undefined) ??
+    uncategorized;
   const categoryIds = filters.categoryIds && new Set(filters.categoryIds);
   const accountIds = filters.accountIds && new Set(filters.accountIds);
   const scoped = entries.filter(
     (entry) =>
       inRange.has(entry.month) &&
       (!categoryIds || categoryIds.has(categoryOf(entry).id)) &&
-      (!accountIds || accountIds.has(entry.accountId ?? PARTNER_ACCOUNT)),
+      (!accountIds ||
+        (entry.accountId !== undefined && accountIds.has(entry.accountId))),
   );
 
   // Net spending per category across the range. Categories whose refunds and
   // reimbursements outweigh their spending are listed apart, as positive inflow.
-  const net = new Map<string, number>();
-  const monthly = new Map<string, Map<string, number>>();
+  const net = new Map<ReportId, number>();
+  const monthly = new Map<ReportId, Map<string, number>>();
   for (const entry of scoped) {
     const id = categoryOf(entry).id;
     net.set(id, (net.get(id) ?? 0) + entry.amount);
@@ -218,10 +225,7 @@ export function buildReport({
     byMonth.set(entry.month, (byMonth.get(entry.month) ?? 0) + entry.amount);
     monthly.set(id, byMonth);
   }
-  const allCategories = [
-    ...categories,
-    { id: UNCATEGORIZED, name: "Uncategorized", group: "Uncategorized" },
-  ];
+  const allCategories = [...categories, uncategorized];
   const spending = allCategories.filter((item) => (net.get(item.id) ?? 0) > 0);
   const inflows = allCategories
     .filter(
@@ -236,32 +240,31 @@ export function buildReport({
   const level = levelOf(path, grouping);
   // Siblings in budget order, so an item keeps its color as amounts change.
   const groupNames = [...new Set(allCategories.map((item) => item.group))];
-  const siblings: { id: string; name: string; members: string[] }[] =
+  // Chart keys share a row with the month label and the folded series.
+  const siblings =
     level === "groups"
       ? groupNames.map((group) => ({
-          id: group,
-          name: group,
+          id: group === UNCATEGORIZED ? "uncategorized" : `group:${group}`,
+          name: groupLabel(group),
+          drill: { group } as const,
           members: allCategories
             .filter((item) => item.group === group)
             .map((item) => item.id),
         }))
-      : level === "categories"
-        ? allCategories
-            .filter((item) => !path.group || item.group === path.group)
-            .map((item) => ({
-              id: item.id,
-              name: item.name,
-              members: [item.id],
-            }))
-        : allCategories
-            .filter((item) => item.id === path.categoryId)
-            .map((item) => ({
-              id: item.id,
-              name: item.name,
-              members: [item.id],
-            }));
+      : allCategories
+          .filter((item) =>
+            level === "categories"
+              ? !path.group || item.group === path.group
+              : item.id === path.categoryId,
+          )
+          .map((item) => ({
+            id: itemKey(item.id),
+            name: item.name,
+            drill: { group: path.group, categoryId: item.id } as const,
+            members: [item.id] satisfies ReportId[],
+          }));
   const counted = new Set(spending.map((item) => item.id));
-  const totalOf = (members: string[]) =>
+  const totalOf = (members: ReportId[]) =>
     members.reduce(
       (sum, id) =>
         sum +
@@ -283,16 +286,13 @@ export function buildReport({
   };
   const total = ranked.reduce((sum, item) => sum + item.total, 0);
   const average = months.length ? Math.round(total / months.length) : 0;
-  const drillFor = (id: string): DrillPath =>
-    level === "groups" ? { group: id } : { group: path.group, categoryId: id };
   const items: ReportItem[] = ranked.map((item) => ({
     id: item.id,
     name: item.name,
     total: item.total,
-    average: months.length ? Math.round(item.total / months.length) : 0,
-    share: total ? item.total / total : 0,
+    share: item.total / total,
     slot: slotOf(item.id),
-    drill: drillFor(item.id),
+    drill: item.drill,
   }));
 
   const folded = items.filter((item) => item.slot === null);
@@ -318,16 +318,19 @@ export function buildReport({
       : []),
   ];
   const membersOf = new Map(siblings.map((item) => [item.id, item.members]));
+  const series = chartItems.map(({ id }) => ({
+    id,
+    members:
+      id === OTHER
+        ? folded.flatMap((entry) => membersOf.get(entry.id) ?? [])
+        : (membersOf.get(id) ?? []),
+  }));
   // A month where a category was refunded more than it spent draws nothing,
   // rather than a segment below the baseline.
   const trend = months.map((month) => {
     const values: Record<string, number> = {};
-    for (const item of chartItems) {
-      const members =
-        item.id === OTHER
-          ? folded.flatMap((entry) => membersOf.get(entry.id) ?? [])
-          : (membersOf.get(item.id) ?? []);
-      values[item.id] = Math.max(
+    for (const { id, members } of series) {
+      values[id] = Math.max(
         0,
         members.reduce(
           (sum, id) =>
@@ -346,22 +349,18 @@ export function buildReport({
     };
   });
 
-  const itemOf = new Map<string, string>();
-  for (const item of chartItems) {
-    const members =
-      item.id === OTHER
-        ? folded.flatMap((entry) => membersOf.get(entry.id) ?? [])
-        : (membersOf.get(item.id) ?? []);
-    for (const id of members) itemOf.set(id, item.id);
-  }
   const itemEntries: Record<string, SpendingEntry[]> = {};
-  for (const entry of [...scoped].sort((a, b) =>
-    b.date.localeCompare(a.date),
-  )) {
-    const id = categoryOf(entry).id;
-    const item = itemOf.get(id);
-    if (item && (level === "transactions" || counted.has(id)))
-      (itemEntries[item] ??= []).push(entry);
+  if (level !== "transactions") {
+    const itemOf = new Map<ReportId, string>();
+    for (const { id, members } of series)
+      for (const member of members) itemOf.set(member, id);
+    for (const entry of [...scoped].sort((a, b) =>
+      b.date.localeCompare(a.date),
+    )) {
+      const id = categoryOf(entry).id;
+      const item = itemOf.get(id);
+      if (item && counted.has(id)) (itemEntries[item] ??= []).push(entry);
+    }
   }
 
   return {

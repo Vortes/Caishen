@@ -1,5 +1,6 @@
 import { readAmount } from "~/components/budget/amount";
-import { moveMonth } from "~/components/budget/format";
+import { formatMoney, monthName, moveMonth } from "~/components/budget/format";
+import { isCalendarDate } from "~/domain/calendar-date";
 import type { Target } from "~/domain/engine";
 
 // The target editor's form state, and how it becomes the engine's Target.
@@ -61,7 +62,7 @@ export type TargetDraft = {
 
 export type TargetField = "amount" | "dueDate" | "repeatEvery" | "dueMonth";
 
-export type TargetResult =
+type TargetResult =
   | { ok: true; target: Target }
   | { ok: false; field: TargetField; message: string };
 
@@ -89,12 +90,6 @@ export function ordinal(day: number) {
             : "th";
   return `${day}${suffix}`;
 }
-
-const currency = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-});
-const dollars = (cents: number) => currency.format(cents / 100);
 
 function scheduleOf(target: Target): Schedule {
   if (target.cadence === "loan")
@@ -139,11 +134,11 @@ export function createTargetDraft(
     amount:
       existing.amount > 0 ? (existing.amount / 100).toFixed(2) : draft.amount,
     weekday: existing.weekday ?? draft.weekday,
-    monthDay: existing.monthDay ?? "last",
+    monthDay: existing.monthDay ?? draft.monthDay,
     dueDate: (balance ? undefined : existing.dueDate) ?? draft.dueDate,
     repeat: Boolean(existing.repeatEvery),
-    repeatEvery: String(existing.repeatEvery ?? 1),
-    repeatUnit: existing.repeatUnit ?? "months",
+    repeatEvery: existing.repeatEvery?.toString() ?? draft.repeatEvery,
+    repeatUnit: existing.repeatUnit ?? draft.repeatUnit,
     balanceDue: balance && Boolean(existing.dueDate),
     dueMonth:
       (balance ? existing.dueDate?.slice(0, 7) : undefined) ?? draft.dueMonth,
@@ -188,7 +183,7 @@ export function behaviorCopy(
   schedule: Schedule,
   amount: number,
 ) {
-  const money = dollars(amount);
+  const money = formatMoney(amount);
   const custom = schedule === "custom";
   const weekly = schedule === "weekly";
   const per = weekly ? "/week" : "";
@@ -231,7 +226,7 @@ export function draftAmount(text: string) {
 
 // What a target asks for and when, as the inspector's summary shows it.
 export function describeTarget(target: Target) {
-  const money = dollars(target.amount);
+  const money = formatMoney(target.amount);
   const verb =
     target.behavior === "refill" ? "Refill up to" : "Set aside another";
   const period =
@@ -262,7 +257,7 @@ export function describeTarget(target: Target) {
         ? `Every ${weekdays[target.weekday ?? 0]}`
         : target.behavior === "balance"
           ? target.dueDate
-            ? `By ${monthLabel(target.dueDate.slice(0, 7))}`
+            ? `By ${monthName(target.dueDate.slice(0, 7))}`
             : "No due date"
           : target.dueDate
             ? `By ${longDate(target.dueDate)}`
@@ -297,22 +292,10 @@ export function earliestDueMonth(
   return repeats || startMonth > month ? startMonth : month;
 }
 
-function monthLabel(month: string) {
-  return new Date(`${month}-15T12:00:00`).toLocaleDateString("en-US", {
-    month: "long",
-    year: "numeric",
-  });
-}
-
 function lastDay(month: string) {
   const [year, index] = month.split("-").map(Number);
   const day = new Date(Date.UTC(year!, index, 0)).getUTCDate();
   return `${month}-${String(day).padStart(2, "0")}`;
-}
-
-function isDate(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  return new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
 }
 
 // Turns the draft into the target the engine stores, or says which field to
@@ -329,11 +312,14 @@ export function buildTarget(
   });
   const schedule = draft.schedule;
   const payoff = schedule === "card-payoff" || schedule === "loan-payoff";
-  const reading = readAmount(draft.amount.trim() || "0");
-  if (!payoff && !reading.ok) return fail("amount", reading.message);
-  const amount = payoff || !reading.ok ? 0 : reading.cents;
-  if (!payoff && amount <= 0)
-    return fail("amount", "Enter an amount above zero.");
+  let amount = 0;
+  if (!payoff) {
+    const reading = readAmount(draft.amount.trim() || "0");
+    if (!reading.ok) return fail("amount", reading.message);
+    if (reading.cents <= 0)
+      return fail("amount", "Enter an amount above zero.");
+    amount = reading.cents;
+  }
   const behavior = activeBehavior(draft);
   const balance = behavior === "balance";
   const dated =
@@ -341,16 +327,16 @@ export function buildTarget(
   const earliest = earliestDueMonth(draft, { month, existing });
   if (dated) {
     if (!draft.dueDate.trim()) return fail("dueDate", "Choose a due date.");
-    if (!isDate(draft.dueDate))
+    if (!isCalendarDate(draft.dueDate))
       return fail("dueDate", "Enter the date as MM/DD/YYYY.");
     if (draft.dueDate.slice(0, 7) < earliest)
       return fail(
         "dueDate",
-        `Choose a date in ${monthLabel(earliest)} or later.`,
+        `Choose a date in ${monthName(earliest)} or later.`,
       );
   }
   if (balance && draft.balanceDue && draft.dueMonth < earliest)
-    return fail("dueMonth", `Choose ${monthLabel(earliest)} or later.`);
+    return fail("dueMonth", `Choose ${monthName(earliest)} or later.`);
   const repeat = schedule === "custom" && !balance && draft.repeat;
   const repeatEvery = Number(draft.repeatEvery.trim());
   if (

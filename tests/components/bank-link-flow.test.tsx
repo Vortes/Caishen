@@ -4,6 +4,7 @@ import { TRPCError } from "@trpc/server";
 import type { PlaidSdk } from "~/components/banks/plaid-link-sdk";
 import type { State } from "~/components/budget/types";
 import type { RouterInputs, RouterOutputs } from "~/trpc/react";
+import { chase } from "./chase";
 import { controlClock, pass } from "./clock";
 import {
   deferred,
@@ -12,9 +13,6 @@ import {
   renderShell,
 } from "./shell-harness";
 import type { FakeServer } from "./sync/fake-server";
-
-// Connecting a bank, step by step, as the member sees it: Plaid's window,
-// then the shell's one dialog or a toast for each way the flow ends.
 
 type Connection = State["connections"][number];
 type PlaidOptions = Parameters<PlaidSdk["create"]>[0];
@@ -32,44 +30,6 @@ const metadata = {
     },
   ],
 };
-
-// Chase with its checking account already in the budget, so a finished
-// connection has nothing left to add.
-function chase(overrides: Partial<Connection> = {}): Connection {
-  return {
-    id: "chase",
-    itemId: "chase-item",
-    institutionId: "ins-chase",
-    institutionName: "Chase",
-    error: null,
-    lastSyncedAt: new Date("2026-10-20T12:00:00Z"),
-    lastAttemptAt: new Date("2026-10-20T12:00:00Z"),
-    status: "connected",
-    consentExpiresAt: null,
-    lastSuccessfulUpdateAt: new Date("2026-10-20T12:00:00Z"),
-    lastFailedUpdateAt: null,
-    newAccountsAvailable: false,
-    transactionStatus: "HISTORICAL_UPDATE_COMPLETE",
-    synchronizedAccountIds: ["provider-checking"],
-    accountMappings: {
-      "provider-checking": { accountId: "checking", startDate: "2026-10-01" },
-    },
-    accounts: [
-      {
-        accountId: "provider-checking",
-        name: "Chase checking",
-        officialName: null,
-        mask: "1234",
-        type: "depository",
-        subtype: "checking",
-        currentBalance: 1000,
-        availableBalance: 1000,
-        currency: "USD",
-      },
-    ],
-    ...overrides,
-  };
-}
 
 const synced = (server: FakeServer) => ({
   imported: 0,
@@ -163,41 +123,48 @@ test("a bank connection that can't start says why in a toast", async () => {
   expect(shell.create).not.toHaveBeenCalled();
 });
 
-test("leaving Plaid with a bank error says why in a toast and records the exit", async () => {
-  const exited = {
-    institution: { name: "Chase", institution_id: "ins-chase" },
-    status: "institution_not_responding",
-    link_session_id: "link-session",
-    request_id: "req-exit",
-  };
-  const shell = await openBanks({
-    plaid: (link) =>
-      link.onExit(
-        {
-          error_code: "INSTITUTION_DOWN",
-          error_message: "this institution is not currently responding",
-          display_message: "Chase is down.",
-        },
-        exited,
-      ),
-  });
-  await connectBank(shell);
-  const toast = await findToast("Chase is down.");
-  expect(toast.getAttribute("role")).toBe("alert");
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(shell.exchange).not.toHaveBeenCalled();
-  await waitFor(() =>
-    expect(shell.exit.mock.calls).toEqual([
-      [
-        {
-          institutionId: "ins-chase",
-          errorCode: "INSTITUTION_DOWN",
-          requestId: "req-exit",
-        },
-      ],
-    ]),
-  );
-});
+test.each([
+  ["Chase is down.", "Bank offline.", "Chase is down."],
+  [" ", "Bank offline.", "Bank offline."],
+  ["", "", "Your bank connection ended before completion. Try again."],
+])(
+  "leaving Plaid with a bank error shows “%s” or its fallback and records the exit",
+  async (display, message, expected) => {
+    const exited = {
+      institution: { name: "Chase", institution_id: "ins-chase" },
+      status: "institution_not_responding",
+      link_session_id: "link-session",
+      request_id: "req-exit",
+    };
+    const shell = await openBanks({
+      plaid: (link) =>
+        link.onExit(
+          {
+            error_code: "INSTITUTION_DOWN",
+            error_message: message,
+            display_message: display,
+          },
+          exited,
+        ),
+    });
+    await connectBank(shell);
+    const toast = await findToast(expected);
+    expect(toast.getAttribute("role")).toBe("alert");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(shell.exchange).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(shell.exit.mock.calls).toEqual([
+        [
+          {
+            institutionId: "ins-chase",
+            errorCode: "INSTITUTION_DOWN",
+            requestId: "req-exit",
+          },
+        ],
+      ]),
+    );
+  },
+);
 
 test("closing Plaid without an error records the exit quietly and can start again", async () => {
   const closed = {
@@ -216,10 +183,8 @@ test("closing Plaid without an error records the exit quietly and can start agai
     ]),
   );
   expect(
-    within(screen.getByRole("region", { name: "Notifications" })).queryByRole(
-      "alert",
-    ),
-  ).toBeNull();
+    screen.getByRole("region", { name: "Notifications" }).textContent,
+  ).toBe("");
   expect(screen.queryByRole("dialog")).toBeNull();
 
   await shell.user.click(screen.getByRole("button", { name: "Banks" }));
@@ -247,10 +212,9 @@ test("a bank connection started away from Caishen's bank address offers that add
       .getAttribute("href"),
   ).toBe("https://banks.caishen.example");
   expect(shell.create).not.toHaveBeenCalled();
-  const notifications = screen.getByRole("region", { name: "Notifications" });
   expect(
-    within(notifications).queryByText(/bank connection address/),
-  ).toBeNull();
+    screen.getByRole("region", { name: "Notifications" }).textContent,
+  ).toBe("");
   await shell.user.click(
     within(dialog).getByRole("button", { name: "Cancel" }),
   );
@@ -258,15 +222,18 @@ test("a bank connection started away from Caishen's bank address offers that add
 });
 
 test("a new bank shows saving, then bringing in activity, then says it connected by name", async () => {
-  const saving = deferred<void>();
-  const syncing = deferred<void>();
+  const saving = deferred();
+  const syncing = deferred();
+  const existing: Connection[] = [];
   const shell = await openBanks({
+    existing,
     exchange: async () => {
       await saving.promise;
       return { id: "chase" };
     },
     sync: async (server) => {
       await syncing.promise;
+      existing.push(chase());
       return synced(server);
     },
   });
@@ -289,10 +256,35 @@ test("a new bank shows saving, then bringing in activity, then says it connected
 });
 
 test("a connected bank with accounts to add opens their setup", async () => {
-  const shell = await openBanks({ existing: [chase({ accountMappings: {} })] });
+  const existing: Connection[] = [];
+  const shell = await openBanks({
+    existing,
+    sync: (server) => {
+      existing.push(chase({ accountMappings: {} }));
+      return synced(server);
+    },
+  });
   await connectBank(shell);
   await screen.findByRole("dialog", { name: "Add Chase to your budget" });
   expect(shell.sync).toHaveBeenCalledOnce();
+});
+
+test("a bank disconnected during the first sync does not offer setup", async () => {
+  const existing = [chase()];
+  const shell = await openBanks({
+    existing,
+    sync: (server) => {
+      existing[0] = chase({
+        accountMappings: {},
+        disconnectedAt: "2026-10-20T19:00:00Z",
+      });
+      return synced(server);
+    },
+  });
+  await connectBank(shell);
+  const toast = await findToast("Chase is disconnected.");
+  expect(toast.getAttribute("role")).toBe("alert");
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("a connected bank that reports an error shows that error", async () => {
@@ -309,11 +301,18 @@ test("reconnecting a bank says it reconnected", async () => {
   const reconnect = vi.fn(() => ({ id: "chase" }));
   const shell = await openBanks({
     existing: [chase({ status: "login_required" })],
+    token: () => ({
+      linkToken: "reconnect-chase",
+      expiration: "2026-10-21T00:00:00Z",
+    }),
     reconnect,
   });
   await shell.user.click(screen.getByRole("button", { name: "Reconnect" }));
   await findToast("Reconnected Chase");
   expect(shell.token).toHaveBeenCalledWith({ connectionId: "chase" });
+  expect(shell.create).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ token: "reconnect-chase" }),
+  );
   expect(reconnect).toHaveBeenCalledWith({ connectionId: "chase", metadata });
   expect(shell.exchange).not.toHaveBeenCalled();
 });
@@ -344,7 +343,6 @@ test("a reconnect the server refuses still reports the connection as saved", asy
   expect(shell.sync).not.toHaveBeenCalled();
 });
 
-// Fails a sync with each message in turn, then succeeds.
 function failingSync(...messages: string[]) {
   let calls = 0;
   return (server: FakeServer) => {

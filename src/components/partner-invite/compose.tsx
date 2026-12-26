@@ -8,15 +8,16 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
 } from "react";
+import type { RouterInputs } from "~/trpc/react";
 import { useMediaQuery } from "~/components/shared/use-media-query";
 import { Button } from "~/components/ui/button";
 import { ConfirmDialog } from "~/components/ui/dialog";
 import { CardFace } from "./card-face";
 import { WASHI, washiById, type WashiId } from "~/domain/invitation";
 import { inviteConfig, palette } from "./config";
-import { CARD, LANDING, type Point, type View } from "./geometry";
+import { useWebGL } from "./flat-card";
+import { CARD, DECKLE_PATH, LANDING, type View } from "./geometry";
 import { signature } from "./ink";
 import { clamp, easeInOut, lerp } from "./motion";
 import { INVITE, type Invitation } from "./print";
@@ -58,9 +59,15 @@ export function ComposeInvitation({
   // The sender's name, as printed on the card.
   from: string;
   onCancel: () => void;
-  onSend: (invitation: Invitation) => Promise<void>;
+  onSend: (
+    invitation: Pick<
+      RouterInputs["budget"]["sendInvitation"],
+      "washi" | "signature"
+    >,
+  ) => Promise<void>;
 }) {
   const titleId = useId();
+  const webgl = useWebGL();
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [washi, setWashi] = useState<WashiId>(WASHI[0].id);
   const [step, setStep] = useState<"paper" | "sign">("paper");
@@ -75,15 +82,7 @@ export function ComposeInvitation({
 
   const section = useRef<HTMLElement>(null);
   const pad = useRef<HTMLDivElement>(null);
-  const svg = useRef<SVGSVGElement>(null);
-  const toCard = (event: ReactPointerEvent): Point => {
-    const matrix = svg.current!.getScreenCTM()!.inverse();
-    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(
-      matrix,
-    );
-    return { x: point.x - LANDING.x, y: point.y - LANDING.y };
-  };
-  const pen = usePen({ toCard, sound: null });
+  const pen = usePen(null);
   const invitation = useMemo<Invitation>(
     () => ({ from, signature: [], washi }),
     [from, washi],
@@ -95,11 +94,12 @@ export function ComposeInvitation({
       ? turn.to
       : lerp(turn.from, turn.to, easeInOut(clamp((now - turn.at) / TURN)));
   const turnTo = (next: "paper" | "sign") => {
+    pen.finish();
     setStep(next);
     const now = performance.now();
     setTurn({ from: turned(now), to: next === "paper" ? 1 : 0, at: now });
     window.clearTimeout(turnEnds.current);
-    if (reducedMotion) return;
+    if (!webgl || reducedMotion) return;
     setTurning(true);
     turnEnds.current = window.setTimeout(() => setTurning(false), TURN);
   };
@@ -123,13 +123,13 @@ export function ComposeInvitation({
   };
 
   const send = async () => {
+    pen.finish();
     setSending(true);
     setError(null);
     try {
       await onSend({
-        ...invitation,
-        // Signed before it's folded, so it's dry by the time it arrives.
-        signature: pen.strokes.map((stroke) => ({ ...stroke, dried: 0 })),
+        washi,
+        signature: pen.strokes.map(({ points }) => ({ points })),
       });
     } catch (cause) {
       setError(
@@ -169,15 +169,17 @@ export function ComposeInvitation({
         className={styles.preview}
         style={{ "--aspect": VIEW.width / VIEW.height } as CSSProperties}
       >
-        <Sheet3D
-          invitation={invitation}
-          strokes={pen.strokes}
-          turned={turned}
-          moving={turning}
-          view={VIEW}
-        />
+        {webgl && (
+          <Sheet3D
+            invitation={invitation}
+            strokes={pen.strokes}
+            turned={turned}
+            moving={turning}
+            view={VIEW}
+          />
+        )}
         <svg
-          ref={svg}
+          ref={pen.svg}
           viewBox={`${VIEW.x} ${VIEW.y} ${VIEW.width} ${VIEW.height}`}
           className={styles.canvas}
           role="img"
@@ -187,6 +189,13 @@ export function ComposeInvitation({
               : `${from} ${INVITE.sentence.lines.join(" ")}`
           }
         >
+          {webgl === false && step === "paper" && (
+            <path
+              transform={`translate(${LANDING.x} ${LANDING.y})`}
+              d={DECKLE_PATH}
+              fill={palette.dye(washiById(washi))}
+            />
+          )}
           {/* Printed side up, the flat card takes over from the 3D sheet,
               lying exactly where it does. */}
           {signing && (
@@ -206,14 +215,15 @@ export function ComposeInvitation({
             className={`${styles.pad} ${lab.signZone}`}
             style={PAD_STYLE}
             role="button"
-            tabIndex={0}
+            tabIndex={sending ? -1 : 0}
+            aria-disabled={sending}
             aria-label="Your signature. Draw it here, or press Enter to sign with your name."
             onKeyDown={(event: KeyboardEvent) => {
               if (event.key !== "Enter" && event.key !== " ") return;
               event.preventDefault();
-              signWithName();
+              if (!sending) signWithName();
             }}
-            {...pen.handlers}
+            {...(sending ? {} : pen.handlers)}
           />
         )}
       </div>

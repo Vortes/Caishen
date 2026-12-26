@@ -11,18 +11,14 @@ import {
   ZapIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import {
-  optionAmount,
-  underfunded,
-  type AutoAssignOption,
-} from "~/domain/auto-assign";
+import { optionAmount, underfunded } from "~/domain/auto-assign";
 import { Button } from "~/components/ui/button";
 import { Switch } from "~/components/ui/switch";
 import { newId } from "~/components/budget/format";
 import { Card } from "~/components/ui/card";
 import { FormError } from "~/components/ui/field";
 import { FoldProvider, Figure, Property, Section } from "./cards";
-import { useAutoAssign } from "./assign-money";
+import { autoGroups, useAutoAssign } from "./assign-money";
 import { money, type Category, type PartnerFunding } from "./model";
 import { ExpectedIncomeProperty } from "./expected-income";
 import { MoveMoneyPopover, useMoveMoney } from "./move-money";
@@ -31,7 +27,7 @@ import { RtaCard } from "./ready-to-assign";
 import { useShellData } from "./shell-data";
 import { TargetEditor, useTargetEditing } from "./target-editor";
 import type { Screen } from "~/components/workspace/routes";
-import { viewOf, type PlanView as PlanViewId } from "./plan-views";
+import { viewOf, type PlanView as PlanViewId } from "./plan-view";
 import { FundingRing } from "./views";
 import { ActivityProperty, type ActivityJump } from "./activity";
 import styles from "./shell.module.css";
@@ -51,7 +47,7 @@ function InspectorCards({
   view,
   onJump,
 }: {
-  screen: Screen;
+  screen: Extract<Screen, { type: "plan" | "loans" }>;
   selectedId: string | null;
   checked: string[];
   view: PlanViewId | null;
@@ -90,9 +86,6 @@ function InspectorCards({
       </>
     );
   }
-  // An account's register has no details panel; its action bar and balance
-  // strip take its place.
-  if (screen.type === "register") return null;
   const loan = loans.find((item) => item.id === selectedId);
   if (!loan) {
     return (
@@ -162,14 +155,11 @@ function LoanIcon() {
   );
 }
 
-export const autoAssignOptions: [AutoAssignOption, string][] = [
-  ["underfunded", "Underfunded"],
-  ["assigned-last-month", "Assigned last month"],
-  ["spent-last-month", "Spent last month"],
-  ["average-assigned", "Average assigned"],
-  ["average-spent", "Average spent"],
-  ["reduce-overfunding", "Reduce overfunding"],
-];
+export const autoAssignOptions = autoGroups
+  .flat()
+  .filter(
+    ([option]) => option !== "reset-available" && option !== "reset-assigned",
+  );
 
 // Runs an option over the inspected categories: the whole month, a
 // selection, or one category. It always stands in its own card.

@@ -17,6 +17,7 @@ import { useShellData } from "~/components/app-shell/shell-data";
 import { money, type Account } from "~/components/app-shell/model";
 import { owedSentence, usePeople } from "~/components/app-shell/people";
 import { personRole } from "~/domain/person-role";
+import { normalizePersonName } from "~/domain/person-name";
 import { useTransactionEntry } from "~/components/app-shell/transaction-entry";
 import { newId } from "~/components/budget/format";
 import { api } from "~/trpc/react";
@@ -94,7 +95,6 @@ function balanceSentence(person: Account) {
     : `${sentence}.`;
 }
 
-// One person: their balance and a new name.
 function PersonRow({ person }: { person: Account }) {
   const [renaming, setRenaming] = useState(false);
   return (
@@ -130,7 +130,7 @@ function RenamePerson({
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
-        const next = name.trim().replace(/\s+/g, " ");
+        const next = normalizePersonName(name);
         if (!next) return setError("Enter their name.");
         if (next === person.name) return onDone();
         const failure = saveCommand(
@@ -167,7 +167,6 @@ function RenamePerson({
   );
 }
 
-// Someone new, before anything is shared with them.
 function AddPerson() {
   const { addPerson } = usePeople();
   const [open, setOpen] = useState(false);
@@ -184,7 +183,7 @@ function AddPerson() {
             noValidate
             onSubmit={(event) => {
               event.preventDefault();
-              const next = name.trim().replace(/\s+/g, " ");
+              const next = normalizePersonName(name);
               if (!next) return setError("Enter their name.");
               const added = addPerson(next);
               if (added.failure !== undefined) return setError(added.failure);
@@ -297,7 +296,6 @@ function Disconnect({ name }: { name: string }) {
 const DAY: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
 const expiry = (at: Date) => at.toLocaleDateString("en-US", DAY);
 
-// The sender's invitation: pending, expired, or not written yet.
 function Invitation() {
   const utils = api.useUtils();
   const invitation = api.budget.invitation.useQuery();
@@ -321,6 +319,20 @@ function Invitation() {
     );
 
   const sent = invitation.data;
+  if (sent === undefined && invitation.error)
+    return (
+      <SettingRow
+        label="Partner invitation"
+        error="Couldn’t load your invitation."
+      >
+        <Button
+          disabled={invitation.isFetching}
+          onClick={() => void invitation.refetch()}
+        >
+          Try again
+        </Button>
+      </SettingRow>
+    );
   if (sent && rewriting === null) {
     const failure = resend.error ?? cancel.error ?? invitation.error;
     return (
@@ -372,55 +384,33 @@ function Invitation() {
   }
 
   return (
-    <InviteByEmail
-      initialEmail={rewriting ?? ""}
-      onSent={(result) => {
-        setRewriting(null);
-        resend.reset();
-        utils.budget.invitation.setData(undefined, {
-          ...result,
-          expired: false,
-        });
-      }}
-    />
-  );
-}
-
-// Invite a partner by email: they get the invitation the sender writes
-// here, and it plays when they open it.
-function InviteByEmail({
-  initialEmail,
-  onSent,
-}: {
-  initialEmail: string;
-  onSent: (sent: { email: string; expiresAt: Date }) => void;
-}) {
-  return (
     <SettingRow
       label="Invite someone to Caishen"
       below={
         <InviteForm
-          label="Their email"
-          initialEmail={initialEmail}
-          onSent={onSent}
+          initialEmail={rewriting ?? ""}
+          onSent={(result) => {
+            setRewriting(null);
+            resend.reset();
+            utils.budget.invitation.setData(undefined, {
+              ...result,
+              expired: false,
+            });
+          }}
         />
       }
     />
   );
 }
 
-// The email and the invitation card it sends.
 function InviteForm({
-  label,
-  initialEmail = "",
+  initialEmail,
   onSent,
 }: {
-  label: string;
-  initialEmail?: string;
+  initialEmail: string;
   onSent: (sent: { email: string; expiresAt: Date }) => void;
 }) {
   const { user } = useUser();
-  const utils = api.useUtils();
   const send = api.budget.sendInvitation.useMutation();
   const [email, setEmail] = useState(initialEmail);
   const [error, setError] = useState<string | null>(null);
@@ -461,7 +451,7 @@ function InviteForm({
           void loadCard().then(setCard, () => setCard("failed"));
         }}
       >
-        <Field label={label} error={error ?? undefined}>
+        <Field label="Their email" error={error ?? undefined}>
           <div className={additions.joinRow}>
             <TextInput
               inputRef={input}
@@ -470,7 +460,6 @@ function InviteForm({
               onChange={(value) => {
                 setEmail(value);
                 if (card === "failed") setCard(null);
-                // Once wrong, it's checked as they fix it.
                 if (error) setError(check(value));
               }}
             />
@@ -514,10 +503,6 @@ function InviteForm({
                 email: email.trim(),
                 washi: invitation.washi,
                 signature: invitation.signature,
-              });
-              utils.budget.invitation.setData(undefined, {
-                ...sent,
-                expired: false,
               });
               onSent(sent);
             }}

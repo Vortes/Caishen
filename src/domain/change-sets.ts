@@ -47,25 +47,22 @@ export function getRow(
   return set.get(table)?.get(id);
 }
 
-export function applyChangeSet(set: RowSet, changeSet: ChangeSet): RowSet {
-  return applyRows(set, changeSet.after);
-}
-
 /**
- * Apply rows in order, including tombstones. The last write to each row
- * supplies its revision even when the content is unchanged. Copy each
- * affected table only once and leave the given set unchanged.
+ * The rows after a change set: each of its rows replaces the row with the
+ * same table and id, and removed rows stay as deleted rows. Only the tables
+ * it changes are copied; the given set is unchanged.
  */
-export function applyRows(set: RowSet, rows: readonly WireRow[]): RowSet {
-  if (!rows.length) return set;
+export function applyChangeSet(set: RowSet, changeSet: ChangeSet): RowSet {
   const next = new Map(set);
-  const copied = new Set<TableName>();
-  for (const row of rows) {
-    if (!copied.has(row.table)) {
-      next.set(row.table, new Map(set.get(row.table)));
-      copied.add(row.table);
+  const copied = new Map<TableName, Map<string, WireRow>>();
+  for (const row of changeSet.after) {
+    let table = copied.get(row.table);
+    if (!table) {
+      table = new Map(set.get(row.table));
+      copied.set(row.table, table);
+      next.set(row.table, table);
     }
-    (next.get(row.table) as Map<string, WireRow>).set(row.id, row);
+    table.set(row.id, row);
   }
   return next;
 }
@@ -119,12 +116,9 @@ export function revertConflicts(set: RowSet, target: ChangeSet): WireRow[] {
   });
 }
 
-/**
- * Whether every row a change set changes belongs to one partner's own
- * budget. Only such a change is re-run against a newer revision (ADR 0006);
- * one that changes anything shared, a partner's rows, or the partner facts
- * derived for them is a conflict.
- */
+// A command can retry at a newer revision when it changes only the actor's
+// budget and entries mirrored from their transactions. Every present side
+// of a mirrored row must name the actor as payer.
 export function changesOnlyBudgetOf(
   changeSet: ChangeSet,
   userId: string,
@@ -132,7 +126,6 @@ export function changesOnlyBudgetOf(
   return changeSet.after.every(
     (row, index) =>
       rowOwner(row) === userId ||
-      // The payer's entries follow their own lines (partner-ledger.ts).
       (row.table === "partnerEntry" &&
         [row, changeSet.before[index]!].every(
           (side) =>

@@ -27,22 +27,37 @@ import styles from "./shell.module.css";
 const SAVED_KEY = "caishen.prototype.app-shell.saved-palettes";
 
 function useSavedPalettes() {
-  const [saved, setSaved] = useState<string[]>([]);
+  const [saved, setSaved] = useState<Palette[]>([]);
   useEffect(() => {
-    const stored = localStorage.getItem(SAVED_KEY);
-    if (stored)
-      setSaved(
-        (JSON.parse(stored) as string[]).filter((name) => findPalette(name)),
-      );
+    let names: unknown;
+    try {
+      names = JSON.parse(localStorage.getItem(SAVED_KEY) ?? "[]");
+    } catch {
+      // A blocked or corrupt shortlist leaves all themes available.
+      return;
+    }
+    if (!Array.isArray(names)) return;
+    setSaved(
+      names
+        .filter((name): name is string => typeof name === "string")
+        .map(findPalette)
+        .filter((palette) => palette !== null),
+    );
   }, []);
-  const toggle = (name: string) =>
-    setSaved((current) => {
-      const next = current.includes(name)
-        ? current.filter((item) => item !== name)
-        : [...current, name];
-      localStorage.setItem(SAVED_KEY, JSON.stringify(next));
-      return next;
-    });
+  const toggle = (palette: Palette) => {
+    const next = saved.includes(palette)
+      ? saved.filter((item) => item !== palette)
+      : [...saved, palette];
+    setSaved(next);
+    try {
+      localStorage.setItem(
+        SAVED_KEY,
+        JSON.stringify(next.map((item) => item.name)),
+      );
+    } catch {
+      // The shortlist remains usable in memory when storage is blocked.
+    }
+  };
   return { saved, toggle };
 }
 
@@ -108,7 +123,7 @@ function ThemePicker({
     palette.name.toLowerCase().includes(query.trim().toLowerCase());
   const shown = all.filter(matches);
   // In the order they were saved, so the shortlist reads as a ranking.
-  const shownSaved = saved.map((name) => findPalette(name)!).filter(matches);
+  const shownSaved = saved.filter(matches);
   const current = value ?? DEFAULT_PALETTE.name;
   // One tile takes Tab: the current theme, in the first list showing it.
   const tabStop = shownSaved.some((palette) => palette.name === current)
@@ -135,7 +150,7 @@ function ThemePicker({
 
   const tile = (palette: Palette, section: "saved" | "all") => {
     const selected = palette.name === current;
-    const isSaved = saved.includes(palette.name);
+    const isSaved = saved.includes(palette);
     const stop = tabStop === `${section}:${palette.name}`;
     return (
       <div
@@ -143,7 +158,6 @@ function ThemePicker({
         className={styles.themeTile}
         style={{ background: palette.bg, color: palette.text }}
         data-selected={selected || undefined}
-        data-saved={isSaved || undefined}
       >
         <button
           type="button"
@@ -176,7 +190,7 @@ function ThemePicker({
               // amount so the tile stays put.
               const tile = event.currentTarget;
               const before = tile.getBoundingClientRect().top;
-              toggle(palette.name);
+              toggle(palette);
               requestAnimationFrame(() => {
                 if (!tile.isConnected) return;
                 tile

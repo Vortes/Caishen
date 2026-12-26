@@ -47,7 +47,6 @@ export const cloudNoise = /* glsl */ `
 // middle as the cloud bursts, faster the smaller it is, carried a little
 // the way the plane was going.
 const vertex = /* glsl */ `
-  attribute vec3 offset;
   attribute vec2 corner;
   attribute vec3 puff;
   uniform float uPoof;
@@ -65,8 +64,8 @@ const vertex = /* glsl */ `
     // Gathering, each puff condenses in its own time, swelling into place.
     vGathered = smoothstep(puff.z * 0.5, puff.z * 0.5 + 0.5, uGather);
     float burst = 1.0 - pow(1.0 - uPoof, 3.0);
-    vec3 center = offset * (1.0 + 2.4 * speed * burst) + uPush * speed * burst;
-    vHeight = offset.z;
+    vec3 center = position * (1.0 + 2.4 * speed * burst) + uPush * speed * burst;
+    vHeight = position.z;
     vec4 view = modelViewMatrix * vec4(center, 1.0);
     view.xy += corner * size * (1.0 + 1.1 * burst) * (0.45 + 0.55 * vGathered);
     gl_Position = projectionMatrix * view;
@@ -75,7 +74,6 @@ const vertex = /* glsl */ `
 
 const fragment = /* glsl */ `
   uniform float uPoof;
-  uniform float uGather;
   uniform float uRadius;
   uniform float uNight;
   varying vec2 vCorner;
@@ -180,10 +178,6 @@ function puffGeometry() {
   const geometry = new BufferGeometry();
   geometry.setAttribute(
     "position",
-    new BufferAttribute(new Float32Array(offsets), 3),
-  );
-  geometry.setAttribute(
-    "offset",
     new BufferAttribute(new Float32Array(offsets), 3),
   );
   geometry.setAttribute(

@@ -14,13 +14,12 @@ import styles from "./transaction-entry.module.css";
 // footer below them read the same in all of them.
 
 /** What the lines leave of the total: still to split, or split past it. */
-export function remainingLabel(remaining: number, total: number) {
+function remainingLabel(remaining: number, total: number) {
   return remaining === 0 || Math.sign(remaining) === Math.sign(total)
     ? `Remaining ${money(Math.abs(remaining))}`
     : `Over by ${money(Math.abs(remaining))}`;
 }
 
-/** The lines under the entry row, as one group named Split. */
 export function SplitLines({ children }: { children: ReactNode }) {
   return (
     <div role="group" aria-label="Split" className={styles.lines}>
@@ -29,23 +28,17 @@ export function SplitLines({ children }: { children: ReactNode }) {
   );
 }
 
-/** One line's row on the register's grid, with its remove button last. */
 export function SplitLine({
   number,
-  accountColumn = false,
   onRemove,
   children,
 }: {
   number: number;
-  accountColumn?: boolean;
   onRemove: () => void;
   children: ReactNode;
 }) {
   return (
-    <div
-      className={`${grid.columns} ${styles.entryRow} ${styles.lineRow}`}
-      data-accounts={accountColumn || undefined}
-    >
+    <div className={`${grid.columns} ${styles.entryRow} ${styles.lineRow}`}>
       {children}
       <div className={styles.removeLine} data-column="status">
         <IconButton
@@ -69,33 +62,26 @@ export function SplitLine({
 export function SplitFooter({
   leading,
   between,
-  accountColumn = false,
   addRef,
   onAdd,
   remainingRef,
   remaining,
   total,
   error,
-  errorId,
   column,
 }: {
   leading: ReactNode;
   between?: ReactNode;
-  accountColumn?: boolean;
   addRef?: Ref<HTMLButtonElement>;
   onAdd: () => void;
   remainingRef?: Ref<HTMLDivElement>;
   remaining: number;
   total: number;
   error?: string;
-  errorId?: string;
   column?: string;
 }) {
   return (
-    <div
-      className={`${grid.columns} ${styles.splitFooter}`}
-      data-accounts={accountColumn || undefined}
-    >
+    <div className={`${grid.columns} ${styles.splitFooter}`}>
       {leading}
       <div data-column="category">
         <Button ref={addRef} variant="quiet" size="sm" onClick={onAdd}>
@@ -114,7 +100,7 @@ export function SplitFooter({
       >
         <p>{remainingLabel(remaining, total)}</p>
         {error && (
-          <p id={errorId} className={styles.formError}>
+          <p className={styles.formError}>
             <CircleAlertIcon size={13} aria-hidden />
             {error}
           </p>

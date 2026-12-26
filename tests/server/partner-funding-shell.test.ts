@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { CommandInput } from "../domain/fixtures/command";
 import { toShellData } from "../../src/components/app-shell/model";
 import { underfunded } from "../../src/domain/auto-assign";
-import { execute, projectBook, type Command } from "../../src/domain/engine";
+import { execute, projectBook } from "../../src/domain/engine";
 import { partnerEntryId } from "../../src/domain/partner-ledger";
 import { buildDevelopmentSeed } from "../../src/server/dev/seed-scenarios";
 
 const month = "2026-10";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
 // The simple preset (#265): Alex owes Jordan $1,488.58 for five purchases.
 // Parking is $20.00 short of Alex's part of Platinum Parking, and Trader
@@ -21,7 +21,7 @@ function simple() {
   }).book;
   let sequence = 0;
   return {
-    run(command: WithoutId<Command>) {
+    run(command: CommandInput) {
       book = execute(book, "alex", { ...command, id: `test-${++sequence}` });
     },
     shell(viewMonth = month) {

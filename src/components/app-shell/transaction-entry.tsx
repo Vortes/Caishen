@@ -5,19 +5,21 @@ import { sameAmount } from "~/components/budget/amount";
 import { newId } from "~/components/budget/format";
 import type { View } from "~/components/budget/types";
 import {
-  READY_TO_ASSIGN,
   TransactionDraftError,
   assertTransactionDraftCurrent,
   buildTransactionDraftCommand,
   createTransactionDraft,
   draftAmount,
+  draftShare,
+  draftShareBasis,
   lineField,
   type DraftFieldKey,
-  type DraftShare,
   type TransactionDraft,
   type TransactionDraftFields,
+  type TransactionUpsert,
   type PreparedTransactionChange,
 } from "~/components/transactions/transaction-draft";
+import { READY_TO_ASSIGN } from "~/domain/transfers";
 import type { Command, CounterpartyShare } from "~/domain/engine";
 import { halfOf, isFullShare } from "~/domain/counterparty";
 import {
@@ -36,10 +38,9 @@ import {
   type BankImport,
 } from "~/components/transactions/import-draft";
 import { transactionActions } from "~/components/transactions/transaction-actions";
+import { useHoldOpen } from "./use-hold-open";
 
 type Transaction = View["budget"]["transactions"][number];
-
-export type DraftField = DraftFieldKey;
 
 // What the live workspace lends the shell for saving transactions: the
 // budget on screen and its command path. A save shows at once and goes to
@@ -56,7 +57,7 @@ export type TransactionSaver = {
   // Previews supported commands while the server checks the bank record.
   saveImport: (
     item: BankImport,
-    command: Command,
+    command: TransactionUpsert,
     summary: string,
     refused?: () => void,
   ) => string | null;
@@ -71,7 +72,7 @@ export type TransactionSaver = {
   alert: (message: string) => void;
 };
 
-export type TransactionSession = {
+type TransactionSession = {
   key: string;
   // The transaction as it was when editing began; absent for a new one.
   initial?: Transaction;
@@ -91,12 +92,12 @@ export type TransactionSession = {
   shareChosen?: boolean;
 };
 
-type FocusTarget = DraftField | "calendar" | "error";
+type FocusTarget = DraftFieldKey | "calendar" | "error";
 type FocusRequest = { id: number; target: FocusTarget; auto: boolean };
 
 // The row's fields as they read on screen, then its split lines', so a
 // failed save focuses the first problem the user sees.
-const screenOrder = (draft: TransactionDraft): DraftField[] => [
+const screenOrder = (draft: TransactionDraft): DraftFieldKey[] => [
   "accountId",
   "date",
   "payee",
@@ -126,15 +127,16 @@ export function useTransactionEntryController({
   const [request, setRequest] = useState<FocusRequest | null>(null);
   const handled = useRef(0);
   // The command built for this draft, kept while the draft is unchanged.
-  const attempt = useRef<{ fingerprint: string; command: Command } | null>(
-    null,
-  );
+  const attempt = useRef<{
+    fingerprint: string;
+    command: TransactionUpsert;
+  } | null>(null);
   const opener = useRef<{ element: HTMLElement | null; key: string } | null>(
     null,
   );
 
   const open = session !== null;
-  useEffect(() => (open ? holdOpen() : undefined), [open, holdOpen]);
+  useHoldOpen(open, holdOpen);
 
   const latest = session?.initial
     ? view.budget.transactions.find((item) => item.id === session.initial!.id)
@@ -172,17 +174,15 @@ export function useTransactionEntryController({
     if (document.activeElement && document.activeElement !== document.body)
       return;
     const key = CSS.escape(target?.key ?? "new");
+    const rows = document.querySelectorAll<HTMLElement>(
+      `[data-transaction-row="${key}"]`,
+    );
+    const add = document.querySelectorAll<HTMLElement>(
+      '[data-transaction-opener="new"]',
+    );
     const candidates = [
       target?.element,
-      ...document.querySelectorAll<HTMLElement>(
-        `[data-transaction-opener="${key}"]`,
-      ),
-      ...document.querySelectorAll<HTMLElement>(
-        `[data-transaction-row="${key}"]`,
-      ),
-      ...document.querySelectorAll<HTMLElement>(
-        '[data-transaction-opener="new"]',
-      ),
+      ...(key === "new" ? [...add, ...rows] : [...rows, ...add]),
     ];
     const next = candidates.find(
       (element) =>
@@ -214,7 +214,7 @@ export function useTransactionEntryController({
   }: {
     transactionId?: string;
     accountId?: string | null;
-    field?: DraftField;
+    field?: DraftFieldKey;
     // A share picked before the editor opened, such as from the register's
     // Share cell on a row that still needs its category.
     counterpartyShare?: CounterpartyShare | null;
@@ -263,6 +263,7 @@ export function useTransactionEntryController({
         "tracking"
         ? "payee"
         : "categoryId";
+    const share = counterpartyShare && draftShare(counterpartyShare);
     opener.current = {
       element:
         document.activeElement instanceof HTMLElement
@@ -286,24 +287,11 @@ export function useTransactionEntryController({
                 ? {
                     lines: draft.lines.map((line) =>
                       line.lineId === shareLineId
-                        ? {
-                            ...line,
-                            counterpartyShare: counterpartyShare && {
-                              ...counterpartyShare,
-                              amount: (counterpartyShare.amount / 100).toFixed(
-                                2,
-                              ),
-                            },
-                          }
+                        ? { ...line, counterpartyShare: share }
                         : line,
                     ),
                   }
-                : {
-                    counterpartyShare: counterpartyShare && {
-                      ...counterpartyShare,
-                      amount: (counterpartyShare.amount / 100).toFixed(2),
-                    },
-                  }),
+                : { counterpartyShare: share }),
             },
       pristine: opened,
       fields: {},
@@ -339,7 +327,7 @@ export function useTransactionEntryController({
         !(before !== undefined && sameAmount(before, after));
       const changed = (key: "outflow" | "inflow" | "interest") =>
         key in next && differs(current.draft[key], next[key] ?? "");
-      for (const key of Object.keys(next) as DraftField[])
+      for (const key of Object.keys(next) as DraftFieldKey[])
         if (key !== "outflow" && key !== "inflow" && key !== "interest")
           delete fields[key];
       if (changed("interest")) delete fields.interest;
@@ -381,48 +369,38 @@ export function useTransactionEntryController({
       // A share the change left alone follows a new amount the way it was
       // sized: all of it stays all of it and half stays half, even while
       // the amount is cleared and retyped. An entered amount stays as is.
-      const carryShare = <
-        T extends Pick<
-          TransactionDraft,
-          "categoryId" | "counterpartyShare" | "outflow" | "inflow"
-        >,
-      >(
-        before: T,
-        after: T,
-      ): T => {
-        const total = (draft: T) => Math.abs(draftAmount(draft) ?? 0);
-        const cents = (share: DraftShare) =>
-          Math.abs(draftAmount({ outflow: share.amount, inflow: "" }) ?? 0);
+      type ShareLine = Pick<
+        TransactionDraft,
+        "categoryId" | "counterpartyShare" | "outflow" | "inflow"
+      >;
+      const total = (line: ShareLine) => Math.abs(draftAmount(line) ?? 0);
+      const fullyShared = (line: ShareLine) =>
+        line.counterpartyShare &&
+        draftShareBasis(line.counterpartyShare, total(line)) === "full";
+      const carryShare = <T extends ShareLine>(before: T, after: T): T => {
         const share = before.counterpartyShare;
         if (
           share &&
           share === after.counterpartyShare &&
           (before.outflow !== after.outflow || before.inflow !== after.inflow)
         ) {
-          const basis =
-            share.basis ??
-            (cents(share) === total(before)
-              ? "full"
-              : cents(share) === halfOf(total(before))
-                ? "half"
-                : undefined);
-          if (basis)
-            after = {
-              ...after,
-              counterpartyShare: {
-                ...share,
-                basis,
-                amount: (
-                  (basis === "full" ? total(after) : halfOf(total(after))) / 100
-                ).toFixed(2),
-              },
-            };
+          const basis = draftShareBasis(share, total(before));
+          const amount = total(after);
+          after = {
+            ...after,
+            counterpartyShare: {
+              ...share,
+              basis,
+              amount:
+                basis === "fixed"
+                  ? share.amount
+                  : (
+                      (basis === "full" ? amount : halfOf(amount)) / 100
+                    ).toFixed(2),
+            },
+          };
         }
-        if (
-          after.counterpartyShare &&
-          total(after) === cents(after.counterpartyShare)
-        )
-          after = { ...after, categoryId: "" };
+        if (fullyShared(after)) after = { ...after, categoryId: "" };
         return after;
       };
       Object.assign(draft, carryShare(current.draft, draft));
@@ -433,61 +411,48 @@ export function useTransactionEntryController({
           line,
         ),
       );
+      const memory =
+        ["payee", "accountId", "outflow", "inflow"].some(
+          (key) => key in next,
+        ) && !draft.lines.length
+          ? {
+              payee: draft.payee,
+              accountId: draft.accountId,
+              amount:
+                draft.outflow || draft.inflow ? draftAmount(draft) : undefined,
+            }
+          : undefined;
       const shareChosen =
         Boolean(current.shareChosen) ||
         "counterpartyShare" in next ||
         "lines" in next;
       if (
+        memory &&
         !shareChosen &&
         (!current.initial ||
           (current.initial.kind === "purchase" &&
             !current.initial.categoryId &&
             !current.initial.counterpartyShare &&
-            !current.initial.lines?.length)) &&
-        !draft.lines.length &&
-        ["payee", "accountId", "outflow", "inflow"].some((key) => key in next)
+            !current.initial.lines?.length))
       ) {
         const share = (
           current.initial
             ? reimbursementShareForPayee
             : rememberedCounterpartyShare
-        )(view.budget, {
-          payee: draft.payee,
-          accountId: draft.accountId,
-          amount:
-            draft.outflow || draft.inflow ? draftAmount(draft) : undefined,
-        });
+        )(view.budget, memory);
         // A written-off share remembers nothing to prefill.
-        draft.counterpartyShare = share?.amount
-          ? { ...share, amount: (share.amount / 100).toFixed(2) }
-          : undefined;
+        draft.counterpartyShare = share?.amount ? draftShare(share) : undefined;
       }
       const unremembered = chosen ? undefined : current.unremembered;
       if (
+        memory &&
         unremembered !== undefined &&
-        !draft.lines.length &&
         !draft.transferAccountId &&
-        !draft.loanId &&
-        ["payee", "accountId", "outflow", "inflow"].some((key) => key in next)
+        !draft.loanId
       )
         draft.categoryId =
-          rememberedCategory(view.budget, {
-            payee: draft.payee,
-            accountId: draft.accountId,
-            amount:
-              draft.outflow || draft.inflow ? draftAmount(draft) : undefined,
-          }) ?? unremembered;
-      if (
-        draft.counterpartyShare &&
-        Math.abs(draftAmount(draft) ?? 0) ===
-          Math.abs(
-            draftAmount({
-              outflow: draft.counterpartyShare.amount,
-              inflow: "",
-            }) ?? 0,
-          )
-      )
-        draft.categoryId = "";
+          rememberedCategory(view.budget, memory) ?? unremembered;
+      if (fullyShared(draft)) draft.categoryId = "";
       return {
         ...current,
         draft,
@@ -502,7 +467,7 @@ export function useTransactionEntryController({
   const submit = (another: boolean) => {
     if (!session || removed) return;
     const { draft, initial, entityId } = session;
-    let command: Command;
+    let command: TransactionUpsert;
     try {
       if (
         session.imported &&
@@ -512,36 +477,31 @@ export function useTransactionEntryController({
         throw new Error(
           "Your bank updated this transaction. Reopen it before saving.",
         );
-      const fingerprint = JSON.stringify(
-        buildTransactionDraftCommand({
-          draft,
-          view,
-          transaction: initial,
-          operationId: "draft",
-          entityId: "draft",
-        }),
-      );
+      const candidate = buildTransactionDraftCommand({
+        draft,
+        view,
+        transaction: initial,
+        operationId: newId(),
+        entityId,
+      });
+      const fingerprint = JSON.stringify({
+        ...candidate,
+        id: undefined,
+        recordedAt: undefined,
+      });
+      const retry =
+        attempt.current?.fingerprint === fingerprint
+          ? attempt.current.command
+          : undefined;
       assertTransactionDraftCurrent(
         initial,
         initial
           ? latest
           : view.budget.transactions.find((item) => item.id === entityId),
-        attempt.current?.fingerprint === fingerprint
-          ? attempt.current.command.id
-          : undefined,
+        retry?.id,
       );
-      if (attempt.current?.fingerprint !== fingerprint)
-        attempt.current = {
-          fingerprint,
-          command: buildTransactionDraftCommand({
-            draft,
-            view,
-            transaction: initial,
-            operationId: newId(),
-            entityId,
-          }),
-        };
-      command = attempt.current.command;
+      command = retry ?? candidate;
+      attempt.current = { fingerprint, command };
     } catch (failure) {
       if (failure instanceof TransactionDraftError) {
         const first = screenOrder(draft).find((key) => failure.fields[key]);
@@ -581,7 +541,6 @@ export function useTransactionEntryController({
       setSession((current) =>
         current
           ? {
-              ...current,
               key: newId(),
               entityId: newId(),
               draft: next,
@@ -631,15 +590,16 @@ export function useTransactionEntryController({
 
   // Saves one line's share straight from the register, as the editor would
   // with nothing else changed. lineId is the transaction's own id when it
-  // has no split. memo, when given, saves with it. Returns why it can't
+  // has no split. A ledger's changed memo saves with it. Returns why it can't
   // save, or null once it's on its way.
   const saveShare = (
     transactionId: string,
     lineId: string,
     share: CounterpartyShare | null,
     summary: string,
-    memo?: string,
+    ledger?: { memo?: string; onJump: (transaction: Transaction) => void },
   ) => {
+    const memo = ledger?.memo;
     const transaction = view.budget.transactions.find(
       (item) => item.id === transactionId && !item.removed,
     );
@@ -652,8 +612,8 @@ export function useTransactionEntryController({
     if (
       !line.categoryId &&
       !isFullShare({ amount: line.amount, counterpartyShare: share })
-    )
-      return start({
+    ) {
+      const opened = start({
         transactionId,
         field: draft.lines.length
           ? lineField(lineId, "categoryId")
@@ -661,10 +621,12 @@ export function useTransactionEntryController({
         counterpartyShare: share,
         shareLineId: lineId,
         memo,
-      })
-        ? null
-        : "Save or cancel the open transaction first.";
-    const next = share && { ...share, amount: (share.amount / 100).toFixed(2) };
+      });
+      if (!opened) return "Save or cancel the open transaction first.";
+      ledger?.onJump(transaction);
+      return null;
+    }
+    const next = share && draftShare(share);
     if (draft.lines.length)
       draft.lines = draft.lines.map((line) =>
         line.lineId === lineId ? { ...line, counterpartyShare: next } : line,
@@ -717,13 +679,7 @@ export function useTransactionEntryController({
         entityId: transaction?.id ?? newId(),
       });
       blocked = imported
-        ? saver.saveImport(
-            imported,
-            command.type === "transaction.upsert"
-              ? { ...command, reviewed: false }
-              : command,
-            summary,
-          )
+        ? saver.saveImport(imported, { ...command, reviewed: false }, summary)
         : saver.save(command, summary);
     } catch (failure) {
       blocked =
@@ -734,6 +690,31 @@ export function useTransactionEntryController({
     if (blocked) saver.alert(blocked);
   };
 
+  const saveSelection = (
+    action: "share" | "categorize",
+    prepare: () => PreparedTransactionChange[],
+    refused: (rowId: string) => void,
+  ) => {
+    if (session)
+      return {
+        queuedIds: [],
+        error: "Save or cancel the open transaction first.",
+      };
+    try {
+      return saver.saveSelection(prepare(), action, refused);
+    } catch (failure) {
+      return {
+        queuedIds: [],
+        error:
+          failure instanceof Error
+            ? failure.message
+            : action === "share"
+              ? "These shares couldn't be saved. Try again."
+              : "These categories couldn't be saved. Try again.",
+      };
+    }
+  };
+
   return {
     view,
     holdOpen,
@@ -742,28 +723,13 @@ export function useTransactionEntryController({
       ids: string[],
       categoryId: string,
       refused: (rowId: string) => void,
-    ) => {
-      if (session)
-        return {
-          queuedIds: [],
-          error: "Save or cancel the open transaction first.",
-        };
-      try {
-        return saver.saveSelection(
+    ) =>
+      saveSelection(
+        "categorize",
+        () =>
           prepareTransactionCategories(view, saver.imports, ids, categoryId),
-          "categorize",
-          refused,
-        );
-      } catch (failure) {
-        return {
-          queuedIds: [],
-          error:
-            failure instanceof Error
-              ? failure.message
-              : "These categories couldn't be saved. Try again.",
-        };
-      }
-    },
+        refused,
+      ),
     // Your side of each partner ledger entry, saved together like a
     // selection of transactions. rowId is the entry's row in the ledger.
     categorizePartnerEntries: (
@@ -794,14 +760,10 @@ export function useTransactionEntryController({
       choice: ShareChoice,
       categoryId: string,
       refused: (rowId: string) => void,
-    ) => {
-      if (session)
-        return {
-          queuedIds: [],
-          error: "Save or cancel the open transaction first.",
-        };
-      try {
-        return saver.saveSelection(
+    ) =>
+      saveSelection(
+        "share",
+        () =>
           prepareTransactionShares(
             view,
             saver.imports,
@@ -809,26 +771,13 @@ export function useTransactionEntryController({
             choice,
             categoryId,
           ),
-          "share",
-          refused,
-        );
-      } catch (failure) {
-        return {
-          queuedIds: [],
-          error:
-            failure instanceof Error
-              ? failure.message
-              : "These shares couldn't be saved. Try again.",
-        };
-      }
-    },
+        refused,
+      ),
     // Returns why the account can't be added, or null once it's on its way.
     addAccount: (command: Extract<Command, { type: "account.add" }>) =>
       saver.save(command, `Added ${command.name}`),
     session,
-    latest,
     removed,
-    dirty,
     start,
     change,
     focus,
@@ -846,7 +795,6 @@ export function useTransactionEntryController({
       handled.current = request.id;
       return request;
     },
-    focusRequest: request?.id ?? 0,
   };
 }
 

@@ -26,10 +26,8 @@ export class RevisionSignal {
 }
 
 /** Hints whenever the page becomes visible, regains focus, or comes online. */
-export function watchFocusAndOnline(
-  signal: RevisionSignal,
-  target: Window = window,
-): () => void {
+export function watchFocusAndOnline(signal: RevisionSignal): () => void {
+  const target = window;
   const hint = () => {
     if (target.document.visibilityState !== "hidden") signal.emit();
   };

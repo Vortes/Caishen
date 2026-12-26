@@ -96,8 +96,7 @@ export function TargetEditor({
     fieldRefs.current[field] = element;
   };
 
-  // Focus starts in the first field, the amount where there is one, as it
-  // does after clicking Create target in YNAB.
+  // Payoff targets start at the date because they have no amount field.
   useEffect(() => {
     const fields = fieldRefs.current;
     (fields.amount ?? fields.dueDate)?.focus({ preventScroll: true });
@@ -492,11 +491,7 @@ function BehaviorField({
                 key={behavior}
                 value={behavior}
                 title={copy.title}
-                tag={
-                  copy.common && behaviors.length > 1
-                    ? "Most common"
-                    : undefined
-                }
+                tag={copy.common ? "Most common" : undefined}
                 detail={[`Use for: ${copy.use}`, copy.detail]}
               />
             );

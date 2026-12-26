@@ -11,13 +11,24 @@ import { AmountInput } from "~/components/ui/amount-input";
 import { Button } from "~/components/ui/button";
 import { ActionBar, type Way } from "~/components/ui/action-bar";
 import { Field, FormError } from "~/components/ui/field";
+import { useCopyText } from "~/components/ui/use-copy-text";
 import { Tag } from "~/components/ui/tag";
 import { TextInput } from "~/components/ui/text-input";
 import { Register } from "~/components/ui/register";
 import { Popover } from "~/components/ui/popover";
-import { counterpartyRegisterEntries } from "~/domain/counterparty";
+import { isLinkedPerson } from "~/domain/engine";
+import {
+  counterpartyLines,
+  counterpartyRegisterEntries,
+} from "~/domain/counterparty";
 import { money, shortDay, type Account } from "./model";
-import { isLinked, owedSentence } from "./people";
+import {
+  categorizePurchase,
+  confirmSettlement,
+  rejectSettlement,
+} from "./partner-actions";
+import { readShare } from "./share-field";
+import { owedSentence } from "./people";
 import { RecordRepayment } from "./record-repayment";
 import moveStyles from "./move-money.module.css";
 import { useShellData } from "./shell-data";
@@ -92,7 +103,7 @@ export function PersonSummary({ account }: { account: Account }) {
   const envelope = categories.find(
     (category) => category.pairs?.accountId === account.id,
   );
-  const linked = isLinked(account);
+  const linked = isLinkedPerson(account);
   const request = linked ? view.partnerRequest : undefined;
   const asker =
     request?.requesterId === view.budget.userId ? "You" : account.name;
@@ -153,7 +164,7 @@ export function PersonSummary({ account }: { account: Account }) {
               {balance > 0 ? (
                 <RequestPopover account={account} />
               ) : balance < 0 ? (
-                <PayPopover account={account} />
+                <PayPopover key={balance} account={account} />
               ) : null}
             </>
           ) : (
@@ -188,7 +199,7 @@ function RequestProgress({
   asker: string;
   today: string;
 }) {
-  const ratio = Math.min(1, request.paid / request.amount);
+  const ratio = request.paid / request.amount;
   const days = Math.round(
     (Date.parse(`${today}T12:00:00Z`) -
       Date.parse(`${request.date}T12:00:00Z`)) /
@@ -293,14 +304,11 @@ function RequestPopover({ account }: { account: Account }) {
 function PayPopover({ account }: { account: Account }) {
   const { view } = useTransactionEntry();
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
   const amount = -account.balance;
   const request = view.partnerRequest;
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1500);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
+  const funding = view.partnerFunding;
+  const { copy, status } = useCopyText((amount / 100).toFixed(2));
+  const copied = status === "copied";
   return (
     <Popover
       label={`Pay ${account.name}`}
@@ -334,19 +342,23 @@ function PayPopover({ account }: { account: Account }) {
                 {shortDay(request.date)}. {money(request.left)} is left.
               </p>
             )}
-          <p className={styles.faint}>
-            The {money(amount)} is already held in your {account.name} envelope,
-            so paying won&rsquo;t touch any other category.
-          </p>
+          {funding?.owed === amount && (
+            <p className={styles.faint}>
+              {money(funding.setAside)} set aside in your {account.name}{" "}
+              envelope
+              {funding.stillToFund > 0 &&
+                `, ${money(funding.stillToFund)} still to fund`}
+              .
+            </p>
+          )}
+          {status === "failed" && (
+            <FormError>
+              Couldn’t copy. Enter the amount in your bank instead.
+            </FormError>
+          )}
         </div>
         <div className={moveStyles.footer}>
-          <Button
-            size="sm"
-            onClick={() => {
-              void navigator.clipboard?.writeText((amount / 100).toFixed(2));
-              setCopied(true);
-            }}
-          >
+          <Button size="sm" disabled={status === "copying"} onClick={copy}>
             {copied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
             {copied ? "Copied" : "Copy amount"}
           </Button>
@@ -366,24 +378,35 @@ function categorizable(row: Row, you: string, closed: boolean) {
 }
 
 type EditorField = "category" | "amount";
+type Transaction = View["budget"]["transactions"][number];
+
+function sharedLine(transaction: Transaction, lineId: string | undefined) {
+  const line = counterpartyLines(transaction).find(
+    (line) => line.id === lineId,
+  );
+  if (!line) throw new Error("Missing ledger line.");
+  return line;
+}
 
 // An unlinked person's entries as ledger rows, newest first, so every
 // person reads through one register: your shares of what you paid for
 // them, refunds of those, and what they paid you back.
 function personLedger(view: View, account: Account): Row[] {
+  const transactions = new Map(
+    view.budget.transactions.map((item) => [item.id, item]),
+  );
   let balance = 0;
   return counterpartyRegisterEntries(view.budget, { accountId: account.id })
     .sort((a, b) => a.date.localeCompare(b.date))
     .map((entry): Row => {
-      const transaction = view.budget.transactions.find(
-        (item) => item.id === entry.transactionId,
-      );
-      const line =
-        transaction?.lines?.find((item) => item.id === entry.lineId) ??
-        transaction;
+      const transaction = transactions.get(entry.transactionId);
+      if (!transaction) throw new Error("Missing ledger transaction.");
       const repayment = entry.kind === "repayment";
+      const line = repayment
+        ? undefined
+        : sharedLine(transaction, entry.lineId);
       const theirs = Math.abs(entry.amount);
-      const shared = repayment ? theirs : Math.abs(line?.amount ?? theirs);
+      const shared = line ? Math.abs(line.amount) : theirs;
       balance += entry.amount;
       return {
         id: entry.id,
@@ -394,8 +417,8 @@ function personLedger(view: View, account: Account): Row[] {
             : "purchase",
         date: entry.date,
         payee: entry.payee,
-        memo: transaction?.memo,
-        status: transaction?.status ?? "posted",
+        memo: transaction.memo,
+        status: transaction.status,
         // They paid you back; you paid for everything else.
         payerId: repayment ? account.id : view.budget.userId,
         shared,
@@ -403,12 +426,12 @@ function personLedger(view: View, account: Account): Row[] {
         partner: theirs,
         change: entry.amount,
         balance,
-        categoryId: repayment ? undefined : line?.categoryId,
+        categoryId: line?.categoryId,
         needsCategory: false,
         transactionId: entry.transactionId,
-        lineId: repayment ? undefined : entry.lineId,
+        lineId: line?.id,
         // A bank import waits for your review.
-        confirmed: transaction?.reviewed === false ? false : undefined,
+        confirmed: transaction.reviewed === false ? false : undefined,
         shareMode: { mode: "edit" },
         history: [],
       };
@@ -453,7 +476,7 @@ export function PersonRegister({
   } | null>(null);
   // A former partner's ledger reads as it stood when it closed.
   const closed = Boolean(account.closed);
-  const linked = isLinked(account);
+  const linked = isLinkedPerson(account);
   const { partner } = useShellData();
   const image = linked ? partner?.imageUrl : null;
   const ledger = closed
@@ -481,8 +504,9 @@ export function PersonRegister({
         .includes(search),
   );
   const checkable = (row: Row) => categorizable(row, you, closed);
+  const checkedIds = new Set(checked);
   const selected = rows.filter(
-    (row) => checkable(row) && checked.includes(row.id),
+    (row) => checkable(row) && checkedIds.has(row.id),
   );
   // The one selected entry you paid traces back to its transaction, in its
   // own account's register.
@@ -528,7 +552,7 @@ export function PersonRegister({
             shows who paid at the register. Settlements keep the space. */}
           {paidBy ? (
             <span className={local.fronted} title={paidBy}>
-              {row.payerId === view.budget.userId ? (
+              {yours ? (
                 <UserAvatar fallback="You" />
               ) : (
                 <PersonAvatar name={account.name} imageUrl={image} />
@@ -667,6 +691,7 @@ export function PersonRegister({
         editing &&
         (row.settlementId ? (
           <SettlementEditor
+            settlementId={row.settlementId}
             row={row}
             cells={rowCells(row)}
             partnerName={account.name}
@@ -680,6 +705,7 @@ export function PersonRegister({
             linked={linked}
             categoryEditable={checkable(row)}
             focus={editing.field}
+            onJump={onJump}
             onClose={() => setEditing(null)}
           />
         ))
@@ -787,11 +813,13 @@ function settlementPayee(row: Row, view: View, partnerName: string) {
 // from both banks, so every cell only reads; what's left is confirming it,
 // which confirms the partner's side too, or rejecting a wrong match.
 function SettlementEditor({
+  settlementId,
   row,
   cells,
   partnerName,
   onClose,
 }: {
+  settlementId: string;
   row: Row;
   cells: RowCells;
   partnerName: string;
@@ -800,31 +828,15 @@ function SettlementEditor({
   const formId = useId();
   const { saveCommand } = useTransactionEntry();
   const [error, setError] = useState("");
-  const run = (command: Parameters<typeof saveCommand>[0], notice: string) => {
-    const failure = saveCommand(command, notice);
+  const finish = (failure: string | null) => {
     if (failure) setError(failure);
     else onClose();
   };
   const confirm = () =>
     row.confirmed
       ? onClose()
-      : run(
-          {
-            type: "partner.settlement.confirm",
-            id: newId(),
-            settlementId: row.settlementId!,
-          },
-          `Confirmed. ${partnerName}’s side is confirmed too.`,
-        );
-  const reject = () =>
-    run(
-      {
-        type: "partner.settlement.reject",
-        id: newId(),
-        settlementId: row.settlementId!,
-      },
-      "Match rejected. Both bank imports are back in review.",
-    );
+      : finish(confirmSettlement(saveCommand, settlementId, partnerName));
+  const reject = () => finish(rejectSettlement(saveCommand, settlementId));
   return (
     <EditorForm
       id={formId}
@@ -902,6 +914,7 @@ function EntryEditor({
   linked,
   categoryEditable,
   focus,
+  onJump,
   onClose,
 }: {
   row: Row;
@@ -912,6 +925,7 @@ function EntryEditor({
   categoryEditable: boolean;
   // The field clicked to open it, which takes focus.
   focus: EditorField;
+  onJump: (transaction: Transaction) => void;
   onClose: () => void;
 }) {
   const formId = useId();
@@ -925,11 +939,8 @@ function EntryEditor({
   const shareLabel = paid ? `${partnerName}’s share` : "Your share";
   const shareEditable = row.shareMode.mode !== "read";
   const [text, setText] = useState((theirShare / 100).toFixed(2));
-  // The memo is the purchase's, which either partner can change along with
-  // its share. A repayment's changes in its own account's register.
-  const memoEditable = shareEditable && row.kind !== "repayment";
   const [memo, setMemo] = useState(row.memo ?? "");
-  const memoChanged = memoEditable && memo.trim() !== (row.memo ?? "");
+  const memoChanged = shareEditable && memo.trim() !== (row.memo ?? "");
   // Until you pick one, your payee memory fills in the category you gave
   // this payee last time.
   const [categoryId, setCategoryId] = useState(
@@ -1065,14 +1076,11 @@ function EntryEditor({
     const label = categoryOptions.find(
       (option) => option.value === categoryId,
     )?.label;
-    return entry.saveCommand(
-      {
-        type: "partner.categorize",
-        id: newId(),
-        entryId: row.entryId!,
-        categoryId,
-      },
-      `Your ${money(part)} of ${row.payee} is in ${label}. Only you see that.`,
+    return categorizePurchase(
+      entry.saveCommand,
+      { entryId: row.entryId!, amount: part, payee: row.payee },
+      categoryId,
+      label,
     );
   };
   // Why the lines can't save yet, if they can't.
@@ -1080,7 +1088,7 @@ function EntryEditor({
     if (!split) return null;
     if (lines.some((line) => !line.categoryId))
       return "Choose a category for every line.";
-    if (lines.some((line) => !readAmount(line.amount).ok || !lineCents(line)))
+    if (lines.some((line) => !lineCents(line)))
       return "Enter an amount on every line.";
     if (remaining) return `The lines must add up to your ${money(part)}.`;
     return null;
@@ -1097,37 +1105,39 @@ function EntryEditor({
     const nextMemo = memoChanged ? memo.trim() : undefined;
     // Your own imported purchase saves like its Share cell; anything else
     // goes through the shared entry, which changes the payer's transaction.
-    return row.transactionId
-      ? entry.saveShare(
-          row.transactionId,
-          row.lineId!,
-          shareOf(view, row, cents),
-          notice,
-          nextMemo,
-        )
-      : entry.saveCommand(
-          {
-            type: "partner.edit",
-            id: newId(),
-            entryId: row.entryId!,
-            share: cents,
-            memo: nextMemo,
-            recordedAt: new Date().toISOString(),
-          },
-          notice,
-        );
+    if (row.transactionId) {
+      const transaction = view.budget.transactions.find(
+        (item) => item.id === row.transactionId,
+      );
+      if (!transaction) throw new Error("Missing ledger transaction.");
+      const line = sharedLine(transaction, row.lineId);
+      if (!line.counterpartyShare) throw new Error("Missing ledger share.");
+      return entry.saveShare(
+        transaction.id,
+        line.id,
+        { ...line.counterpartyShare, amount: cents },
+        notice,
+        { memo: nextMemo, onJump },
+      );
+    }
+    return entry.saveCommand(
+      {
+        type: "partner.edit",
+        id: newId(),
+        entryId: row.entryId!,
+        share: cents,
+        memo: nextMemo,
+        recordedAt: new Date().toISOString(),
+      },
+      notice,
+    );
   };
   const save = () => {
     const reading = shareEditable
-      ? readAmount(text)
+      ? readShare(text, row.shared)
       : { ok: true as const, cents: theirShare };
     if (!reading.ok) return setErrors({ amount: reading.message });
     const cents = reading.cents;
-    if (cents < 0) return setErrors({ amount: "Enter an amount, like 24.50." });
-    if (cents > row.shared)
-      return setErrors({
-        amount: `A share can be at most ${money(row.shared)}.`,
-      });
     const issue = splitIssue();
     if (issue) return setErrors({ remaining: issue });
     // A split saves after the share, so its lines split the part the share
@@ -1138,11 +1148,6 @@ function EntryEditor({
     if (failure) return setErrors({ form: failure });
     onClose();
   };
-  const readOnly = (column: string, content: ReactNode, numeric = false) => (
-    <EditorText column={column} numeric={numeric}>
-      {content}
-    </EditorText>
-  );
   const hint =
     row.shareMode.mode === "read"
       ? row.shareMode.reason
@@ -1170,8 +1175,8 @@ function EntryEditor({
       onLeave={leave}
     >
       <div className={`${grid.columns} ${editorStyles.entryRow}`}>
-        {readOnly("date", cells.date)}
-        {readOnly("payee", cells.payee)}
+        <EditorText column="date">{cells.date}</EditorText>
+        <EditorText column="payee">{cells.payee}</EditorText>
         {categoryEditable ? (
           <EditorCell column="category" label="Your category">
             <CategoryField
@@ -1194,9 +1199,9 @@ function EntryEditor({
             />
           </EditorCell>
         ) : (
-          readOnly("category", cells.category)
+          <EditorText column="category">{cells.category}</EditorText>
         )}
-        {memoEditable ? (
+        {shareEditable ? (
           <EditorCell column="memo" label="Memo">
             <TextInput
               value={memo}
@@ -1206,12 +1211,11 @@ function EntryEditor({
             />
           </EditorCell>
         ) : row.memo ? (
-          readOnly(
-            "memo",
+          <EditorText column="memo">
             <span className={`${styles.truncate} ${styles.faint}`}>
               {row.memo}
-            </span>,
-          )
+            </span>
+          </EditorText>
         ) : (
           memoSpacer
         )}
@@ -1229,9 +1233,15 @@ function EntryEditor({
             />
           </EditorCell>
         ) : (
-          readOnly("amount", money(row.change, true), true)
+          <EditorText column="amount" numeric>
+            {money(row.change, true)}
+          </EditorText>
         )}
-        {cells.balance && readOnly("balance", cells.balance, true)}
+        {cells.balance && (
+          <EditorText column="balance" numeric>
+            {cells.balance}
+          </EditorText>
+        )}
         <span data-column="status" aria-hidden />
       </div>
       {split && (
@@ -1325,14 +1335,4 @@ function EntryEditor({
       </EditorFooter>
     </EditorForm>
   );
-}
-
-// The payer's line share, as the register's share menu saves it.
-function shareOf(view: View, row: Row, cents: number) {
-  const transaction = view.budget.transactions.find(
-    (item) => item.id === row.transactionId,
-  );
-  const line =
-    transaction?.lines?.find((item) => item.id === row.lineId) ?? transaction;
-  return { ...line!.counterpartyShare!, amount: cents };
 }

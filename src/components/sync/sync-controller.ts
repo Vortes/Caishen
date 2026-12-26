@@ -10,10 +10,10 @@ import { SyncError, type PullResult, type SyncTransport } from "./transport";
 // a budget isn't pulled for again until a hint (focus, another tab, an
 // answer from the server) suggests one may exist.
 
-export type SyncControllerOptions = {
+type SyncControllerOptions = {
   clientBuild: string;
   /** Resolves once the command in flight has been answered. */
-  commandSettled?: () => Promise<void>;
+  commandSettled: () => Promise<void>;
 };
 
 export class SyncController {
@@ -70,7 +70,7 @@ export class SyncController {
     if (this.hintsScheduled) return;
     this.hintsScheduled = true;
     setTimeout(() => {
-      void (this.options.commandSettled?.() ?? Promise.resolve()).then(() => {
+      void this.options.commandSettled().then(() => {
         this.hintsScheduled = false;
         const hints = this.hints.splice(0);
         let pull = false;
@@ -97,11 +97,6 @@ export class SyncController {
     }
   }
 
-  /** Try again: pulls now instead of waiting for the next retry. */
-  retryNow() {
-    return this.request();
-  }
-
   stop() {
     this.stopped = true;
     if (this.retryTimer) clearTimeout(this.retryTimer);
@@ -116,6 +111,7 @@ export class SyncController {
       this.failures = 0;
       this.store.setSync({ refreshFailed: false });
     } catch (error) {
+      if (this.stopped) return;
       if (error instanceof SyncError) {
         if (error.kind === "staleClient" || error.kind === "signedOut") {
           this.store.setSync({ [error.kind]: true, refreshFailed: false });

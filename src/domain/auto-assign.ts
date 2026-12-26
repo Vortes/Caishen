@@ -27,10 +27,7 @@ export type AutoAssignCategory = {
 
 export type AutoAssignOption =
   | "underfunded"
-  | "assigned-last-month"
-  | "spent-last-month"
-  | "average-assigned"
-  | "average-spent"
+  | keyof typeof historyFields
   | "reduce-overfunding"
   | "reset-available"
   | "reset-assigned";
@@ -88,6 +85,13 @@ export function pastAmounts(category: AutoAssignCategory) {
   };
 }
 
+const historyFields = {
+  "assigned-last-month": "lastAssigned",
+  "spent-last-month": "lastSpent",
+  "average-assigned": "averageAssigned",
+  "average-spent": "averageSpent",
+} as const satisfies Record<string, keyof ReturnType<typeof pastAmounts>>;
+
 // The amount each option shows on its button, summed over the categories in scope.
 export function optionAmount(
   option: AutoAssignOption,
@@ -98,14 +102,6 @@ export function optionAmount(
   switch (option) {
     case "underfunded":
       return total(underfunded);
-    case "assigned-last-month":
-      return total((category) => pastAmounts(category).lastAssigned);
-    case "spent-last-month":
-      return total((category) => pastAmounts(category).lastSpent);
-    case "average-assigned":
-      return total((category) => pastAmounts(category).averageAssigned);
-    case "average-spent":
-      return total((category) => pastAmounts(category).averageSpent);
     case "reduce-overfunding":
       return total(overfunded);
     // Resets show what they return to Ready to Assign: only money the
@@ -116,6 +112,8 @@ export function optionAmount(
       return total((category) =>
         Math.max(0, Math.min(category.assigned, category.available)),
       );
+    default:
+      return total((category) => pastAmounts(category)[historyFields[option]]);
   }
 }
 
@@ -239,30 +237,20 @@ export function planAutoAssign({
       add(chunk.categoryId, chunk.amount);
   else {
     const goal = (category: AutoAssignCategory) => {
-      const past = pastAmounts(category);
       switch (option) {
-        case "assigned-last-month":
-          return past.lastAssigned;
-        case "spent-last-month":
-          return past.lastSpent;
-        case "average-assigned":
-          return past.averageAssigned;
-        case "average-spent":
-          return past.averageSpent;
         case "reduce-overfunding":
           return category.assigned - overfunded(category);
         case "reset-available":
           return category.assigned - Math.max(0, category.available);
         case "reset-assigned":
           return 0;
+        default:
+          return pastAmounts(category)[historyFields[option]];
       }
     };
     // History options leave alone categories with no earlier month to copy, rather
     // than treating a missing month as $0 and emptying them.
-    const fromHistory =
-      option !== "reduce-overfunding" &&
-      option !== "reset-available" &&
-      option !== "reset-assigned";
+    const fromHistory = option in historyFields;
     const deltas = scope
       .filter(
         (category) => !fromHistory || category.history.assigned.length > 0,

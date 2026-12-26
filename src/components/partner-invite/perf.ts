@@ -181,7 +181,12 @@ function createProbe() {
           const timing = entry as FrameTiming;
           const scripts = timing.scripts ?? [];
           const top = [...scripts].sort((a, b) => b.duration - a.duration)[0];
-          segment.long.push({
+          // Observer delivery can lag a phase change. Buffered entries
+          // before the probe started belong to the initial load.
+          const owner = segments.reduce((current, next) =>
+            next.started <= entry.startTime ? next : current,
+          );
+          owner.long.push({
             duration: entry.duration,
             script: scripts.reduce((sum, each) => sum + each.duration, 0),
             layout: timing.styleAndLayoutStart
@@ -291,7 +296,9 @@ function createProbe() {
         if (clock && !looping) stop(clock);
         into.calls += renderer.info.render.calls;
         into.triangles += renderer.info.render.triangles;
-        if (canvas.width !== canvases.get(name)?.width) describe();
+        const size = canvases.get(name);
+        if (canvas.width !== size?.width || canvas.height !== size.height)
+          describe();
       };
       const dispose = renderer.dispose.bind(renderer);
       renderer.dispose = () => {
@@ -390,8 +397,7 @@ export type InvitePerf = ReturnType<typeof createProbe>;
 
 export const perf: InvitePerf | null = enabled ? createProbe() : null;
 
-if (perf)
-  (window as unknown as { __invitePerf: InvitePerf }).__invitePerf = perf;
+if (perf) window.__invitePerf = perf;
 
 // Times one part of the frame's script while measuring; otherwise just runs.
 export const measure = <T>(name: string, run: () => T): T =>

@@ -12,7 +12,6 @@ import {
   rowOwner,
   rowsToBook,
   rowsToPersonalLedger,
-  rowVisibleTo,
   tombstone,
   type ChangeSet,
   type RowSet,
@@ -37,12 +36,10 @@ import {
 // stored revision, so a stale copy here can only make a write retry, never
 // lose a change.
 
-export type StoredDataIssue = StoredIssue;
-
 /** A part of the household that can't be read, and why. */
 export type StoredDataFailure = (
   { part: "household" } | { part: "budget"; ownerId: string }
-) & { issues: StoredDataIssue[] };
+) & { issues: StoredIssue[] };
 
 export type Household = {
   workspaceId: string;
@@ -62,14 +59,14 @@ export type Household = {
  * be trusted.
  */
 export type HouseholdLedger =
-  | {
+  | ({
       status: "ready";
-      state: Book | PersonalLedger;
       budget: Budget;
-      /** The partner's budget doesn't read; the state is a personal ledger. */
-      personal: boolean;
       failures: StoredDataFailure[];
-    }
+    } & (
+      | { personal: false; state: Book }
+      | { personal: true; state: PersonalLedger }
+    ))
   | {
       status: "maintenance";
       failures: StoredDataFailure[];
@@ -183,15 +180,12 @@ export class HouseholdCache {
     return household;
   }
 
-  /** The household after its change set was written at the next revision. */
-  written(household: Household, stamped: ChangeSet): Household {
-    const next: Household = {
+  written(household: Household, stamped: ChangeSet): void {
+    this.remember({
       ...household,
       revision: stamped.revision,
       rows: applyChangeSet(household.rows, stamped),
-    };
-    this.remember(next);
-    return next;
+    });
   }
 
   /** Forgets every household, as a new server process would. */
@@ -241,7 +235,7 @@ export async function writeOperation(
     alongside?: (tx: Prisma.TransactionClient) => Promise<void>;
   },
   cache: HouseholdCache = households,
-): Promise<{ revision: number; changeSet: ChangeSet; household: Household }> {
+): Promise<{ revision: number; changeSet: ChangeSet }> {
   for (const row of input.changeSet.after) {
     const issues = rowIssues(row);
     if (issues)
@@ -262,13 +256,9 @@ export async function writeOperation(
     },
     { timeout: 30_000, maxWait: 10_000 },
   );
-  return {
-    ...written,
-    household: cache.written(household, written.changeSet),
-  };
+  cache.written(household, written.changeSet);
+  return written;
 }
-
-// Reading each partner's view ----------------------------------------------
 
 type Parts = {
   memberIds: string[];
@@ -290,13 +280,9 @@ function failureOf(row: UnreadableRow): StoredDataFailure {
 
 // One failure per part, with the issues of every row in it.
 function mergeFailures(failures: StoredDataFailure[]): StoredDataFailure[] {
-  const merged = new Map<string, StoredDataFailure>();
+  const merged = new Map<string | undefined, StoredDataFailure>();
   for (const failure of failures) {
-    const key = JSON.stringify([
-      failure.part,
-      "ownerId" in failure ? failure.ownerId : "",
-      "viewerId" in failure ? failure.viewerId : "",
-    ]);
+    const key = failure.part === "budget" ? failure.ownerId : undefined;
     const held = merged.get(key);
     if (held) held.issues.push(...failure.issues);
     else merged.set(key, { ...failure, issues: [...failure.issues] });
@@ -348,16 +334,11 @@ function readParts(household: Household): Parts {
   );
   const rows = rowsIn(household.rows);
   // Each readable budget, checked as a whole: its references hold.
-  const budgets = new Map<string, Budget>();
   const whole = !failures.length ? rowsToBook(rows) : undefined;
   for (const ownerId of memberIds) {
     if (failed.has(ownerId)) continue;
     const budget =
-      whole?.budgets[ownerId] ??
-      rowsToPersonalLedger(
-        rows.filter((row) => rowVisibleTo(row, ownerId)),
-        ownerId,
-      ).budget;
+      whole?.budgets[ownerId] ?? rowsToPersonalLedger(rows, ownerId).budget;
     const issues = budgetReferenceIssues(budget);
     if (issues.length) {
       failed.add(ownerId);
@@ -370,7 +351,7 @@ function readParts(household: Household): Parts {
           message,
         })),
       });
-    } else budgets.set(ownerId, budget);
+    }
   }
   const parts: Parts = {
     memberIds,
@@ -414,10 +395,7 @@ export function householdLedger(
       failures,
     };
   else {
-    const state = rowsToPersonalLedger(
-      rowsIn(household.rows).filter((row) => rowVisibleTo(row, viewerId)),
-      viewerId,
-    );
+    const state = rowsToPersonalLedger(rowsIn(household.rows), viewerId);
     ledger = state.budget.accounts.some(isLegacyCounterparty)
       ? { status: "maintenance", failures }
       : {

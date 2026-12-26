@@ -4,13 +4,6 @@ import { clamp, easeInOut } from "./motion";
 import { useFrame } from "./use-frame";
 import styles from "./lab.module.css";
 
-// While the line waits in the sky, a little tow plane putters across
-// below it, the way the clouds drift, trailing a cloth banner that says
-// what to do. It passes, the sky stays empty a while, and it comes round
-// again. Caught, it noses up and climbs away out of the paper plane's
-// path. Like the flight, it's a pure function of time, drawn on the
-// frame loop.
-
 // It first comes in once the line has mostly formed, takes this long to
 // cross, and comes round again this long after it last set out.
 const PASS = { first: 2.4, crossing: 13, every: 15 };
@@ -34,19 +27,10 @@ function clothShape(length: number, height: number, t: number) {
   for (let i = 0; i <= steps; i++) {
     const u = i / steps;
     const x = u * length;
-    const lift =
-      height *
-      FLAP.height *
-      u ** 1.3 *
-      Math.sin((x / wave) * Math.PI * 2 - t * FLAP.speed * Math.PI * 2);
+    const phase = (x / wave) * Math.PI * 2 - t * FLAP.speed * Math.PI * 2;
+    const lift = height * FLAP.height * u ** 1.3 * Math.sin(phase);
     // Flapping, the cloth bunches a little where it turns.
-    const squeeze =
-      1 -
-      0.08 *
-        u *
-        Math.abs(
-          Math.cos((x / wave) * Math.PI * 2 - t * FLAP.speed * Math.PI * 2),
-        );
+    const squeeze = 1 - 0.08 * u * Math.abs(Math.cos(phase));
     top.push(`${x.toFixed(1)},${(lift - (height / 2) * squeeze).toFixed(1)}`);
     bottom.unshift(
       `${x.toFixed(1)},${(lift + (height / 2) * squeeze).toFixed(1)}`,
@@ -91,8 +75,6 @@ export function BannerPlane({
   const draw = (now: number) => {
     const { elapsed, caught } = times(now);
     const element = svg.current!;
-    // Twice round and still no tap: the pilot has had enough, for
-    // one pass, then is back to business.
     const fed =
       !still && Math.floor((elapsed - PASS.first) / PASS.every) === FED_UP;
     const text = fed

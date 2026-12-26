@@ -14,10 +14,6 @@ import {
   type Command,
   type Transaction,
 } from "../../../src/domain/engine";
-import {
-  isPersonalLedger,
-  type AccountingState,
-} from "../../../src/domain/shared-ledger";
 
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const fail = (message: string): never => {
@@ -31,9 +27,9 @@ const sum = (values: number[]): number =>
   values.reduce((total, value) => safe(total + value), 0);
 const monthOf = (day: string): string => day.slice(0, 7);
 const endOf = (month: string): string => `${month}-31`;
-const nextMonth = (month: string, count = 1): string => {
+const nextMonth = (month: string): string => {
   const date = new Date(`${month}-01T00:00:00Z`);
-  date.setUTCMonth(date.getUTCMonth() + count);
+  date.setUTCMonth(date.getUTCMonth() + 1);
   return date.toISOString().slice(0, 7);
 };
 const monthDistance = (start: string, end: string): number => {
@@ -41,14 +37,9 @@ const monthDistance = (start: string, end: string): number => {
   const b = end.split("-").map(Number);
   return (b[0]! - a[0]!) * 12 + b[1]! - a[1]!;
 };
-const ownBudget = (book: AccountingState, userId: string): Budget =>
-  (isPersonalLedger(book)
-    ? book.budget.userId === userId
-      ? book.budget
-      : undefined
-    : Object.hasOwn(book.budgets, userId)
-      ? book.budgets[userId]
-      : undefined) ?? fail("Budget access denied");
+const ownBudget = (book: Book, userId: string): Budget =>
+  (Object.hasOwn(book.budgets, userId) ? book.budgets[userId] : undefined) ??
+  fail("Budget access denied");
 const getAccount = (budget: Budget, id: string): Account =>
   budget.accounts.find((account) => account.id === id) ??
   fail("Account access denied");
@@ -85,7 +76,7 @@ export type Materialized = {
 };
 
 export function referenceMaterialize(
-  book: AccountingState,
+  book: Book,
   userId: string,
   month: string,
   cutoff = endOf(month),
@@ -150,34 +141,38 @@ export function referenceMaterialize(
       state.reserve = Math.max(0, state.reserve);
     }
     const creditByCategory = new Map<string, Map<string, number>>();
-    const cashByCategory = new Map<string, number>();
-    const credits: Transaction[] = [];
-    const payments: Transaction[] = [];
+    const payments: { accountId: string; amount: number }[] = [];
     const debtTransfers: { from: string; to: string; amount: number }[] = [];
     for (const assignment of budget.assignments.filter(
       (item) => item.month === cursor,
     )) {
+      const category = getCategory(budget, assignment.categoryId);
       const state = categories.get(assignment.categoryId)!;
       state.assigned = safe(state.assigned + assignment.amount);
       state.available = safe(state.available + assignment.amount);
-      const category = getCategory(budget, assignment.categoryId);
       if (category.pairedAccountId)
         accounts.get(category.pairedAccountId)!.reserve = safe(
           accounts.get(category.pairedAccountId)!.reserve + assignment.amount,
         );
     }
+    const order = (item: Transaction) =>
+      item.kind === "adjustment" ? -2 : Math.sign(item.amount);
     for (const transaction of budget.transactions
       .filter(
         (item) =>
           active(item) && monthOf(item.date) === cursor && item.date <= cutoff,
       )
       .sort(
-        (a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id),
+        (a, b) =>
+          a.date.localeCompare(b.date) ||
+          order(a) - order(b) ||
+          a.id.localeCompare(b.id),
       )) {
       const account = getAccount(budget, transaction.accountId);
       if (transaction.status === "pending" && transaction.amount > 0) continue;
       const accountState = accounts.get(account.id)!;
-      accountState.balance = safe(accountState.balance + transaction.amount);
+      const previousBalance = accountState.balance;
+      accountState.balance = safe(previousBalance + transaction.amount);
       if (transaction.amount < 0)
         accountState.outflows = safe(
           accountState.outflows + transaction.amount,
@@ -206,12 +201,22 @@ export function referenceMaterialize(
             amount: transaction.amount,
           });
       }
-      if (transaction.kind === "statement-credit") {
-        credits.push(transaction);
-        continue;
-      }
+      if (transaction.kind === "statement-credit") continue;
       if (transaction.kind === "card-payment") {
-        if (account.kind === "credit") payments.push(transaction);
+        if (account.kind === "cash") {
+          const card = budget.transactions.find(
+            (item) =>
+              active(item) &&
+              item.kind === "card-payment" &&
+              item.id !== transaction.id &&
+              item.linkedId === transaction.linkedId,
+          );
+          if (card)
+            payments.push({
+              accountId: card.accountId,
+              amount: -transaction.amount,
+            });
+        }
         continue;
       }
       if (transaction.kind === "reimbursement" || transaction.kind === "income")
@@ -220,23 +225,19 @@ export function referenceMaterialize(
       const state = categories.get(transaction.categoryId)!;
       state.activity = safe(state.activity + transaction.amount);
       state.available = safe(state.available + transaction.amount);
-      if (account.kind === "cash") {
-        state.cashActivity = safe(state.cashActivity + transaction.amount);
-        cashByCategory.set(
-          transaction.categoryId,
-          safe(
-            (cashByCategory.get(transaction.categoryId) ?? 0) +
-              transaction.amount,
-          ),
-        );
-      } else {
+      // Measure the change in debt. The remainder spent or restored available cash.
+      const borrowed =
+        account.kind === "credit"
+          ? Math.max(0, -accountState.balance) - Math.max(0, -previousBalance)
+          : 0;
+      state.cashActivity = safe(
+        state.cashActivity + (transaction.amount + borrowed),
+      );
+      if (borrowed) {
         const cards =
           creditByCategory.get(transaction.categoryId) ??
           new Map<string, number>();
-        cards.set(
-          account.id,
-          safe((cards.get(account.id) ?? 0) - transaction.amount),
-        );
+        cards.set(account.id, safe((cards.get(account.id) ?? 0) + borrowed));
         creditByCategory.set(transaction.categoryId, cards);
       }
     }
@@ -264,11 +265,7 @@ export function referenceMaterialize(
       if (getCategory(budget, categoryId).pairedAccountId) continue;
       liquidity.set(
         categoryId,
-        safe(
-          state.opening +
-            state.assigned +
-            (cashByCategory.get(categoryId) ?? 0),
-        ),
+        safe(state.opening + state.assigned + state.cashActivity),
       );
       for (const [cardId, amount] of creditByCategory.get(categoryId) ?? []) {
         if (amount > 0)
@@ -359,14 +356,6 @@ export function referenceMaterialize(
         state.reserve - reserveBeforePayments.get(account.id)!,
       );
     }
-    for (const credit of credits) {
-      const state = accounts.get(credit.accountId)!;
-      const reserve = Math.min(state.reserve, Math.max(0, -state.balance));
-      state.creditsReleased = safe(
-        state.creditsReleased + reserve - state.reserve,
-      );
-      state.reserve = reserve;
-    }
     for (const category of budget.categories)
       if (category.pairedAccountId) {
         const state = categories.get(category.id)!;
@@ -392,6 +381,11 @@ export function referenceMaterialize(
       .filter((account) => account.kind === "cash")
       .map((account) => accounts.get(account.id)!.balance),
   );
+  const cardCredit = sum(
+    budget.accounts
+      .filter(({ kind }) => kind === "credit")
+      .map(({ id }) => Math.max(accounts.get(id)!.balance, 0)),
+  );
   const allocated = sum(
     [...categories.values()].map((state) => Math.max(0, state.available)),
   );
@@ -400,7 +394,9 @@ export function referenceMaterialize(
   );
   return {
     cash,
-    readyToAssign: safe(cash - allocated + currentCashOverspending),
+    readyToAssign: safe(
+      cash + cardCredit - allocated + currentCashOverspending,
+    ),
     accounts,
     categories,
     snapshots,
@@ -417,11 +413,14 @@ export function referenceAssign(
 ) {
   const book = structuredClone(original);
   const budget = ownBudget(book, actorId);
-  const materialize = referenceMaterialize;
+  const increases =
+    command.type === "assign"
+      ? command.amount > 0
+      : command.changes.some((change) => change.amount > 0);
   if (command.type === "assign") {
     getCategory(budget, command.categoryId);
-    const state = materialize(book, actorId, command.month);
-    if (command.amount > 0 && command.amount > state.readyToAssign)
+    const state = referenceMaterialize(book, actorId, command.month);
+    if (increases && command.amount > state.readyToAssign)
       fail("Assignments require existing Ready to Assign cash");
     if (
       command.amount < 0 &&
@@ -435,15 +434,6 @@ export function referenceAssign(
       month: command.month,
       amount: command.amount,
     });
-    if (command.amount > 0)
-      for (const laterMonth of new Set(
-        budget.assignments
-          .filter((assignment) => assignment.month > command.month)
-          .map((assignment) => assignment.month),
-      )) {
-        if (materialize(book, actorId, laterMonth).readyToAssign < 0)
-          fail("This cash is already assigned in a future month");
-      }
   } else {
     // Auto-Assign applies every change or none, under the same rules as "assign":
     // money released by the batch can fund its increases, but Ready to Assign
@@ -452,7 +442,7 @@ export function referenceAssign(
     if (new Set(ids).size !== ids.length)
       fail("Each category can appear only once");
     for (const id of ids) getCategory(budget, id);
-    const state = materialize(book, actorId, command.month);
+    const state = referenceMaterialize(book, actorId, command.month);
     for (const change of command.changes)
       if (
         change.amount < 0 &&
@@ -460,7 +450,6 @@ export function referenceAssign(
           Math.max(0, state.categories.get(change.categoryId)!.available)
       )
         fail("Cannot unassign cash the category does not hold");
-    const increases = command.changes.some((change) => change.amount > 0);
     if (
       increases &&
       state.readyToAssign < sum(command.changes.map((change) => change.amount))
@@ -474,15 +463,15 @@ export function referenceAssign(
         amount: change.amount,
       }),
     );
-    if (increases)
-      for (const laterMonth of new Set(
-        budget.assignments
-          .filter((assignment) => assignment.month > command.month)
-          .map((assignment) => assignment.month),
-      )) {
-        if (materialize(book, actorId, laterMonth).readyToAssign < 0)
-          fail("This cash is already assigned in a future month");
-      }
   }
+  if (increases)
+    for (const laterMonth of new Set(
+      budget.assignments
+        .filter((assignment) => assignment.month > command.month)
+        .map((assignment) => assignment.month),
+    )) {
+      if (referenceMaterialize(book, actorId, laterMonth).readyToAssign < 0)
+        fail("This cash is already assigned in a future month");
+    }
   return budget.assignments;
 }

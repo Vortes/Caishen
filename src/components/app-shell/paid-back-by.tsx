@@ -1,14 +1,15 @@
 "use client";
 
 import { HandCoinsIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { newId } from "~/components/budget/format";
 import { Button } from "~/components/ui/button";
 import barStyles from "~/components/ui/action-bar.module.css";
 import { Menu, MenuItem, MenuSeparator } from "~/components/ui/menu";
-import { counterpartyRegisterEntries } from "~/domain/engine";
+import { isLinkedPerson, owedBeforeRepayment } from "~/domain/engine";
 import { money, shortDay } from "./model";
-import { isLinked, usePeople } from "./people";
+import { useHoldOpen } from "./use-hold-open";
+import { usePeople } from "./people";
 import { useShellData } from "./shell-data";
 import { useTransactionEntry } from "./transaction-entry";
 
@@ -34,18 +35,11 @@ export function PaidBackByAction({
   // approval checks its rows again; the menu closes with it.
   if (open && !transaction) setOpen(false);
   const showing = open && Boolean(transaction);
-  useEffect(() => (showing ? holdOpen() : undefined), [showing, holdOpen]);
-  const payers = people.filter((person) => !isLinked(person) && !person.closed);
+  useHoldOpen(showing, holdOpen);
+  const payers = people.filter((person) => !isLinkedPerson(person));
   const from = transaction?.linkedCounterpartyAccountId;
   if (!transaction || (!payers.length && !from)) return null;
   const { amount, date } = transaction;
-  // What they owed when it arrived, before this payment counted: the
-  // engine's test for the same choice.
-  const owedThen = (accountId: string) =>
-    counterpartyRegisterEntries(view.budget, { accountId, cutoff: date })
-      .map((entry) => entry.amount)
-      .reduce((total, entry) => total + entry, 0) +
-    (accountId === from ? amount : 0);
   const card =
     accounts.find((item) => item.id === transaction.accountId)?.kind ===
     "credit";
@@ -87,7 +81,7 @@ export function PaidBackByAction({
       error={error}
     >
       {payers.map((person) => {
-        const owed = owedThen(person.id);
+        const owed = owedBeforeRepayment(view.budget, person.id, transaction);
         return (
           <MenuItem
             key={person.id}

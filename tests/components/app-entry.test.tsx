@@ -33,9 +33,11 @@ async function initialApp(path: string, userId: string | null) {
   session.mockResolvedValue({ userId });
   const request = new NextRequest(new URL(path, "https://curate.is"));
   const response = await middleware(request, {} as NextFetchEvent);
-  const destination = new URL(
-    response?.headers.get("x-middleware-rewrite") ?? request.url,
-  );
+  expect(response?.status).toBe(200);
+  expect(response?.headers.has("location")).toBe(false);
+  const rewrite = response?.headers.get("x-middleware-rewrite");
+  if (!rewrite) expect(response?.headers.get("x-middleware-next")).toBe("1");
+  const destination = new URL(rewrite ?? request.url);
   const section = destination.pathname.split("/").slice(2);
   // When Next prerenders /app, the path is known but the query string
   // suspends until the browser takes over.

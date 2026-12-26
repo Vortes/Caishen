@@ -1,6 +1,6 @@
 import styles from "./skeleton.module.css";
 
-export type SkeletonShape =
+type SkeletonShape =
   | "text"
   | "figure"
   | "avatar"

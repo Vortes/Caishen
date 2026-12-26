@@ -1,9 +1,15 @@
 "use client";
 
-import { createContext, use } from "react";
+import {
+  Children,
+  createContext,
+  isValidElement,
+  type ReactNode,
+  use,
+} from "react";
 import type { Seed } from "./palette";
 
-/** A single tooltip row — one series (cartesian/radar) or one slice (pie). */
+/** A single tooltip row — one series (bar) or one slice (pie). */
 export type TooltipItem = {
   name: string;
   label: string;
@@ -12,20 +18,31 @@ export type TooltipItem = {
   dimmed: boolean;
 };
 
-/**
- * The minimal surface shared by every chart family, so `<Legend>` and
- * `<Tooltip>` work identically whether they sit in a cartesian, bar, or polar
- * root. Each root publishes one of these alongside its family-specific context.
- */
+// Interface-typed rows lack an implicit index signature. Only the controllers
+// need to index them by the configured field names.
+export type ChartRow = object;
+
+export function partitionChartChildren(children: ReactNode) {
+  const backChildren: ReactNode[] = [];
+  const svgChildren: ReactNode[] = [];
+  const domChildren: ReactNode[] = [];
+  Children.forEach(children, (child) => {
+    // A composed chart part can declare its layer as a static property.
+    const layer =
+      isValidElement(child) && typeof child.type !== "string"
+        ? (child.type as { chartLayer?: "back" | "dom" }).chartLayer
+        : undefined;
+    if (layer === "back") backChildren.push(child);
+    else if (layer === "dom") domChildren.push(child);
+    else svgChildren.push(child);
+  });
+  return { backChildren, svgChildren, domChildren };
+}
+
 export type CommonChart = {
-  names: string[]; // legend entries — series keys (cartesian) or slice names (pie)
-  labelOf: (name: string) => string;
-  seedOf: (name: string) => Seed;
+  names: string[];
   selectedDataKey: string | null;
   selectDataKey: (key: string | null) => void;
-  /** Transient legend-hover emphasis — spotlights one series (others dim)
-   * while the pointer rests on its legend entry. Selection still wins. */
-  focusDataKey: string | null;
   setFocusDataKey: (key: string | null) => void;
   hoverIndex: number | null;
   heading: (index: number, labelKey?: string) => string | null;
@@ -41,7 +58,7 @@ export function useCommonChart() {
   const ctx = use(CommonChartContext);
   if (!ctx) {
     throw new Error(
-      "<Legend /> / <Tooltip /> must be used within a chart root.",
+      "Chart parts must be used within <BarChart /> or <PieChart />.",
     );
   }
   return ctx;

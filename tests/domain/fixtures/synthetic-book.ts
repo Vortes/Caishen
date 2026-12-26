@@ -10,14 +10,9 @@ import {
   type Transaction,
 } from "../../../src/domain/engine";
 
-// Deterministic synthetic households for engine benchmarks and equivalence
-// tests. "heavy" books are realistic and internally consistent (no positive
-// card balances, Ready to Assign stays positive), so commands against them
-// succeed. "edge" books add cross-month cases: back-dated and shuffled
-// transactions, expense months that differ from the date month, pending and
-// removed rows, card refunds, statement credits, card-to-card transfers,
-// overspending, pre-assigned future months, and every target cadence.
-export type SyntheticOptions = {
+// Benchmarks use regular monthly activity. Edge books also mix in shuffled
+// transactions, refunds, pending and removed rows, and future assignments.
+type SyntheticOptions = {
   seed: number;
   startMonth: string;
   months: number;
@@ -317,7 +312,6 @@ export function syntheticBook(options: SyntheticOptions): Book {
           status: "posted",
           kind: "income",
         });
-      // Last month's card spending is paid in full on the 20th.
       for (const [cardId, spent] of cardSpend) {
         if (spent <= 0) continue;
         const linkedId = `${userId}-${month}-pay-${cardId}`;
@@ -460,9 +454,6 @@ export function syntheticBook(options: SyntheticOptions): Book {
         }
       }
       for (let index = 0; index < options.assignmentsPerMonth; index++) {
-        // Heavy books fund every category generously so card spending is
-        // covered and each payment has a reserve; edge books scatter
-        // assignments, including releases and card payment categories.
         const categoryId = !edge
           ? spendingCategories[index % spendingCategories.length]!
           : index === 0

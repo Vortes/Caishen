@@ -1,6 +1,10 @@
-import { clerk, setupClerkTestingToken } from "@clerk/testing/playwright";
-import type { Browser, Page } from "@playwright/test";
-import { connectPartner } from "./partner-household";
+import type { Page } from "@playwright/test";
+import {
+  addJordanChecking,
+  asPartner,
+  connectPartner,
+  sharePurchase,
+} from "./partner-household";
 import { expect, shellPath, test } from "./shell-fixture";
 import { entries, openRegister, saved, transactionRow } from "./shell-controls";
 
@@ -76,45 +80,17 @@ test("one click outside an open transaction leaves it, unless it has changes", a
   await expect(startingBalance).not.toHaveAttribute("aria-current", "true");
 });
 
-// A browser of the partner's own, signed in, on a screen wide enough for
-// the Memo column.
-async function asPartner(
-  browser: Browser,
-  baseURL: string | undefined,
-  email: string,
-  journey: (partner: Page) => Promise<void>,
-) {
-  const context = await browser.newContext({
-    baseURL,
-    reducedMotion: "reduce",
-    timezoneId: "America/Los_Angeles",
-    locale: "en-US",
-    viewport: { width: 1440, height: 1000 },
-  });
-  try {
-    const partner = await context.newPage();
-    await setupClerkTestingToken({ page: partner });
-    await partner.goto(shellPath);
-    await clerk.signIn({ page: partner, emailAddress: email });
-    await expect(
-      partner.getByRole("heading", { name: "Plan", exact: true }),
-    ).toBeVisible();
-    await journey(partner);
-  } finally {
-    await context.close();
-  }
-}
+// Wide enough for the Memo column.
+const memoViewport = { width: 1440, height: 1000 };
 
 test("a shared purchase's memo is the partners' to edit, and both see it", async ({
   page,
   browser,
+  budget,
   budgets,
   baseURL,
 }) => {
   test.setTimeout(180_000);
-  const budget = await budgets.create();
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   const jordan = await connectPartner({
     page,
     browser,
@@ -124,46 +100,22 @@ test("a shared purchase's memo is the partners' to edit, and both see it", async
   });
 
   // Jordan pays for parking that's all yours, with a note on it.
-  await asPartner(browser, baseURL, jordan.email, async (partner) => {
-    await partner
-      .getByRole("button", { name: "Add account", exact: true })
-      .click();
-    const account = partner.getByRole("form", { name: "Add account" });
-    await account.getByLabel("Account name").fill("Jordan checking");
-    await account.getByLabel("Opening balance").fill("500");
-    await account
-      .getByRole("button", { name: "Add account", exact: true })
-      .click();
-    await openRegister(partner, "Jordan checking");
-    await partner
-      .getByRole("button", { name: "Add transaction", exact: true })
-      .click();
-    const form = partner.getByRole("form", {
-      name: "New transaction",
-      exact: true,
-    });
-    await partner
-      .getByRole("dialog", { name: "Date calendar", exact: true })
-      .press("Escape");
-    await form
-      .getByRole("combobox", { name: "Date", exact: true })
-      .fill(budget.date);
-    await form.getByLabel("Payee", { exact: true }).fill("Platinum Parking");
-    await form.getByLabel("Outflow", { exact: true }).fill("71");
-    await form.getByRole("button", { name: /^Share/ }).click();
-    await partner
-      .getByRole("dialog", { name: "Who this is for", exact: true })
-      .getByRole("button", {
-        name: "Share all of it with Caishen E2E",
-        exact: true,
-      })
-      .click();
-    await form
-      .getByRole("textbox", { name: "Memo", exact: true })
-      .fill("Garage on 5th");
-    await form.getByRole("button", { name: "Save", exact: true }).click();
-    await saved(partner);
-  });
+  await asPartner(
+    browser,
+    baseURL,
+    jordan.email,
+    async (partner) => {
+      await addJordanChecking(partner);
+      await sharePurchase(
+        partner,
+        budget.date,
+        "Platinum Parking",
+        "71",
+        "Garage on 5th",
+      );
+    },
+    memoViewport,
+  );
 
   // You see Jordan's note in their ledger, and add to it.
   await page.goto(shellPath);
@@ -191,11 +143,16 @@ test("a shared purchase's memo is the partners' to edit, and both see it", async
   ).toBeVisible();
   await expect(entry).toContainText("Garage on 5th, two hours");
 
-  // Jordan sees your edit on their purchase.
-  await asPartner(browser, baseURL, jordan.email, async (partner) => {
-    await openRegister(partner, "Jordan checking");
-    await expect(transactionRow(partner, "Platinum Parking")).toContainText(
-      "Garage on 5th, two hours",
-    );
-  });
+  await asPartner(
+    browser,
+    baseURL,
+    jordan.email,
+    async (partner) => {
+      await openRegister(partner, "Jordan checking");
+      await expect(transactionRow(partner, "Platinum Parking")).toContainText(
+        "Garage on 5th, two hours",
+      );
+    },
+    memoViewport,
+  );
 });

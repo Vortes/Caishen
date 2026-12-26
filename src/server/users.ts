@@ -143,7 +143,7 @@ export async function syncClerkUserEvent(
   if (!identifier.safeParse(messageId).success)
     throw new ClerkUserEventValidationError();
   const event = parseClerkUserEvent(input);
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; ; attempt++) {
     try {
       return await db.$transaction(
         async (tx) => {
@@ -227,5 +227,4 @@ export async function syncClerkUserEvent(
       throw error;
     }
   }
-  throw new Error("User synchronization could not be completed.");
 }

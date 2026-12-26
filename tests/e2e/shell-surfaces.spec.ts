@@ -46,7 +46,8 @@ test("the month picker, profile menu, and Discard confirm return focus to their 
     }),
   );
   // Escape answers Keep writing: the signed card is still there.
+  await page.getByRole("button", { name: "Turn over to sign" }).click();
   await expect(
-    page.getByRole("button", { name: "Turn over to sign" }),
-  ).toBeVisible();
+    page.getByRole("button", { name: "Send invitation" }),
+  ).toBeEnabled();
 });
