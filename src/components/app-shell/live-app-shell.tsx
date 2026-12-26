@@ -44,6 +44,7 @@ import {
 } from "~/components/sync/hooks";
 import { documentBudget } from "~/components/sync/startup";
 import {
+  browserOverviewInput,
   clientBuild,
   serverOperation,
   trpcTransport,
@@ -152,7 +153,7 @@ const BudgetSession = memo(function BudgetSession({
   const settings = useSavedSettings();
   const renewSession = useRenewSession();
   const client = useBudgetClientFor(userId, renewSession);
-  const overview = api.budget.overview.useQuery(undefined, {
+  const overview = api.budget.overview.useQuery(browserOverviewInput, {
     enabled: Boolean(userId),
     // A budget under maintenance checks back every minute, so the plan
     // returns on its own.

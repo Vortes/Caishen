@@ -382,6 +382,34 @@ void test("bank setup records Starting Balance adjustments on the link day and l
   );
 });
 
+void test("the browser can omit opening snapshots without changing the bank inbox or the full overview", async (t) => {
+  const { alice, request, ready, state, today } = await fixture(t);
+  await ready();
+  const { accountIds } = await alice.budget.setupBankAccounts(request);
+  const browser = await alice.budget.overview({ omitOpeningSnapshots: true });
+  const full = await alice.budget.overview();
+  const connection = full.connections[0]!;
+  const mappings = bankMappingsSchema.parse(connection.accountMappings);
+  assert.equal(mappings.checking!.openingSnapshot!.postedImportIds.length, 1);
+  assert.deepEqual((await state()).connections, full.connections);
+  assert.deepEqual(
+    browser.imports.map((item) => item.payee),
+    ["Pending today"],
+  );
+  assert.deepEqual(browser, {
+    ...full,
+    connections: [
+      {
+        ...connection,
+        accountMappings: {
+          checking: { accountId: accountIds[0], startDate: today },
+          card: { accountId: accountIds[1], startDate: today },
+        },
+      },
+    ],
+  });
+});
+
 void test("changes to opening history require review without counting the old purchase twice", async (t) => {
   const {
     db,

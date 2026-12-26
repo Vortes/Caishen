@@ -5,6 +5,7 @@ import { ZodError } from "zod";
 import { expect, test, vi } from "vitest";
 import { startBudget } from "~/components/sync/startup";
 import {
+  browserOverviewInput,
   clientBuild,
   serverOperation,
   trpcTransport,
@@ -183,19 +184,19 @@ test("the bank overview starts alongside the first pull and reaches the app with
     clientBuild,
     url,
     fetch,
-    overview: SuperJSON.stringify(undefined),
+    overview: SuperJSON.stringify({ omitOpeningSnapshots: true }),
   });
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
   const client = createTRPCClient<AppRouter>({
     links: appLinks({ url, fetch, startup, userId: "alex" }),
   });
-  await expect(client.budget.overview.query()).resolves.toMatchObject({
-    status: "ready",
-  });
+  await expect(
+    client.budget.overview.query(browserOverviewInput),
+  ).resolves.toMatchObject({ status: "ready" });
   const first = await trpcTransport(client).pull({ since: null, clientBuild });
   expect(first.rows.length).toBeGreaterThan(0);
   expect(fetch).toHaveBeenCalledTimes(2);
-  await client.budget.overview.query();
+  await client.budget.overview.query(browserOverviewInput);
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 
