@@ -21,6 +21,7 @@ import {
   ledgerCommandSchema,
   projectBook,
 } from "~/domain/engine";
+import { ledgerMembers } from "~/domain/shared-ledger";
 import { personalSpendingEntries } from "~/domain/spending";
 import { budgetDay } from "~/domain/user-command";
 import {
@@ -64,7 +65,10 @@ import {
   bankLinkExitSchema,
   recordBankLinkExit,
 } from "~/server/services/banks";
-import { setupBankAccountsSchema } from "~/server/services/bank-account-setup";
+import {
+  type BankMapping,
+  setupBankAccountsSchema,
+} from "~/server/services/bank-account-setup";
 
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const revision = z.number().int().nonnegative();
@@ -137,11 +141,13 @@ async function openOverview(
   const [opened, connections, partner] = await Promise.all([
     opening,
     savedBankConnections(db, userId),
-    opening.then((budget) =>
-      budget?.ledger.status === "ready"
-        ? partnerProfile(db, budget.household.workspaceId, userId)
-        : null,
-    ),
+    opening.then((budget) => {
+      if (budget?.ledger.status !== "ready") return null;
+      const members = ledgerMembers(budget.ledger.state);
+      if (members.length === 1 && members[0]?.userId === userId)
+        return { partnerFirstName: null, partnerImageUrl: null };
+      return partnerProfile(db, budget.household.workspaceId, userId);
+    }),
   ]);
   const services = integrationStatus(process.env);
   const revision = opened?.household.revision ?? 0;
@@ -173,6 +179,19 @@ async function openOverview(
   };
 }
 
+// The inbox needs the full snapshots to identify activity already covered
+// by the Starting Balance. Only trim the response after openOverview.
+function withoutOpeningSnapshots(
+  mappings: Record<string, BankMapping>,
+): Record<string, BankMapping> {
+  return Object.fromEntries(
+    Object.entries(mappings).map(([id, { openingSnapshot: _, ...mapping }]) => [
+      id,
+      mapping,
+    ]),
+  );
+}
+
 export const budgetRouter = createTRPCRouter({
   emailSubscription: publicProcedure
     .input(z.object({ token: z.string().max(2048) }))
@@ -184,14 +203,22 @@ export const budgetRouter = createTRPCRouter({
     ),
   // What the app shell shows beside the rows it syncs (ADR 0006): whether
   // the budget can be read, and the bank connections with their inbox.
-  overview: protectedProcedure.query(async ({ ctx }) => {
-    const { overview } = await openOverview(
-      ctx.db,
-      ctx.userId,
-      ctx.revision.observe,
-    );
-    return overview;
-  }),
+  overview: protectedProcedure
+    .input(z.object({ omitOpeningSnapshots: z.boolean() }).optional())
+    .query(async ({ ctx, input }) => {
+      const { overview } = await openOverview(
+        ctx.db,
+        ctx.userId,
+        ctx.revision.observe,
+      );
+      if (input?.omitOpeningSnapshots) {
+        for (const connection of overview.connections)
+          connection.accountMappings = withoutOpeningSnapshots(
+            connection.accountMappings,
+          );
+      }
+      return overview;
+    }),
 
   state: protectedProcedure
     .input(z.object({ month }))

@@ -4,7 +4,10 @@ import { Suspense } from "react";
 import { LiveAppShell, SignIn } from "~/components/app-shell/live-app-shell";
 import { ShellSkeleton } from "~/components/app-shell/shell-skeleton";
 import SuperJSON from "superjson";
-import { clientBuild } from "~/components/sync/trpc-transport";
+import {
+  browserOverviewInput,
+  clientBuild,
+} from "~/components/sync/trpc-transport";
 import { TRPCReactProvider } from "~/trpc/react";
 import {
   fixedShellPaths,
@@ -46,7 +49,7 @@ export default async function AppPage({
         <script
           id="budget-start"
           data-build={clientBuild}
-          data-overview={SuperJSON.stringify(undefined)}
+          data-overview={SuperJSON.stringify(browserOverviewInput)}
           dangerouslySetInnerHTML={{ __html: process.env.CAISHEN_BOOT! }}
         />
       )}

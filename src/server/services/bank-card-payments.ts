@@ -6,7 +6,10 @@ import {
   type SettlementCandidate,
 } from "~/lib/settlement-recognition";
 import type { StoredImport } from "~/server/integrations/transactions";
-import { bankImportEligibility } from "./bank-account-setup";
+import {
+  bankImportEligibility,
+  type OpeningIdIndex,
+} from "./bank-account-setup";
 import type { ReadConnection } from "./banks/inbox";
 
 export type ImportCandidate = SettlementCandidate & {
@@ -26,6 +29,7 @@ export function unrecordedImports(
 ): ImportCandidate[] {
   const { connection, state } = read;
   const mappings = read.importMappings ?? read.mappings;
+  const openingIds: OpeningIdIndex = new Map();
   return state.records.flatMap((record): ImportCandidate[] => {
     const mapping = mappings[record.current.providerAccountId];
     const account = budget.accounts.find(
@@ -39,7 +43,7 @@ export function unrecordedImports(
       record.matchStatus !== "confirmed" ||
       state.resolved[record.id] ||
       isRejectedSettlementImport(budget, record.providerTransactionIds) ||
-      bankImportEligibility(mapping, record) !== "eligible" ||
+      bankImportEligibility(mapping, record, openingIds) !== "eligible" ||
       budget.transactions.some(
         (transaction) =>
           !transaction.removed &&

@@ -3,7 +3,45 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { PrismaClient } from "../../src/generated/prisma/index.js";
 import { RunJournal, cleanupRun, type CleanupServices } from "../e2e/cleanup";
+import { cleanupServices } from "../e2e/cleanup-clients";
+
+void test("cleanup waits for Clerk's retry window before looking up the identity again", async (t) => {
+  const email = "cleanup+clerk_test@example.com";
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.includes("/users/count"))
+      return Response.json({ object: "total_count", total_count: 1 });
+    if (Date.now() < 2000)
+      return Response.json(
+        { errors: [{ code: "too_many_requests", message: "Rate limited" }] },
+        { status: 429, headers: { "Retry-After": "2" } },
+      );
+    return Response.json([
+      {
+        object: "user",
+        id: "user_owned",
+        email_addresses: [{ email_address: email, linked_to: [] }],
+        private_metadata: { caishenE2ERun: "this-run" },
+      },
+    ]);
+  });
+  // Clerk captures fetch when the SDK loads.
+  const { createClerkClient } = await import("@clerk/backend");
+  const auth = createClerkClient({
+    apiUrl: "https://clerk.invalid",
+    secretKey: "sk_test_fixture",
+  });
+  const services = cleanupServices(auth, new PrismaClient());
+  const [found] = await Promise.all([
+    services.findIdentity(email),
+    setImmediate().then(() => t.mock.timers.runAll()),
+  ]);
+  assert.equal(Date.now(), 2000);
+  assert.deepEqual(found, [{ id: "user_owned", email, runId: "this-run" }]);
+});
 
 void test("cleanup recovers an identity created before its response was recorded", async () => {
   const directory = await mkdtemp(join(tmpdir(), "caishen-cleanup-"));

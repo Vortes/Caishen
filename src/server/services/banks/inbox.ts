@@ -20,6 +20,7 @@ import {
 } from "../bank-import-rows";
 import {
   type bankMappingsSchema as mappingsSchema,
+  type OpeningIdIndex,
   bankImportEligibility,
   bankImportFingerprint as fingerprint,
 } from "../bank-account-setup";
@@ -309,25 +310,36 @@ export function bankAccountDetails(value: unknown) {
 }
 
 export async function bankInbox(db: Database, userId: string) {
+  return (await bankInboxSnapshot(db, userId)).items;
+}
+
+export async function bankInboxSnapshot(db: Database, userId: string) {
   await migrateBankAccounts(db, userId, { reportUnreadable: false });
   const [connections, opened] = await Promise.all([
     withBankAccountSuccessors(
       db,
       db.bankConnection.findMany({
+        omit: { encryptedToken: true },
         include: { bankAccounts: bankAccountRowsSelection },
         where: { clerkUserId: userId },
       }),
     ),
     openHousehold(db, userId),
   ]);
-  if (opened && opened.ledger.status !== "ready") throw budgetMaintenance();
+  const ledger = opened?.ledger;
+  if (ledger && ledger.status !== "ready") throw budgetMaintenance();
   const imports = opened
     ? readImportStates(opened.household.rows, userId)
     : new Map<string, never>();
-  return bankInboxItems(
-    connections.map((connection) => readBankConnection(connection, imports)),
-    opened?.ledger.status === "ready" ? opened.ledger.budget : undefined,
-  );
+  return {
+    budget: ledger?.budget,
+    items: bankInboxItems(
+      connections.map((connection) => readBankConnection(connection, imports)),
+      ledger?.budget,
+    ),
+    // Freshness includes unreadable and terminal connections, even without items.
+    syncTimes: connections.map(({ lastSyncedAt }) => lastSyncedAt),
+  };
 }
 
 // Bank activity waiting for review, from connections that could be read.
@@ -344,6 +356,7 @@ export function bankInboxItems(
   const cardPayments = budget
     ? pendingCardPayments(connections, budget)
     : new Map<string, string>();
+  const openingIds: OpeningIdIndex = new Map();
   const items = connections.flatMap((read) => {
     if (read.status === "maintenance") return [];
     const { connection, state } = read;
@@ -352,7 +365,7 @@ export function bankInboxItems(
       .filter((record) => {
         const mapping = mappings[record.current.providerAccountId];
         if (!mapping) return false;
-        const eligibility = bankImportEligibility(mapping, record);
+        const eligibility = bankImportEligibility(mapping, record, openingIds);
         const resolution = state.resolved[record.id];
         return (
           ["eligible", "opening_snapshot_changed"].includes(eligibility) &&
@@ -389,7 +402,7 @@ export function bankInboxItems(
           ? "loan_activity"
           : !mapping
             ? "unmapped"
-            : bankImportEligibility(mapping, record);
+            : bankImportEligibility(mapping, record, openingIds);
         return {
           ...category,
           categoryId,
