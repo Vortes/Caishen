@@ -160,7 +160,6 @@ export function Onboarding({
     if (user && input.yourName !== (user.fullName ?? ""))
       await user.update({ firstName, lastName: rest.join(" ") });
     const start = currentMonth(input.timezone);
-    const current = await utils.client.budget.state.query({ month: start });
     // Accepting joins the sender's household, so it needs the budget made
     // with it; the server makes it unless an earlier try already did.
     if (invitation) {
@@ -174,13 +173,16 @@ export function Onboarding({
       window.sessionStorage.removeItem(invitationKey);
       // The link is spent; a reload carries on with the setup.
       window.history.replaceState(null, "", "/welcome");
-    } else if (!current.view)
-      await create.mutateAsync({
-        name: input.name,
-        timezone: input.timezone,
-        emailEnabled: input.emailEnabled,
-        month: start,
-      });
+    } else {
+      const current = await utils.client.budget.state.query({ month: start });
+      if (!current.view)
+        await create.mutateAsync({
+          name: input.name,
+          timezone: input.timezone,
+          emailEnabled: input.emailEnabled,
+          month: start,
+        });
+    }
     window.sessionStorage.setItem(stageKey, "categories");
     setMonth(start);
     await refresh();
