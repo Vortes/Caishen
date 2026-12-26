@@ -310,25 +310,36 @@ export function bankAccountDetails(value: unknown) {
 }
 
 export async function bankInbox(db: Database, userId: string) {
+  return (await bankInboxSnapshot(db, userId)).items;
+}
+
+export async function bankInboxSnapshot(db: Database, userId: string) {
   await migrateBankAccounts(db, userId, { reportUnreadable: false });
   const [connections, opened] = await Promise.all([
     withBankAccountSuccessors(
       db,
       db.bankConnection.findMany({
+        omit: { encryptedToken: true },
         include: { bankAccounts: bankAccountRowsSelection },
         where: { clerkUserId: userId },
       }),
     ),
     openHousehold(db, userId),
   ]);
-  if (opened && opened.ledger.status !== "ready") throw budgetMaintenance();
+  const ledger = opened?.ledger;
+  if (ledger && ledger.status !== "ready") throw budgetMaintenance();
   const imports = opened
     ? readImportStates(opened.household.rows, userId)
     : new Map<string, never>();
-  return bankInboxItems(
-    connections.map((connection) => readBankConnection(connection, imports)),
-    opened?.ledger.status === "ready" ? opened.ledger.budget : undefined,
-  );
+  return {
+    budget: ledger?.budget,
+    items: bankInboxItems(
+      connections.map((connection) => readBankConnection(connection, imports)),
+      ledger?.budget,
+    ),
+    // Freshness includes unreadable and terminal connections, even without items.
+    syncTimes: connections.map(({ lastSyncedAt }) => lastSyncedAt),
+  };
 }
 
 // Bank activity waiting for review, from connections that could be read.

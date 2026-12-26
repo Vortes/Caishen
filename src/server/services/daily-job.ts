@@ -6,8 +6,9 @@ import {
   createResendClient,
   dailyReviewSchedule,
 } from "~/server/integrations/daily-review";
-import { bankInbox, syncBanks } from "./banks";
+import { syncBanks } from "./banks";
 import type { BankUpdateOutcome } from "./banks/imports";
+import { bankInboxSnapshot } from "./banks/inbox";
 import { purgeBankProviderEvents } from "./bank-provider-events";
 import {
   cancelScheduledDailyReviews,
@@ -39,7 +40,7 @@ async function readBudget(
 
 interface DailyJobDependencies {
   syncBanks: typeof syncBanks;
-  bankInbox: typeof bankInbox;
+  bankInboxSnapshot: typeof bankInboxSnapshot;
   readBudget: typeof readBudget;
   verifiedEmail: (userId: string) => Promise<string>;
   send: (payload: DailyDeliveryPayload) => Promise<{ id: string }>;
@@ -52,7 +53,7 @@ interface DailyJobDependencies {
 
 const defaultDependencies: DailyJobDependencies = {
   syncBanks,
-  bankInbox,
+  bankInboxSnapshot,
   readBudget,
   cancel: cancelScheduledDailyReviews,
   async verifiedEmail(userId) {
@@ -83,33 +84,21 @@ async function preparePayload(
   now: Date,
   dependencies: DailyJobDependencies,
 ): Promise<DailyDeliveryPayload> {
-  const [email, imports, freshness, read] = await Promise.all([
+  const [email, { budget, items, syncTimes }] = await Promise.all([
     dependencies.verifiedEmail(userId),
-    dependencies.bankInbox(db, userId),
-    db.bankConnection.findMany({
-      where: { clerkUserId: userId },
-      select: { lastSyncedAt: true },
-    }),
-    dependencies.readBudget(db, userId),
+    dependencies.bankInboxSnapshot(db, userId),
   ]);
-  if (!read) throw new Error("The personal budget is no longer available.");
-  const { budget } = read;
+  if (!budget) throw new Error("The personal budget is no longer available.");
   if (!budget.settings.emailEnabled)
     throw new Error("Daily email has been disabled.");
   const inboxCount =
     budget.transactions.filter(
       (transaction) => !transaction.removed && !transaction.reviewed,
-    ).length + imports.filter(bankImportNeedsReview).length;
-  const allUpdated =
-    freshness.length > 0 &&
-    freshness.every((connection) => connection.lastSyncedAt);
-  const oldestSync = allUpdated
-    ? new Date(
-        Math.min(
-          ...freshness.map((connection) => connection.lastSyncedAt!.getTime()),
-        ),
-      )
-    : null;
+    ).length + items.filter(bankImportNeedsReview).length;
+  const oldestSync =
+    syncTimes.length > 0 && syncTimes.every((time) => time !== null)
+      ? syncTimes.reduce((oldest, time) => (time < oldest ? time : oldest))
+      : null;
   const unsubscribe = new URL("/email/unsubscribe", process.env.APP_BASE_URL);
   unsubscribe.searchParams.set("token", emailPreferenceToken(userId));
   return dailyDeliveryPayloadSchema.parse({
