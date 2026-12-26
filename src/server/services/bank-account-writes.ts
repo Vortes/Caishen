@@ -16,14 +16,20 @@ export async function writeProviderAccounts(
   await lockBankConnections(tx, userId, [connectionId]);
   const previous = await tx.bankAccount.findMany({ where: { connectionId } });
   const reported = new Set(accounts.map((account) => account.accountId));
-  await tx.bankAccount.updateMany({
-    where: {
-      connectionId,
-      status: "shared",
-      providerAccountId: { notIn: [...reported] },
-    },
-    data: { status: "unavailable", historyComplete: false },
-  });
+  if (
+    previous.some(
+      (row) => row.status === "shared" && !reported.has(row.providerAccountId),
+    )
+  ) {
+    await tx.bankAccount.updateMany({
+      where: {
+        connectionId,
+        status: "shared",
+        providerAccountId: { notIn: [...reported] },
+      },
+      data: { status: "unavailable", historyComplete: false },
+    });
+  }
   for (const account of accounts) {
     const old = previous.find(
       (row) => row.providerAccountId === account.accountId,
