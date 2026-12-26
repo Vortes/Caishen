@@ -65,7 +65,7 @@ export async function withTestPostgres<Result>(
         throw new Error("Postgres exited before it accepted connections.");
       throw error;
     }
-    await promisify(execFile)("npx", ["prisma", "migrate", "deploy"], {
+    await promisify(execFile)(process.execPath, ["--run", "db:migrate"], {
       env: {
         ...process.env,
         DATABASE_URL: databaseUrl,
