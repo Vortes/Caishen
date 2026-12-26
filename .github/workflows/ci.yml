@@ -70,12 +70,12 @@ jobs:
         # Give each spec that renders the invitation in software its own
         # runner. Otherwise they start late and contend for the same CPUs.
         suite:
+          - bank
           - shell 1/2
           - shell 2/2
           - partner 1/2
           - partner 2/2
           - memo
-          - bank
           - bank settlement
     # For the same reason, a run in progress finishes before the next starts.
     concurrency:
@@ -100,6 +100,9 @@ jobs:
       - name: E2E tests
         env:
           SUITE: ${{ matrix.suite }}
+          # The first runner (short bank suite) checks Next's generated types.
+          # The separate Type check job still checks the whole source tree.
+          E2E_BUILD: ${{ strategy.job-index == 0 && 'check-types' || 'compile' }}
         run: |
           # Each exclusion is also an inclusion, so new specs run by default.
           partners='shell-partner-.*\.spec\.ts'

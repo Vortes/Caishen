@@ -24,9 +24,18 @@ async function budgetScript() {
 
 /** @param {string} phase @returns {Promise<import("next").NextConfig>} */
 export default async function config(phase) {
+  const ciBrowserBuild =
+    process.env.GITHUB_ACTIONS === "true" &&
+    process.env.NEXT_DIST_DIR === ".next/cache/e2e-build";
   return {
     devIndicators: false,
     distDir: process.env.NEXT_DIST_DIR ?? ".next",
+    typescript: {
+      ignoreBuildErrors: ciBrowserBuild && process.env.E2E_BUILD === "compile",
+    },
+    experimental: {
+      parallelServerBuildTraces: ciBrowserBuild,
+    },
     env: {
       CAISHEN_BOOT:
         phase === PHASE_PRODUCTION_BUILD || phase === PHASE_DEVELOPMENT_SERVER
