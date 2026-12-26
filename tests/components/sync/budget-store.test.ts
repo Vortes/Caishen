@@ -260,6 +260,45 @@ describe("BudgetStore", () => {
     expect(store.month(month)).toEqual(serverMonth(server));
   });
 
+  test("skips catch-up only when every cursor page confirms the revision", async () => {
+    async function pullsFrom(version: "old" | "mixed" | "current") {
+      const server = new FakeServer(household());
+      server.pageSize = 4;
+      const connection = new FakeConnection(server, "alex");
+      const client = createBudgetClient({
+        userId: "alex",
+        clientBuild,
+        transport: {
+          execute: connection.execute,
+          async pull(input) {
+            const page = await connection.pull(input);
+            // During a rollout only the first continuation hits an old server.
+            if (
+              version === "old" ||
+              (version === "mixed" && server.pulls.length === 2)
+            )
+              delete page.atCurrentRevision;
+            return page;
+          },
+        },
+      });
+      await client.ready;
+      expect(client.store.month(month)).toEqual(serverMonth(server));
+      client.dispose();
+      const requests = server.pulls.map(({ input }) => input);
+      expect(requests.filter((input) => input.cursor).length).toBeGreaterThan(
+        1,
+      );
+      return requests
+        .filter((input) => !input.cursor)
+        .map((input) => input.since);
+    }
+
+    expect(await pullsFrom("old")).toEqual([null, 0]);
+    expect(await pullsFrom("mixed")).toEqual([null, 0]);
+    expect(await pullsFrom("current")).toEqual([null]);
+  });
+
   test("pulls in pages and starts over when the server resets it", async () => {
     const { client, store, server } = setup();
     server.pageSize = 4;
