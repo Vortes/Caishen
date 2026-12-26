@@ -135,8 +135,14 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx prisma generate
-      - name: Install Chrome
-        run: npx playwright install --with-deps chrome
+      - name: Use the runner's Chrome when Playwright can launch it
+        run: |
+          node --input-type=module -e '
+            import { chromium } from "@playwright/test";
+            const browser = await chromium.launch({ channel: "chrome" });
+            console.log("Using Chrome", browser.version());
+            await browser.close();
+          ' || npx playwright install --with-deps chrome
       - name: E2E tests
         env:
           CAISHEN_E2E_PREBUILT: "1"
