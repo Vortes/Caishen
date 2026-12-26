@@ -1,7 +1,7 @@
 "use client";
 
 import { UsersIcon } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isFullShare } from "~/domain/counterparty";
 import {
   shareForAmount,
@@ -37,18 +37,12 @@ export function ShareSelection({
   const [categoryId, setCategoryId] = useState("");
   const [error, setError] = useState("");
   useEffect(() => (open ? holdOpen() : undefined), [open, holdOpen]);
-  const { transactions } = entry.view.budget;
-  const splitIds = useMemo(
-    () =>
-      new Set(
-        transactions
-          .filter((item) => item.lines?.length)
-          .map((item) => item.id),
-      ),
-    [transactions],
-  );
   const eligible = selected.filter(
-    (row) => row.actions.share === "edit" && !splitIds.has(row.id),
+    (row) =>
+      row.actions.share === "edit" &&
+      !entry.view.budget.transactions.some(
+        (item) => item.id === row.id && Boolean(item.lines?.length),
+      ),
   );
   const options = entry.view.categories
     .filter(
@@ -91,8 +85,9 @@ export function ShareSelection({
     );
     onCheck(result.queuedIds, false);
     if (result.error) {
-      const queued = new Set(result.queuedIds);
-      setTargets((rows) => rows.filter((row) => !queued.has(row.id)));
+      setTargets((rows) =>
+        rows.filter((row) => !result.queuedIds.includes(row.id)),
+      );
       setError(result.error);
     } else setOpen(false);
   };

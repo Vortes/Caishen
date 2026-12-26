@@ -62,17 +62,15 @@ export function useReviewSelection({
   onCheck: (ids: string[], value: boolean) => void;
 }) {
   const idle = useBudgetSelector(saved);
-  const checkedIds = new Set(checked);
-  const selected = checkedIds.size
-    ? rows.filter((item) => item.actions.select && checkedIds.has(item.id))
-    : [];
+  const selectable = rows.filter((item) => item.actions.select);
+  const showing = new Set(selectable.map((item) => item.id));
+  const stale = checked.filter((id) => !showing.has(id));
   useEffect(() => {
-    if (!idle || !checked.length) return;
-    const showing = new Set(selected.map((item) => item.id));
-    const stale = checked.filter((id) => !showing.has(id));
-    if (stale.length) onCheck(stale, false);
+    if (idle && stale.length) onCheck(stale, false);
   });
+  const selected = selectable.filter((item) => checked.includes(item.id));
   return {
+    selectable,
     selected,
     actions: transactionSelectionActions(selected),
   };
