@@ -1,8 +1,8 @@
 import { CanvasTexture, SRGBColorSpace } from "three";
 import { firstName, type WashiId } from "~/domain/invitation";
-import { inviteConfig, palette } from "./config";
+import { palette } from "./config";
 import { CARD } from "./geometry";
-import { strokeSegments, wetness, type Stroke } from "./ink";
+import { inkPools, strokeSegments, wetness, type Stroke } from "./ink";
 
 // One invitation: who sent it, their signature on their half of the card
 // (signed before folding, so dry), and the washi it's folded from.
@@ -81,18 +81,17 @@ export function printTexture(
   context.scale(RESOLUTION, RESOLUTION);
   context.translate(CARD.width / 2, CARD.height / 2);
 
+  context.textAlign = "left";
   const text = (
     value: string,
     x: number,
     y: number,
     font: string,
     spacing = 0,
-    align: CanvasTextAlign = "center",
     alpha = 1,
   ) => {
     context.font = font;
     context.letterSpacing = `${spacing}px`;
-    context.textAlign = align;
     context.fillStyle = palette.printed;
     context.globalAlpha = alpha;
     context.fillText(value, x, y);
@@ -104,8 +103,6 @@ export function printTexture(
     INVITE.left,
     INVITE.name.y,
     `italic ${nameSize(invitation.from)}px ${serif}`,
-    0,
-    "left",
   );
   INVITE.sentence.lines.forEach((line, index) =>
     text(
@@ -113,8 +110,6 @@ export function printTexture(
       INVITE.left,
       INVITE.sentence.y + index * INVITE.sentence.leading,
       `italic ${SENTENCE_SIZE}px ${serif}`,
-      0,
-      "left",
     ),
   );
 
@@ -133,18 +128,9 @@ export function printTexture(
     [fromLabel, INVITE.rule.from.x1],
     [toLabel, INVITE.rule.to.x1],
   ] as const)
-    text(
-      label.toUpperCase(),
-      x,
-      INVITE.labels.y,
-      meta,
-      1.6,
-      "left",
-      META_ALPHA,
-    );
+    text(label.toUpperCase(), x, INVITE.labels.y, meta, 1.6, META_ALPHA);
 
   context.lineCap = "round";
-  const pool = inviteConfig.ink.thick * 0.42 * inviteConfig.ink.pool;
   for (const stroke of [...invitation.signature, ...strokes]) {
     const ink = palette.ink(wetness(stroke, now));
     context.strokeStyle = ink;
@@ -156,11 +142,9 @@ export function printTexture(
       context.lineTo(segment.x2, segment.y2);
       context.stroke();
     }
-    const ends = [stroke.points[0], stroke.points[stroke.points.length - 1]];
-    for (const end of ends) {
-      if (!end || pool <= 0) continue;
+    for (const { x, y, radius } of inkPools(stroke)) {
       context.beginPath();
-      context.arc(end.x, end.y, pool + 0.4, 0, Math.PI * 2);
+      context.arc(x, y, radius, 0, Math.PI * 2);
       context.fill();
     }
   }

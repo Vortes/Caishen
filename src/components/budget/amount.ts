@@ -49,8 +49,7 @@ export function readAmount(text: string): AmountReading {
     const exponent = unary();
     if (exponent.d !== 1n) fail("Use a whole number after ^.");
     const times = exponent.n < 0n ? -exponent.n : exponent.n;
-    // A power too big to work out exactly can't come back to a safe amount
-    // of cents; it stops here rather than hang the page.
+    // Bound the work of exact exponentiation so it cannot hang the page.
     const bits = BigInt(Math.max(bitLength(base.n), bitLength(base.d)));
     if (bits > 1n && bits * times > 100_000n) fail(tooLarge);
     const raised = { n: base.n ** times, d: base.d ** times };

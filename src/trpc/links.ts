@@ -13,6 +13,7 @@ import type { AppRouter } from "~/server/api/root";
 import {
   CLIENT_FORMAT,
   CLIENT_FORMAT_HEADER,
+  REVISION_HEADER,
   VIEWER_HEADER,
 } from "~/domain/client-format";
 
@@ -21,8 +22,6 @@ import {
 // call's own. Other writes are batched without streaming, so their answers
 // still carry the header; queries are batched and streamed, which sends
 // headers before any procedure ran, so they carry none.
-
-const REVISION_HEADER = "x-caishen-revision";
 
 /** Every household revision a response reported, for the budget client. */
 export const serverRevisions = new RevisionSignal();
@@ -39,8 +38,7 @@ function reportRevision(meta: unknown) {
 // from changes this browser hasn't pulled yet. A pull's own answer is left
 // out: the pull brings what it reports, and a failed one is retried on its
 // own schedule, never again at once. The overview starts alongside the
-// pull and used to be streamed without a revision. Keep it from triggering
-// a second pull while the first is in flight.
+// initial pull and must not trigger a second pull while it is in flight.
 const revisionLink: TRPCLink<AppRouter> =
   () =>
   ({ next, op }) =>

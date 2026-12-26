@@ -218,12 +218,4 @@ export function openingSnapshot(
   };
 }
 
-export function bankSetupDate(zone: string, at: Date = new Date()): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: zone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(at);
-  return `${parts.find((p) => p.type === "year")!.value}-${parts.find((p) => p.type === "month")!.value}-${parts.find((p) => p.type === "day")!.value}`;
-}
+export { budgetDay as bankSetupDate } from "~/domain/calendar-date";

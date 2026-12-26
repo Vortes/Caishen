@@ -1,0 +1,19 @@
+[
+  {
+    "kind": "quarantined_transaction",
+    "logicalTransactionId": "plaid-quarantine:connection-alice:foreign",
+    "candidateIds": [],
+    "message": "Not imported: this CAD 12.50 outflow isn't in US dollars, and budgets use US dollars only. If it affects your budget, record it yourself in dollars, then dismiss it.",
+    "transaction": {
+      "providerAccountId": "provider-checking",
+      "providerTransactionId": "foreign",
+      "reason": "unsupported_currency",
+      "pending": false,
+      "date": "2026-10-19",
+      "name": "Canadian fuel",
+      "amount": 12.5,
+      "currency": "CAD"
+    },
+    "receivedOn": "2026-10-20"
+  }
+]

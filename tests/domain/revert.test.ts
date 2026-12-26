@@ -52,8 +52,8 @@ for (const [index, step] of corpus.steps.entries()) {
   stored = rowsAfter;
 }
 const final = stored;
-const find = (type: string, nth = 0) =>
-  written.filter((step) => step.command.type === type)[nth]!;
+const find = (type: Command["type"]) =>
+  written.find((step) => step.command.type === type)!;
 const revertOf = (step: CorpusStep, id = `undo-${step.command.id}`) => ({
   type: "revert" as const,
   id,
@@ -77,9 +77,14 @@ void test("applying each stamped change set to stored rows rebuilds every book",
       sameBook(rowsToBook(rowsIn(step.rowsAfter)), step.after),
       `${step.command.type} (${step.command.id})`,
     );
-  assert.ok(
-    find("account.add").stamped.before.every((item) => item.revision === 0),
-  );
+  const created = find("account.add").stamped;
+  assert.ok(created.before.length > 0);
+  assert.ok(created.before.every((item) => item.revision === 0));
+  const rename = find("category.rename");
+  const previous = rename.rowsBefore.get("category")!.get("jordan/household")!;
+  assert.ok(previous.revision > 0);
+  assert.equal(rename.stamped.before[0]!.revision, previous.revision);
+  assert.equal(rename.stamped.after[0]!.revision, written.indexOf(rename) + 1);
 });
 
 void test("every command can be undone right away and redone", () => {
@@ -136,10 +141,8 @@ void test("an undo is refused when a row it restores changed since, including by
   // Nothing has touched the expected income since it was set.
   const income = find("income.expect");
   const undone = executeRevert(final, revertOf(income), income.stamped);
-  assert.equal(
-    (undone.book as Book).budgets.alex!.expectedIncome["2026-02"],
-    undefined,
-  );
+  assert.ok("budgets" in undone.book);
+  assert.equal(undone.book.budgets.alex!.expectedIncome["2026-02"], undefined);
 });
 
 void test("an undo is refused when later changes depend on what it removes", () => {
@@ -204,19 +207,23 @@ void test("a partner's browser undoes on its own rows like the server", () => {
 
 void test("a browser receives only its own rows of a change set", () => {
   const shared = find("partner.settle").stamped;
-  const ids = (changeSet: ChangeSet) => changeSet.after.map((row) => row.id);
-  const partnerRow = shared.after.find((row) => rowOwner(row) === "jordan")!;
-  assert.ok(partnerRow);
-  const alex = changeSetVisibleTo(shared, "alex");
-  assert.ok(!ids(alex).includes(partnerRow.id));
-  assert.deepStrictEqual(
-    alex.before.map((row) => row.id),
-    ids(alex),
-  );
-  assert.ok(ids(changeSetVisibleTo(shared, "jordan")).includes(partnerRow.id));
+  for (const viewer of ["alex", "jordan"]) {
+    const visible = changeSetVisibleTo(shared, viewer);
+    const leg = `${viewer}/market-settlement:${viewer}:leg`;
+    for (const rows of [visible.before, visible.after]) {
+      assert.deepEqual(
+        rows.map(({ table, id }) => [table, id]),
+        [
+          ["transaction", leg],
+          ["transactionHistory", `${leg}/0`],
+          ["partnerSettlement", "market-settlement"],
+        ],
+      );
+    }
+  }
 });
 
-void test("the server executes revert alongside the engine's commands", () => {
+void test("the ledger schema accepts engine and revert commands and requires a revert target", () => {
   assert.deepStrictEqual(
     ledgerCommandSchema.parse({
       type: "revert",
@@ -299,17 +306,21 @@ void test("undoing two changes to the same row one after the other restores each
 });
 
 void test("composed change sets keep each row's first prior content and last content", () => {
-  const household = addMember(
+  const household = executeWithChanges(
     createBook("alex", "Alex", "2026-09"),
-    "jordan",
-    "Jordan",
-    "2026-09",
-  );
+    "alex",
+    {
+      type: "category.add",
+      id: "add",
+      categoryId: "food",
+      name: "Food",
+    },
+  ).book;
   const first = executeWithChanges(household, "alex", {
-    type: "category.add",
-    id: "add",
+    type: "category.rename",
     categoryId: "food",
-    name: "Food",
+    id: "rename",
+    name: "Groceries",
   });
   const second = executeWithChanges(first.book, "alex", {
     type: "income.expect",
@@ -323,23 +334,26 @@ void test("composed change sets keep each row's first prior content and last con
     month: "2026-10",
     amount: null,
   });
+  const last = executeWithChanges(third.book, "alex", {
+    type: "category.rename",
+    categoryId: "food",
+    id: "rename-again",
+    name: "Market",
+  });
   const composed = composeChangeSets("batch", [
     first.changeSet,
     second.changeSet,
     third.changeSet,
+    last.changeSet,
   ]);
   assert.equal(composed.operationId, "batch");
-  // The income was added and cleared again, so it is left out.
-  assert.deepStrictEqual(
-    composed.after.map((row) => `${row.table} ${row.id}`),
-    first.changeSet.after.map((row) => `${row.table} ${row.id}`),
-  );
-  assert.deepStrictEqual(composed.before, first.changeSet.before);
+  assert.deepEqual(composed.before, first.changeSet.before);
+  assert.deepEqual(composed.after, last.changeSet.after);
   const rows = toRowSet(bookToRows(household));
   assert.ok(
     sameJson(
       rowsToBook(rowsIn(applyChangeSet(rows, composed))),
-      storedBook(third.book),
+      storedBook(last.book),
     ),
   );
 });
@@ -348,5 +362,15 @@ void test("only a change set confined to the actor's own budget can be re-run on
   const own = find("income.expect").stamped;
   assert.ok(changesOnlyBudgetOf(own, "alex"));
   assert.ok(!changesOnlyBudgetOf(own, "jordan"));
+  for (const actor of ["alex", "jordan"]) {
+    assert.equal(
+      changesOnlyBudgetOf(find("partner.settle").stamped, actor),
+      false,
+    );
+    assert.equal(
+      changesOnlyBudgetOf(find("partner.request").stamped, actor),
+      false,
+    );
+  }
   assert.equal(rowOwner({ table: "member", id: rowKey("alex") }), null);
 });

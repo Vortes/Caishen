@@ -18,8 +18,7 @@ export default clerkMiddleware(async (auth, request) => {
     response.headers.set("Cache-Control", "private, no-store");
     return response;
   }
-  // Home screen launches start at /. Redirect a signed-in member before
-  // Next starts the welcome page, preserving the entire query string.
+  // Older home screen installs still open /, sometimes with a query string.
   if (path === "/" && (await auth()).userId) {
     const plan = request.nextUrl.clone();
     plan.pathname = SHELL_PATH;

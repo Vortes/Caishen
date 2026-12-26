@@ -24,6 +24,7 @@ test("failed budget creation keeps the entered details and does not advance to c
   expect((await screen.findByRole("alert")).textContent).toContain(
     "Couldn’t create your budget",
   );
+  expect(screen.getByLabelText("Your name")).toHaveProperty("value", "Mei");
   expect(screen.getByLabelText<HTMLInputElement>("Budget name").value).toBe(
     "My home",
   );

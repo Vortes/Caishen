@@ -3,9 +3,16 @@ import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { budgetDay } from "../../src/domain/user-command";
+import { budgetDay } from "../../src/domain/calendar-date";
 import { PrismaClient } from "../../src/generated/prisma";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
+import {
+  applyTransactionSync,
+  normalizePlaidTransaction,
+} from "../../src/server/integrations/transactions";
+import { jsonValue } from "../../src/server/services/safety";
+import { createBankConnection } from "./fixtures";
+import { plaidTransaction } from "./plaid-fake";
 import { createCaishenMcpServer } from "../../src/server/mcp/tools";
 
 assertDevelopmentDatabase(process.env);
@@ -21,11 +28,8 @@ test.after(async () => {
 });
 
 // A connected assistant, speaking MCP to the server as one Caishen user.
-async function assistant(
-  t: TestContext,
-  access: "read" | "change",
-  userId = `test-mcp-${randomUUID()}`,
-) {
+async function assistant(t: TestContext, access: "read" | "change") {
+  const userId = `test-mcp-${randomUUID()}`;
   users.push(userId);
   const server = createCaishenMcpServer({
     userId,
@@ -154,7 +158,16 @@ void test("an assistant sets up a budget, records a purchase, reads it back, and
   assert.deepEqual((await listed()).transactions, []);
 });
 
-void test("a bank inbox item is recorded as a transaction and as nothing else", async (t) => {
+const bankPurchase = {
+  type: "transaction.upsert",
+  transactionId: "from-bank",
+  accountId: "checking",
+  date: "2026-10-12",
+  amount: -2_500,
+  payee: "Corner Market",
+};
+
+void test("bank item resolution accepts a transaction for lookup and refuses a budgeting command", async (t) => {
   const writer = await assistant(t, "change");
   await writer.ask("setup_budget", {
     name: "Sam",
@@ -170,14 +183,7 @@ void test("a bank inbox item is recorded as a transaction and as nothing else", 
   assert.match(
     await writer.refusal("resolve_bank_item", {
       ...item,
-      command: {
-        type: "transaction.upsert",
-        transactionId: "from-bank",
-        accountId: "checking",
-        date: "2026-10-12",
-        amount: -2_500,
-        payee: "Corner Market",
-      },
+      command: bankPurchase,
     }),
     /^NOT_FOUND$/,
   );
@@ -192,5 +198,80 @@ void test("a bank inbox item is recorded as a transaction and as nothing else", 
       },
     }),
     /Input validation error/,
+  );
+});
+
+void test("recording a bank inbox item creates one transaction and clears the inbox", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: new Date("2026-10-18T12:00:00Z"),
+  });
+  const writer = await assistant(t, "change");
+  await writer.ask("setup_budget", {
+    name: "Sam",
+    timezone: "America/Los_Angeles",
+  });
+  await writer.ask("change_budget", {
+    command: {
+      type: "account.add",
+      accountId: "checking",
+      name: "Checking",
+      kind: "cash",
+      openingBalance: 100_000,
+    },
+  });
+  const connectionId = randomUUID();
+  const fact = normalizePlaidTransaction(
+    plaidTransaction({
+      transaction_id: "coffee",
+      account_id: "bank-checking",
+      date: "2026-10-12",
+      amount: 25,
+      name: "Corner Market",
+    }),
+  );
+  const { records } = applyTransactionSync(
+    [],
+    { added: [fact], modified: [], removed: [] },
+    connectionId,
+  );
+  t.after(async () => {
+    await db.bankConnection.deleteMany({ where: { id: connectionId } });
+  });
+  await createBankConnection(db, {
+    data: {
+      id: connectionId,
+      clerkUserId: writer.userId,
+      itemId: randomUUID(),
+      encryptedToken: "unused",
+      imports: jsonValue({ records }),
+      accountMappings: {
+        "bank-checking": { accountId: "checking", startDate: "2026-10-02" },
+      },
+    },
+  });
+  const { inbox } = await writer.ask<{
+    inbox: { connectionId: string; logicalId: string; fingerprint: string }[];
+  }>("get_banks");
+  assert.equal(inbox.length, 1);
+  const item = inbox[0]!;
+  assert.equal(item.connectionId, connectionId);
+  await writer.ask("resolve_bank_item", {
+    connectionId: item.connectionId,
+    logicalId: item.logicalId,
+    fingerprint: item.fingerprint,
+    command: bankPurchase,
+  });
+  assert.deepEqual((await writer.ask("get_banks")).inbox, []);
+  const listed = await writer.ask<{
+    transactions: { id: string; amount: number; providerId: string }[];
+  }>("list_transactions", { payee: "Corner Market" });
+  assert.deepEqual(
+    listed.transactions.map(({ id, amount, providerId }) => [
+      id,
+      amount,
+      providerId,
+    ]),
+    [["from-bank", -2_500, "coffee"]],
   );
 });

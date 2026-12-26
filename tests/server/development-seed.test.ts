@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { neon, child as worktreeChild } from "./neon-fixture";
 import { bookSchema, projectBook } from "../../src/domain/engine";
 import {
   assertDevelopmentSeedEnvironment,
@@ -92,8 +93,12 @@ void test("the development budget includes a snoozed target", () => {
 
 void test("the development budget includes fixed and variable-rate loans", () => {
   const { primary } = seedFixture();
-  assert.ok(primary.budget.loans.some((loan) => loan.rates.length === 1));
-  assert.ok(primary.budget.loans.some((loan) => loan.rates.length > 1));
+  const student = primary.budget.loans.find((loan) => loan.id === "student")!;
+  assert.equal(student.variable, true);
+  assert.ok(student.rates.length > 1);
+  const personal = primary.budget.loans.find((loan) => loan.id === "personal")!;
+  assert.equal(personal.variable, false);
+  assert.equal(personal.rates.length, 1);
 });
 
 void test("the development budget retains correction, merge and removal history", () => {
@@ -129,18 +134,22 @@ void test("the development budget has no purchases waiting for category approval
 
 void test("the development budget includes pending income and agent categorization", () => {
   const { primary } = seedFixture();
-  assert.ok(
-    primary.budget.transactions.some(
-      (transaction) =>
-        transaction.amount > 0 && transaction.status === "pending",
-    ),
-  );
-  assert.ok(
-    primary.audit.some(
-      (entry) =>
-        entry.type === "transaction.upsert" && entry.source === "agent",
-    ),
-  );
+  const payroll = primary.budget.transactions.find(
+    (item) => item.id === "pending-payroll",
+  )!;
+  assert.equal(payroll.status, "pending");
+  assert.equal(payroll.kind, "income");
+  assert.equal(payroll.amount, 325_000);
+  const purchase = primary.budget.transactions.find(
+    (item) => item.id === "review-groceries",
+  )!;
+  assert.equal(purchase.kind, "purchase");
+  assert.equal(purchase.categoryId, "groceries");
+  const creation = primary.audit.find(
+    (entry) => entry.id === purchase.history[0]!.operationId,
+  )!;
+  assert.equal(creation.type, "transaction.upsert");
+  assert.equal(creation.source, "agent");
 });
 
 void test("the development budget keeps unrelated partner purchases private", () => {
@@ -154,11 +163,20 @@ void test("the development budget keeps unrelated partner purchases private", ()
 });
 
 void test("the development budget carries savings forward without carrying cash overspending", () => {
-  const { seed } = seedFixture();
+  const { seed, primary } = seedFixture();
+  const savings = primary.categories.find(
+    (category) => category.id === "emergency",
+  )!.available;
+  assert.ok(savings > 0);
+  const health = primary.categories.find(
+    (category) => category.id === "health",
+  )!;
+  assert.ok(health.available < 0 && health.cashOverspending > 0);
   const nextMonth = projectBook(seed.book, "alex", "2026-11");
-  assert.ok(
+  assert.equal(
     nextMonth.categories.find((category) => category.id === "emergency")!
-      .available > 0,
+      .available,
+    savings,
   );
   assert.equal(
     nextMonth.categories.find((category) => category.id === "health")!
@@ -200,12 +218,6 @@ void test("seed dates work at month/year boundaries and never create future acti
 });
 
 void test("seeding rejects production, lookalike endpoints, and live auth keys", () => {
-  const neon = {
-    NEON_PROJECT_ID: "calm-meadow-12345678",
-    NEON_DEVELOPMENT_BRANCH_ID: "br-still-pond-a1b2c3d4",
-    NEON_DEVELOPMENT_ENDPOINT_ID: "ep-still-pond-a1b2c3d4",
-    NEON_PRODUCTION_BRANCH_ID: "br-tall-pine-a1b2c3d4",
-  };
   const development = {
     ...neon,
     DATABASE_URL:
@@ -224,11 +236,8 @@ void test("seeding rejects production, lookalike endpoints, and live auth keys",
     NEON_BRANCH: "dev-worktree-db",
   };
   const child = {
-    projectId: neon.NEON_PROJECT_ID,
+    ...worktreeChild,
     hosts: ["ep-quiet-lake-a1b2c3d4-pooler.us-east-1.aws.neon.tech"],
-    branchId: "br-child-a1b2c3d4",
-    branchName: "dev-worktree-db",
-    parentId: neon.NEON_DEVELOPMENT_BRANCH_ID,
   };
   assert.doesNotThrow(() =>
     assertDevelopmentSeedEnvironment(worktree, () => child),
@@ -265,8 +274,8 @@ void test("seeding rejects production, lookalike endpoints, and live auth keys",
     developmentSeedIdentity("alex", "jordan").workspaceId,
     developmentSeedIdentity("jordan", "alex").workspaceId,
   );
-  assert.equal(
-    developmentSeedIdentity("alex").partnerId,
-    developmentSeedIdentity("alex").partnerId,
-  );
+  const alex = developmentSeedIdentity("alex");
+  assert.equal(alex.partnerId, "dev-seed-partner-4135aa9dc1b842a653dea846");
+  assert.notEqual(alex.partnerId, developmentSeedIdentity("jordan").partnerId);
+  assert.deepEqual(developmentSeedIdentity("alex"), alex);
 });

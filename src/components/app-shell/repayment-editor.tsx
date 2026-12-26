@@ -3,9 +3,9 @@
 import grid from "~/components/ui/register.module.css";
 
 import { useState, type ReactNode } from "react";
-import { newId } from "~/components/budget/format";
 import { Button } from "~/components/ui/button";
 import { money, shortDay, type Transaction } from "./model";
+import { confirmSettlement, rejectSettlement } from "./partner-actions";
 import { useClickOutside } from "./editor-row";
 import { useTransactionEntry } from "./transaction-entry";
 import { approveCommand } from "./transaction-review";
@@ -31,9 +31,13 @@ export function RepaymentEditor({
 }) {
   const { saveCommand } = useTransactionEntry();
   const [error, setError] = useState("");
-  const { from, account, settlementId } = transaction.repayment;
+  const { from, settlementId } = transaction.repayment;
   const paid = transaction.amount < 0;
   const outside = useClickOutside(onClose);
+  const finish = (failure: string | null) => {
+    if (failure) setError(failure);
+    else onClose();
+  };
   return (
     <form
       {...outside}
@@ -49,19 +53,12 @@ export function RepaymentEditor({
         // brought in waits for this.
         if (!transaction.needsReview) return onClose();
         const failure = settlementId
-          ? saveCommand(
-              {
-                type: "partner.settlement.confirm",
-                id: newId(),
-                settlementId,
-              },
-              `Confirmed. ${from}’s side is confirmed too.`,
-            )
+          ? confirmSettlement(saveCommand, settlementId, from)
           : saveCommand(
               approveCommand([transaction.id]),
               `Confirmed ${money(transaction.amount)} from ${from}.`,
             );
-        if (!failure) onClose();
+        finish(failure);
       }}
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
@@ -105,8 +102,8 @@ export function RepaymentEditor({
       </div>
       <p className={styles.note}>
         {settlementId
-          ? `A transfer ${paid ? "to" : "from"} ${from}, recognized in both budgets by amount, date, and direction. It moves your ${account} account, not Ready to Assign. Confirming here confirms ${from}’s side too.`
-          : `A transfer from your ${account} account: ${from} paid you back. It refills the ${account} envelope, not Ready to Assign.`}
+          ? `A transfer ${paid ? "to" : "from"} ${from}, recognized in both budgets by amount, date, and direction. It moves your ${from} account, not Ready to Assign. Confirming here confirms ${from}’s side too.`
+          : `A transfer from your ${from} account: ${from} paid you back. It refills the ${from} envelope, not Ready to Assign.`}
         {settlementId &&
           " Reject a wrong match to review both bank imports separately."}
       </p>
@@ -123,18 +120,9 @@ export function RepaymentEditor({
           {settlementId && (
             <Button
               size="sm"
-              onClick={() => {
-                const failure = saveCommand(
-                  {
-                    type: "partner.settlement.reject",
-                    id: newId(),
-                    settlementId,
-                  },
-                  "Match rejected. Both bank imports are back in review.",
-                );
-                if (failure) setError(failure);
-                else onClose();
-              }}
+              onClick={() =>
+                finish(rejectSettlement(saveCommand, settlementId))
+              }
             >
               Reject match
             </Button>

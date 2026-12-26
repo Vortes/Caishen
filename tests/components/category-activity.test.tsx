@@ -3,10 +3,26 @@ import { expect, test } from "vitest";
 import type { Command } from "~/domain/engine";
 import { renderShell, transactionRow } from "./shell-harness";
 
-// The plan's Activity amount opens the month's transactions in its category,
-// as YNAB's does.
-
 const seedCommands: Command[] = [
+  {
+    type: "account.add",
+    id: "savings",
+    accountId: "savings",
+    name: "Savings",
+    kind: "cash",
+    openingBalance: 20_000,
+    date: "2026-10-01",
+  },
+  {
+    type: "transaction.upsert",
+    id: "november",
+    transactionId: "november",
+    accountId: "checking",
+    date: "2026-11-01",
+    payee: "Bookshop",
+    amount: -900,
+    categoryId: "gifts",
+  },
   {
     type: "category.add",
     id: "household",
@@ -27,7 +43,7 @@ const seedCommands: Command[] = [
     type: "transaction.upsert",
     id: "target",
     transactionId: "target",
-    accountId: "checking",
+    accountId: "savings",
     date: "2026-10-12",
     payee: "Target",
     amount: -9_000,
@@ -48,7 +64,7 @@ const seedCommands: Command[] = [
   },
 ];
 
-test("Activity lists the month's transactions in the category, and each opens in its account", async () => {
+test("Activity lists the month's transactions in the category, and opens Florist in Checking", async () => {
   const shell = await renderShell({ seedCommands });
   await shell.user.click(
     screen.getByRole("button", {
@@ -60,17 +76,18 @@ test("Activity lists the month's transactions in the category, and each opens in
   );
   const rows = popover.getAllByRole("button");
   expect(rows.map((row) => row.textContent)).toEqual([
-    "CheckingOct 12Target-$15.00",
+    "SavingsOct 12Target-$15.00",
     "CheckingOct 4Florist-$42.10",
   ]);
   expect(popover.queryByText("Hardware Store")).toBeNull();
 
   await shell.user.click(rows[1]!);
   expect(screen.queryByRole("dialog", { name: "Gifts activity" })).toBeNull();
+  expect(screen.getByRole("heading", { name: "Checking" })).toBeTruthy();
   expect(transactionRow("Florist").getAttribute("aria-current")).toBe("true");
 });
 
-test("the details panel's Activity opens the same transactions, for plans too narrow to show the column", async () => {
+test("the details panel's Activity opens a split purchase in its own account", async () => {
   const shell = await renderShell({ seedCommands });
   await shell.user.click(screen.getByRole("button", { name: /^Gifts/ }));
   const details = within(
@@ -85,9 +102,12 @@ test("the details panel's Activity opens the same transactions, for plans too na
     screen.getByRole("dialog", { name: "Gifts activity" }),
   );
   expect(popover.getAllByRole("button").map((row) => row.textContent)).toEqual([
-    "CheckingOct 12Target-$15.00",
+    "SavingsOct 12Target-$15.00",
     "CheckingOct 4Florist-$42.10",
   ]);
+  await shell.user.click(popover.getByRole("button", { name: /^Target/ }));
+  expect(screen.getByRole("heading", { name: "Savings" })).toBeTruthy();
+  expect(transactionRow("Target").getAttribute("aria-current")).toBe("true");
 });
 
 // A transaction opened from the plan's activity keeps a way back to the

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { readAmount } from "~/components/budget/amount";
 import {
@@ -12,6 +12,7 @@ import { useFieldControl } from "./field";
 import styles from "./field.module.css";
 import { usePortalContainer } from "./surface";
 import { WellInput, type TextInputProps } from "./text-input";
+import { useMergedRef } from "./use-merged-ref";
 
 // Money in a Field: "$" in front, thousands grouped as you type, the whole
 // amount selected on focus. A calculation becomes its result when you leave
@@ -46,6 +47,7 @@ export function AmountInput({
 }) {
   const { report } = useFieldControl();
   const input = useRef<HTMLInputElement>(null);
+  const mergedRef = useMergedRef(input, inputRef);
   // Where the caret goes once the grouped text renders.
   const caret = useRef<number | null>(null);
   // Once it has said the text can't be read, it rechecks as you type and
@@ -76,10 +78,7 @@ export function AmountInput({
   return (
     <>
       <WellInput
-        inputRef={(element) => {
-          input.current = element;
-          assign(inputRef, element);
-        }}
+        inputRef={mergedRef}
         value={value}
         name={name}
         placeholder={placeholder}
@@ -178,11 +177,6 @@ function OperatorRow({ onKey }: { onKey: (key: string) => void }) {
     </div>,
     container ?? document.body,
   );
-}
-
-function assign<T>(ref: Ref<T> | undefined, value: T | null) {
-  if (typeof ref === "function") ref(value);
-  else if (ref) ref.current = value;
 }
 
 // An amount as a person writes one: no operators, at most two decimals.

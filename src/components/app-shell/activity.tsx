@@ -1,14 +1,11 @@
 "use client";
 
-import {
-  useState,
-  type KeyboardEvent,
-  type ReactElement,
-  type UIEvent,
-} from "react";
+import { useState, type KeyboardEvent } from "react";
 import { Popover } from "~/components/ui/popover";
 import { money, type ActivityEntry, type Category } from "./model";
+import { useScrollFade } from "./use-scroll-fade";
 import shell from "./shell.module.css";
+import planCell from "./plan-cell.module.css";
 import styles from "./activity.module.css";
 
 // Opens a transaction in its account's register, remembering the category
@@ -38,25 +35,32 @@ export function activityColumn(figures: number[]) {
 }
 
 // The month's transactions in a category, opened from its Activity amount.
-export function ActivityPopover({
+function ActivityPopover({
   category,
   onJump,
-  align = "center",
-  children,
+  property = false,
 }: {
   category: Category;
   onJump: ActivityJump;
-  align?: "start" | "center" | "end";
-  children: ReactElement;
+  property?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const label = money(category.activity);
   return (
     <Popover
       label={`${category.name} activity`}
-      trigger={children}
+      trigger={
+        <button
+          type="button"
+          className={property ? planCell.property : planCell.amount}
+          aria-label={`${label} activity in ${category.name}. Show transactions`}
+        >
+          {label}
+        </button>
+      }
       open={open}
       onOpenChange={setOpen}
-      align={align}
+      align={property ? "end" : "center"}
       size="wide"
     >
       {/* Its own component, so rows are built only while it's open. */}
@@ -78,19 +82,12 @@ function ActivityList({
   category: Category;
   onJump: (entry: ActivityEntry) => void;
 }) {
-  const [more, setMore] = useState(false);
+  const fade = useScrollFade();
   const entries = category.activityEntries;
   // A card's payment category lists only its payments; the rest of its
   // activity is the card spending its categories funded.
   const funded =
     category.activity - entries.reduce((total, item) => total + item.amount, 0);
-  // The bottom fades while rows are hidden below it.
-  const measure = (element: HTMLElement | null) => {
-    if (!element) return;
-    setMore(
-      element.scrollHeight - element.scrollTop - element.clientHeight > 1,
-    );
-  };
   // Up and Down move between transactions, like a menu.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -107,37 +104,31 @@ function ActivityList({
       {entries.length === 0 && funded === 0 ? (
         <p className={styles.empty}>No activity this month.</p>
       ) : (
-        <div
-          ref={measure}
-          className={styles.scroll}
-          data-more={more || undefined}
-          onScroll={(event: UIEvent<HTMLDivElement>) =>
-            measure(event.currentTarget)
-          }
-          onKeyDown={onKeyDown}
-        >
+        <div {...fade} className={styles.scroll} onKeyDown={onKeyDown}>
           <div className={`${styles.columns} ${styles.head}`} aria-hidden>
             <span>Account</span>
             <span>Date</span>
             <span>Payee</span>
             <span data-numeric>Amount</span>
           </div>
-          {entries.map((entry) => (
-            <button
-              key={entry.id}
-              type="button"
-              className={`${styles.columns} ${styles.row}`}
-              aria-label={`${entry.payee}, ${money(entry.amount)}${
-                dayOf(entry.date) ? `, ${dayOf(entry.date)}` : ""
-              }, ${entry.account}. Open in register`}
-              onClick={() => onJump(entry)}
-            >
-              <span title={entry.account}>{entry.account}</span>
-              <span>{dayOf(entry.date)}</span>
-              <span title={entry.payee}>{entry.payee}</span>
-              <span data-numeric>{money(entry.amount)}</span>
-            </button>
-          ))}
+          {entries.map((entry) => {
+            const date = dayOf(entry.date);
+            const amount = money(entry.amount);
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                className={`${styles.columns} ${styles.row}`}
+                aria-label={`${entry.payee}, ${amount}${date ? `, ${date}` : ""}, ${entry.account}. Open in register`}
+                onClick={() => onJump(entry)}
+              >
+                <span title={entry.account}>{entry.account}</span>
+                <span>{date}</span>
+                <span title={entry.payee}>{entry.payee}</span>
+                <span data-numeric>{amount}</span>
+              </button>
+            );
+          })}
           {funded !== 0 && (
             <div className={`${styles.columns} ${styles.static}`}>
               <span title={category.pays?.name}>{category.pays?.name}</span>
@@ -161,19 +152,10 @@ export function ActivityCell({
   category: Category;
   onJump: ActivityJump;
 }) {
-  const label = money(category.activity);
   return (
-    <div className={`${shell.columns} ${styles.overlay}`}>
+    <div className={`${shell.columns} ${planCell.overlay}`}>
       <div className={styles.cell} data-optional>
-        <ActivityPopover category={category} onJump={onJump}>
-          <button
-            type="button"
-            className={styles.amount}
-            aria-label={`${label} activity in ${category.name}. Show transactions`}
-          >
-            {label}
-          </button>
-        </ActivityPopover>
+        <ActivityPopover category={category} onJump={onJump} />
       </div>
     </div>
   );
@@ -188,16 +170,5 @@ export function ActivityProperty({
   category: Category;
   onJump: ActivityJump;
 }) {
-  const label = money(category.activity);
-  return (
-    <ActivityPopover category={category} onJump={onJump} align="end">
-      <button
-        type="button"
-        className={styles.property}
-        aria-label={`${label} activity in ${category.name}. Show transactions`}
-      >
-        {label}
-      </button>
-    </ActivityPopover>
-  );
+  return <ActivityPopover category={category} onJump={onJump} property />;
 }

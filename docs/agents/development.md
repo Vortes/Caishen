@@ -1,10 +1,18 @@
 # Development
 
+## Start a fresh worktree
+
+Run `npm run setup:worktree && npm run check` from the checkout root. Setup uses Node 24 and npm 11.19.1 for a clean install and generates Prisma. The Mac's default npm 11.9 can reject the same lockfile with a webpack version mismatch.
+
+Keep the install's exit status and first error. A pipeline ending in `tail` can report success even when installation failed. Stop dependent commands on failure. Leave the user's lockfile intact.
+
 ## Discover the implementation
 
 Trace the capability being changed from its entry point through the relevant behavior, persistence, and existing coverage. Record the facts needed for this task in the plan; let the inspected code determine the map.
 
 For request handling and persistence, start looking in `src/server/` and `src/app/`. tRPC connections may lead through `src/trpc/`. Follow imports and callers to find the actual boundaries rather than assuming these hints are exhaustive.
+
+In zsh, pass quoted globs to the search tool, e.g. `rg -g '*.{ts,tsx}' 'symbol' src`. Use `rg --files` to locate optional files before opening them.
 
 ## Extend the existing project
 

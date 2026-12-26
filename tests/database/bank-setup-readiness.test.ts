@@ -4,12 +4,14 @@ import test, { afterEach, mock, type TestContext } from "node:test";
 
 import { createBook, isCounterparty } from "../../src/domain/engine";
 import { PrismaClient } from "../../src/generated/prisma";
-import { createDatabaseCaller as createCaller } from "./fixtures";
-import { ObservedRevision } from "../../src/server/api/trpc";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
-import { bankSetupDate } from "../../src/server/services/bank-account-setup";
 import { encryptBankToken } from "../../src/server/token-crypto";
-import { createBankConnection, createHousehold } from "./fixtures";
+import {
+  createBankConnection,
+  createDatabaseCaller as createCaller,
+  createHousehold,
+  setEnvironment,
+} from "./fixtures";
 import {
   accountsGetResponse,
   itemGetResponse,
@@ -21,30 +23,24 @@ import {
 
 assertDevelopmentDatabase(process.env);
 
-const originalEnvironment = { ...process.env };
-afterEach(() => {
-  mock.restoreAll();
-  for (const key of [
-    "PLAID_CLIENT_ID",
-    "PLAID_SECRET",
-    "PLAID_ENV",
-    "PLAID_REDIRECT_URI",
-    "BANK_TOKEN_ENCRYPTION_KEY",
-  ]) {
-    if (originalEnvironment[key] === undefined) delete process.env[key];
-    else process.env[key] = originalEnvironment[key];
-  }
-});
+afterEach(() => mock.restoreAll());
+
+const accountNames = {
+  "empty-card": "Amex EveryDay",
+  "business-platinum": "Amex Business Platinum",
+  gold: "Amex Gold",
+  loan: "Discover loan",
+};
 
 function providerAccount(
-  accountId = "empty-card",
+  accountId: keyof typeof accountNames = "empty-card",
   type = "credit",
   subtype = "credit card",
   current: number | null = 0,
 ) {
   return plaidAccount({
     account_id: accountId,
-    name: accountId === "empty-card" ? "Amex EveryDay" : "Discover loan",
+    name: accountNames[accountId],
     mask: "1004",
     type,
     subtype,
@@ -56,12 +52,18 @@ async function connection(t: TestContext) {
   const db = new PrismaClient();
   const userId = `bank-readiness-${randomUUID()}`;
   const connectionId = randomUUID();
-  const today = bankSetupDate("America/Los_Angeles");
-  process.env.PLAID_CLIENT_ID = "fixture-client";
-  process.env.PLAID_SECRET = "fixture-secret";
-  process.env.PLAID_ENV = "production";
-  process.env.PLAID_REDIRECT_URI = "https://caishen.example/banks/oauth";
-  process.env.BANK_TOKEN_ENCRYPTION_KEY = "a".repeat(64);
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: new Date("2026-10-18T05:00:00Z"),
+  });
+  const today = "2026-10-17";
+  setEnvironment(t, {
+    PLAID_CLIENT_ID: "fixture-client",
+    PLAID_SECRET: "fixture-secret",
+    PLAID_ENV: "production",
+    PLAID_REDIRECT_URI: "https://caishen.example/banks/oauth",
+    BANK_TOKEN_ENCRYPTION_KEY: "a".repeat(64),
+  });
   await db.user.create({ data: { clerkUserId: userId } });
   const workspaceId = await createHousehold(
     db,
@@ -83,12 +85,7 @@ async function connection(t: TestContext) {
       accountMappings: {},
     },
   });
-  const caller = createCaller({
-    db,
-    userId,
-    revision: new ObservedRevision(),
-    headers: new Headers(),
-  });
+  const caller = createCaller({ db, userId });
   return {
     caller,
     connectionId,
@@ -396,9 +393,14 @@ void test("a connected loan can link to an existing loan without replacing its b
       },
     ],
   };
-  await h.caller.budget.setupBankAccounts(request);
-  await h.caller.budget.setupBankAccounts(request);
+  const linked = await h.caller.budget.setupBankAccounts(request);
+  assert.equal(linked.revision, request.expectedRevision + 1);
+  assert.deepEqual(await h.caller.budget.setupBankAccounts(request), linked);
   const saved = await h.state();
+  assert.equal(saved.revision, linked.revision);
+  assert.deepEqual(saved.connections[0]!.accountMappings, {
+    loan: { accountId: "existing-loan", startDate: h.today },
+  });
   assert.deepEqual(
     saved.view!.loans.map((loan) => [loan.id, loan.name, loan.balance]),
     [["existing-loan", "My loan", 500_000]],

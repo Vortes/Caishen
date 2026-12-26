@@ -17,7 +17,9 @@ import {
   resetHouseholdRows,
 } from "~/server/storage/rows";
 import {
+  assertSeedDate,
   buildDevelopmentSeed,
+  type DevelopmentSeed,
   developmentToday,
   soloSeedScenario,
   type DevelopmentSeedScenario,
@@ -31,12 +33,7 @@ export function assertDevelopmentSeedEnvironment(
   env: Record<string, string | undefined>,
   lookup?: EndpointLookup,
 ) {
-  if (env.NODE_ENV === "production" || env.VERCEL_ENV === "production")
-    throw new Error("Development seeding is disabled in production.");
-  if (!env.DATABASE_URL) throw new Error("DATABASE_URL is required.");
-  const host = new URL(env.DATABASE_URL).hostname;
-  if (!["localhost", "127.0.0.1", "[::1]"].includes(host))
-    assertDevelopmentDatabase(env, lookup);
+  assertDevelopmentDatabase(env, lookup);
   if (
     env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY &&
     !env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY.startsWith("pk_test_")
@@ -58,6 +55,28 @@ export function developmentSeedIdentity(userId: string, partnerId?: string) {
     partnerId: partner,
     workspaceId: `dev-seed-v1-${hash(JSON.stringify([userId, partner].sort()))}`,
   };
+}
+
+export function assertSeedScenario(
+  identity: ReturnType<typeof developmentSeedIdentity>,
+  scenario: DevelopmentSeedScenario,
+) {
+  if (
+    soloSeedScenario(scenario) &&
+    identity.partnerId !== developmentSeedIdentity(identity.userId).partnerId
+  )
+    throw new Error(
+      "Solo scenarios use a mock former partner. Omit --partner.",
+    );
+}
+
+export function seedActivityDate(asOf?: string) {
+  const today = developmentToday();
+  if (asOf === undefined) return today;
+  assertSeedDate(asOf);
+  if (asOf > today)
+    throw new Error("Seed activity cannot be dated in the future.");
+  return asOf;
 }
 
 export type SeedDatabaseOptions = {
@@ -100,9 +119,7 @@ export async function seedDevelopmentDatabase(
 ) {
   assertDevelopmentSeedEnvironment(process.env);
   const identity = developmentSeedIdentity(options.userId, options.partnerId);
-  const asOf = options.asOf ?? developmentToday();
-  if (asOf > developmentToday())
-    throw new Error("Seed activity cannot be dated in the future.");
+  const asOf = seedActivityDate(options.asOf);
   const userIds = [identity.userId, identity.partnerId];
   const connectionIds = developmentSeedConnectionIds(identity.workspaceId);
   return seedTransaction(db, async (tx) => {
@@ -153,19 +170,39 @@ export async function seedDevelopmentDatabase(
     )
       throw new Error("Use --reset to change the demo scenario.");
     const scenario = options.scenario ?? savedScenario ?? "household";
-    if (
-      soloSeedScenario(scenario) &&
-      identity.partnerId !== developmentSeedIdentity(identity.userId).partnerId
-    )
-      throw new Error(
-        "Solo scenarios use a mock former partner. Omit --partner.",
-      );
-    const seed = buildDevelopmentSeed({
-      ...identity,
-      asOf,
-      scenario,
-    });
+    assertSeedScenario(identity, scenario);
+    const skipped = !!existing && !!saved && !options.reset;
+    let seed: DevelopmentSeed;
+    if (skipped) {
+      const latestDate =
+        Object.values(saved.budgets)
+          .flatMap((budget) =>
+            budget.transactions.map((transaction) => transaction.date),
+          )
+          .sort()
+          .at(-1) ?? asOf;
+      seed = {
+        book: saved,
+        operations: [],
+        firstMonth: saved.budgets[identity.userId]!.startMonth,
+        month: latestDate.slice(0, 7),
+        asOf: latestDate,
+        userId: identity.userId,
+        partnerId: identity.partnerId,
+        scenario,
+      };
+    } else {
+      seed = buildDevelopmentSeed({ ...identity, asOf, scenario });
+    }
     const memberIds = Object.keys(seed.book.budgets);
+    const saveMemberships = async () => {
+      for (const clerkUserId of memberIds)
+        await tx.workspaceMember.upsert({
+          where: { clerkUserId },
+          create: { clerkUserId, workspaceId: identity.workspaceId },
+          update: { workspaceId: identity.workspaceId },
+        });
+    };
     const invitationId = `${identity.workspaceId}:invitation`;
     const invitationPath =
       seed.scenario === "invitation"
@@ -184,10 +221,12 @@ export async function seedDevelopmentDatabase(
       throw new Error(
         "An account already has a budget. Use --activate to switch to the demo workspace while retaining the original workspace.",
       );
-    const realConnections = await tx.bankConnection.count({
-      where: { clerkUserId: { in: userIds }, id: { notIn: connectionIds } },
-    });
-    if (realConnections && !options.activate)
+    if (
+      !options.activate &&
+      (await tx.bankConnection.count({
+        where: { clerkUserId: { in: userIds }, id: { notIn: connectionIds } },
+      }))
+    )
       throw new Error(
         "Use --activate to retain existing bank data in an inactive archive while testing the demo workspace.",
       );
@@ -212,21 +251,19 @@ export async function seedDevelopmentDatabase(
     }
     if (options.activate) {
       for (const clerkUserId of userIds) {
+        const bankFilter = { clerkUserId, id: { notIn: connectionIds } };
         const connections = await tx.bankConnection.count({
-          where: { clerkUserId, id: { notIn: connectionIds } },
+          where: bankFilter,
         });
         const previousWorkspace = previousWorkspaces.some(
           (member) => member.userId === clerkUserId,
         );
+        const evidenceFilter = {
+          clerkUserId,
+          NOT: { id: { startsWith: `${identity.workspaceId}:statement:` } },
+        };
         const evidence = previousWorkspace
-          ? await tx.reviewEvidence.count({
-              where: {
-                clerkUserId,
-                NOT: {
-                  id: { startsWith: `${identity.workspaceId}:statement:` },
-                },
-              },
-            })
+          ? await tx.reviewEvidence.count({ where: evidenceFilter })
           : 0;
         if (!connections && !evidence) continue;
         const archiveId = developmentSeedArchiveId(clerkUserId);
@@ -242,54 +279,28 @@ export async function seedDevelopmentDatabase(
         if (archive.active)
           throw new Error("The development archive must be inactive.");
         await tx.bankConnection.updateMany({
-          where: { clerkUserId, id: { notIn: connectionIds } },
+          where: bankFilter,
           data: { clerkUserId: archiveId },
         });
         if (previousWorkspace)
           await tx.reviewEvidence.updateMany({
-            where: {
-              clerkUserId,
-              NOT: {
-                id: { startsWith: `${identity.workspaceId}:statement:` },
-              },
-            },
+            where: evidenceFilter,
             data: { clerkUserId: archiveId },
           });
       }
     }
-    if (existing && saved && !options.reset) {
-      const latestDate =
-        Object.values(saved.budgets)
-          .flatMap((budget) =>
-            budget.transactions.map((transaction) => transaction.date),
-          )
-          .sort()
-          .at(-1) ?? asOf;
-      for (const clerkUserId of memberIds)
-        await tx.workspaceMember.upsert({
-          where: { clerkUserId },
-          create: { clerkUserId, workspaceId: identity.workspaceId },
-          update: { workspaceId: identity.workspaceId },
-        });
+    if (skipped) {
+      await saveMemberships();
       return {
         ...identity,
         revision: existing.revision,
         skipped: true,
         previousWorkspaces,
         invitationPath,
-        seed: {
-          ...seed,
-          book: saved,
-          firstMonth: saved.budgets[identity.userId]!.startMonth,
-          month: latestDate.slice(0, 7),
-          asOf: latestDate,
-        },
+        seed,
       };
     }
-    const banks =
-      seed.scenario === "simple"
-        ? []
-        : buildDevelopmentSeedBanks(seed, identity.workspaceId);
+    const banks = buildDevelopmentSeedBanks(seed, identity.workspaceId);
     const rows = [
       ...bookToRows(seed.book),
       ...banks.flatMap(({ data, imports }) =>
@@ -313,12 +324,7 @@ export async function seedDevelopmentDatabase(
         clerkUserId: { notIn: memberIds },
       },
     });
-    for (const clerkUserId of memberIds)
-      await tx.workspaceMember.upsert({
-        where: { clerkUserId },
-        create: { clerkUserId, workspaceId: identity.workspaceId },
-        update: { workspaceId: identity.workspaceId },
-      });
+    await saveMemberships();
     await forgetOperations(tx, identity.workspaceId);
     await tx.partnerInvite.deleteMany({
       where: { workspaceId: identity.workspaceId },

@@ -1,0 +1,19 @@
+[
+  {
+    "kind": "quarantined_transaction",
+    "logicalTransactionId": "plaid-quarantine:connection-alice:unreadable",
+    "candidateIds": [],
+    "message": "Not imported: the bank sent this transaction in a form Caishen can't read. Compare it with your bank's records, record it yourself if it affects your budget, then dismiss it.",
+    "transaction": {
+      "providerAccountId": "provider-checking",
+      "providerTransactionId": "unreadable",
+      "reason": "unreadable",
+      "pending": false,
+      "date": null,
+      "name": null,
+      "amount": null,
+      "currency": "USD"
+    },
+    "receivedOn": "2026-10-20"
+  }
+]

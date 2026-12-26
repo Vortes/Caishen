@@ -3,21 +3,21 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import {
   BufferGeometry,
-  type Group,
   Mesh,
-  PerspectiveCamera,
+  type PerspectiveCamera,
   Scene,
-  WebGLRenderer,
+  type WebGLRenderer,
   type ShaderMaterial,
   type Texture,
   Vector3,
 } from "three";
 import { createCloud, updateCloud } from "./cloud";
-import { CAMERA_DISTANCE, LANDING, SCENE, sceneFit } from "./geometry";
+import { LANDING, sceneFit } from "./geometry";
 import { shapeSheet } from "./harrier";
 import type { Stroke } from "./ink";
 import { washiById } from "~/domain/invitation";
 import { createPaperMaterial } from "./paper-material";
+import { createPaperRenderer } from "./paper-renderer";
 import type { PlaneFrame } from "./plane-motion";
 import { measure, perf } from "./perf";
 import { printTexture, type Invitation } from "./print";
@@ -29,14 +29,12 @@ import {
   disposeTornCard,
   updateTornCard,
   type CardFrame,
+  type TornCard,
 } from "./torn-card";
 import { useFrame } from "./use-frame";
 import { createVapor, updateVapor } from "./vapor";
 import { writeAttribute } from "./write-attribute";
 import styles from "./lab.module.css";
-
-// The camera sits straight above the middle of the scene, at a distance
-// where the z = 0 plane lines up with the SVG drawn underneath.
 
 type Three = {
   renderer: WebGLRenderer;
@@ -45,7 +43,7 @@ type Three = {
   mesh: Mesh<BufferGeometry, ShaderMaterial>;
   vapor: Mesh<BufferGeometry, ShaderMaterial>;
   cloud: Mesh<BufferGeometry, ShaderMaterial>;
-  card: Group;
+  card: TornCard;
   seal: Texture;
 };
 
@@ -83,17 +81,9 @@ export function Plane3D({
   // first frame draws.
   useLayoutEffect(() => {
     const element = host.current!;
-    // At twice the CSS pixels or more, edges are fine without multisampling,
-    // which would cost four samples a pixel over the whole stage.
-    const renderer = new WebGLRenderer({
-      antialias: window.devicePixelRatio < 2,
-      alpha: true,
-    });
-    renderer.setClearColor(0x000000, 0);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const { renderer, camera, fit: fitPaper } = createPaperRenderer();
     perf?.watch("plane", renderer);
     element.appendChild(renderer.domElement);
-    const camera = new PerspectiveCamera(30, 1, 200, 60000);
     const geometry = new BufferGeometry();
     const washi = washiById(invitation.washi);
     const mesh = new Mesh(geometry, createPaperMaterial(washi));
@@ -106,7 +96,7 @@ export function Plane3D({
     const vapor = createVapor();
     const cloud = createCloud();
     const torn = createTornCard(washi);
-    scene.add(mesh, vapor, cloud, torn);
+    scene.add(mesh, vapor, cloud, torn.group);
     // The paper's shader is big. Compiled now, in the background, it's
     // ready before the tap that throws the plane.
     void renderer.compileAsync(scene, camera);
@@ -124,15 +114,7 @@ export function Plane3D({
     const fit = () => {
       const { width, height } = element.getBoundingClientRect();
       if (!width || !height) return;
-      renderer.setSize(width, height);
-      // Match the SVG's viewBox, so the sheet lands on the printed card.
-      const visible = height / sceneFit(width, height).scale;
-      camera.aspect = width / height;
-      camera.fov =
-        (2 * Math.atan(visible / 2 / CAMERA_DISTANCE) * 180) / Math.PI;
-      camera.position.set(SCENE.width / 2, -SCENE.height / 2, CAMERA_DISTANCE);
-      camera.lookAt(SCENE.width / 2, -SCENE.height / 2, 0);
-      camera.updateProjectionMatrix();
+      fitPaper(width, height, sceneFit(width, height).view);
     };
     fit();
     const observer = new ResizeObserver(fit);
@@ -191,7 +173,8 @@ export function Plane3D({
       measure("keepsake", () =>
         pictureCard(current, theirsAlone, THEIRS_BOX),
       ).toBlob((picture) => {
-        if (picture) onKeepsake(URL.createObjectURL(picture));
+        if (picture && three.current === current)
+          onKeepsake(URL.createObjectURL(picture));
       });
     }
     if (card && cardPrint && cardOpacity(card) > 0) {
@@ -200,7 +183,7 @@ export function Plane3D({
       current.mesh.visible = false;
       current.vapor.visible = false;
       current.cloud.visible = false;
-      current.card.visible = true;
+      current.card.group.visible = true;
       measure("card", () =>
         updateTornCard(current.card, cardPrint, current.seal, card),
       );
@@ -212,7 +195,7 @@ export function Plane3D({
       return;
     }
     current.mesh.visible = true;
-    current.card.visible = false;
+    current.card.group.visible = false;
     canvas.style.visibility = "visible";
     canvas.style.opacity = String(frame.opacity);
     const { positions, rests } = measure("plane:shape", () =>
@@ -242,7 +225,7 @@ function pictureCard(
 ) {
   const { renderer, scene, camera, mesh, vapor, cloud, card } = three;
   for (const object of [mesh, vapor, cloud]) object.visible = false;
-  card.visible = true;
+  card.group.visible = true;
   pose();
   renderer.render(scene, camera);
   const canvas = renderer.domElement;

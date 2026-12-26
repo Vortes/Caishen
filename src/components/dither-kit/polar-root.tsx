@@ -1,23 +1,17 @@
 "use client";
 
-import {
-  Children,
-  type ComponentType,
-  isValidElement,
-  type ReactNode,
-} from "react";
+import type { ComponentType, ReactNode } from "react";
 import type { ChartConfig, Margins } from "./chart-context";
-import { CommonChartContext } from "./common-context";
+import {
+  type ChartRow,
+  CommonChartContext,
+  partitionChartChildren,
+} from "./common-context";
 import type { BloomInput } from "./dither-paint";
 import { cn } from "./lib";
-import { axisAtAngle, sliceAtAngle } from "./polar";
+import { pieAngle, sliceAtAngle } from "./polar";
 import { PolarChartContext, usePolarController } from "./polar-context";
 import { useChartDimensions } from "./use-chart-dimensions";
-
-// `object` rather than `Record<string, unknown>`: interfaces don't get an
-// implicit index signature, so interface-typed rows failed to satisfy the
-// generic. Internal layers still index rows through their own Row type.
-type Row = object;
 
 const DEFAULT_POLAR_MARGINS: Margins = {
   top: 22,
@@ -26,16 +20,8 @@ const DEFAULT_POLAR_MARGINS: Margins = {
   left: 14,
 };
 
-function layerOf(node: ReactNode): "back" | "dom" | "svg" {
-  if (!isValidElement(node) || typeof node.type === "string") return "svg";
-  return (node.type as { chartLayer?: "back" | "dom" }).chartLayer ?? "svg";
-}
-
-export type PolarRootProps<TData extends Row> = {
-  chartType: "pie" | "radar";
-  /** Family painter — `PieCanvas` or `RadarCanvas`; ships with each chart. */
+export type PolarRootProps<TData extends ChartRow> = {
   Canvas: ComponentType;
-  /** Extra back-layer SVG content (e.g. the radar frame). */
   backDecoration?: ReactNode;
   data: TData[];
   config: ChartConfig;
@@ -54,8 +40,7 @@ export type PolarRootProps<TData extends Row> = {
   onSelectionChange?: (key: string | null) => void;
 };
 
-export function PolarRoot<TData extends Row>({
-  chartType,
+export function PolarRoot<TData extends ChartRow>({
   Canvas,
   backDecoration,
   data,
@@ -66,19 +51,12 @@ export function PolarRoot<TData extends Row>({
   innerRadius = 0,
   margins: marginsProp,
   className,
-  animate = true,
-  animationDuration = 900,
-  replayToken = 0,
-  bloom = "off",
-  bloomOnHover = false,
-  defaultSelectedDataKey = null,
-  onSelectionChange,
+  ...options
 }: PolarRootProps<TData>) {
   const { ref, size } = useChartDimensions<HTMLDivElement>();
   const margins = { ...DEFAULT_POLAR_MARGINS, ...marginsProp };
 
   const ctx = usePolarController({
-    chartType,
     // Safe: the controller only reads row[key] for the configured keys.
     data: data as Record<string, unknown>[],
     config,
@@ -87,24 +65,11 @@ export function PolarRoot<TData extends Row>({
     innerRadiusRatio: innerRadius,
     dimensions: size,
     margins,
-    animate,
-    animationDuration,
-    replayToken,
-    bloom,
-    bloomOnHover,
-    defaultSelectedDataKey,
-    onSelectionChange,
+    ...options,
   });
 
-  const backChildren: ReactNode[] = [];
-  const svgChildren: ReactNode[] = [];
-  const domChildren: ReactNode[] = [];
-  Children.forEach(children, (child) => {
-    const layer = layerOf(child);
-    if (layer === "back") backChildren.push(child);
-    else if (layer === "dom") domChildren.push(child);
-    else svgChildren.push(child);
-  });
+  const { backChildren, svgChildren, domChildren } =
+    partitionChartChildren(children);
 
   const onMove = (clientX: number, clientY: number) => {
     const el = ref.current;
@@ -112,15 +77,10 @@ export function PolarRoot<TData extends Row>({
     const rect = el.getBoundingClientRect();
     const dx = clientX - rect.left - margins.left - ctx.center.x;
     const dy = clientY - rect.top - margins.top - ctx.center.y;
-    const angle = Math.atan2(dy, dx);
     const r = Math.hypot(dx, dy);
-    if (chartType === "pie" && ctx.pie) {
-      const inside = r <= ctx.outerRadius && r >= ctx.innerRadius;
-      const i = inside ? sliceAtAngle(ctx.pie, angle) : -1;
-      ctx.setHoverIndex(i >= 0 ? i : null);
-    } else if (ctx.radar) {
-      ctx.setHoverIndex(axisAtAngle(ctx.radar.axes, angle));
-    }
+    const inside = r <= ctx.outerRadius && r >= ctx.innerRadius;
+    const i = inside ? sliceAtAngle(ctx.pie, pieAngle(dx, dy)) : -1;
+    ctx.setHoverIndex(i >= 0 ? i : null);
     ctx.setCursor(clientX - rect.left, clientY - rect.top);
   };
 
@@ -137,7 +97,7 @@ export function PolarRoot<TData extends Row>({
             ctx.setHoverIndex(null);
           }}
         >
-          {ctx.ready && (
+          {ctx.ready && (backDecoration != null || backChildren.length > 0) && (
             <svg
               width={size.width}
               height={size.height}

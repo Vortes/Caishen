@@ -12,7 +12,6 @@ export function Grid({
   strokeDasharray?: string;
 }) {
   const ctx = useChartPart("Grid");
-  if (!ctx.ready) return null;
   const { width } = ctx.plot;
 
   return (
@@ -32,10 +31,9 @@ export function Grid({
       {vertical &&
         ctx.data.map((_, i) => (
           <line
-            // biome-ignore lint/suspicious/noArrayIndexKey: index is the stable x position
             key={`v-${i}`}
-            x1={ctx.xCenter(i) ?? 0}
-            x2={ctx.xCenter(i) ?? 0}
+            x1={ctx.xCenter(i)}
+            x2={ctx.xCenter(i)}
             y1={0}
             y2={ctx.plot.height}
           />

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { referenceMaterialize } from "./reference/engine";
+import type { CommandInput } from "./fixtures/command";
 import {
   createBook,
   execute,
+  materialize,
   projectBook,
-  type Command,
   type Book,
 } from "../../src/domain/engine";
 import {
@@ -36,20 +38,23 @@ function undo(before: Book, after: Book, id: string) {
     { type: "revert", id, targetOperationId: target.operationId },
     target,
   );
+  assert.ok("budgets" in reverted.book);
   return {
-    book: reverted.book as Book,
-    redo: () =>
-      executeRevert(
+    book: reverted.book,
+    redo: () => {
+      const { book } = executeRevert(
         applyChangeSet(rows, reverted.changeSet),
         { type: "revert", id: `redo-${id}`, targetOperationId: id },
         reverted.changeSet,
-      ).book as Book,
+      );
+      assert.ok("budgets" in book);
+      return book;
+    },
   };
 }
 
 const month = "2026-10";
 const date = `${month}-10`;
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
 void test("a balance transfer carries existing payment reserves with the debt", () => {
   const f = fixture();
@@ -68,7 +73,7 @@ void test("a balance transfer carries existing payment reserves with the debt", 
 function fixture() {
   let book = createBook("owner", "Budget", month);
   let sequence = 0;
-  const run = (command: WithoutId<Command>) => {
+  const run = (command: CommandInput) => {
     book = execute(book, "owner", { ...command, id: `op-${++sequence}` });
     return book;
   };
@@ -184,6 +189,37 @@ void test("cash transfers conserve budget money and edit either side with one hi
   });
 });
 
+void test("a card payment spends its reserve when cash leaves checking, even if the card posts later", () => {
+  const book = execute(
+    fixture().book,
+    "owner",
+    {
+      type: "transaction.upsert",
+      id: "bank-payment",
+      transactionId: "cash-out",
+      accountId: "checking",
+      transferAccountId: "visa",
+      transferCounterpart: { date: "2026-10-12", providerId: "card-in" },
+      date: "2026-10-10",
+      amount: -5_000,
+      payee: "Visa payment",
+      providerId: "checking-out",
+    },
+    "provider",
+  );
+  for (const replay of [materialize, referenceMaterialize]) {
+    const visa = replay(book, "owner", month, "2026-10-11").accounts.get(
+      "visa",
+    )!;
+    assert.equal(visa.balance, -20_000);
+    assert.equal(visa.reserve, 15_000);
+    assert.equal(
+      replay(book, "owner", month).accounts.get("visa")!.reserve,
+      15_000,
+    );
+  }
+});
+
 void test("card payment edits preserve both IDs and consume reserve without new spending", () => {
   const f = fixture();
   f.run({
@@ -242,13 +278,9 @@ void test("import conversion preserves bank identity and approval propagates to 
   assert.equal(sent.providerId, "bank-42");
   assert.equal(sent.reviewed, false);
   assert.equal(received.reviewed, false);
-  const command: Command = {
-    type: "transaction.approve",
-    id: "approve",
-    transactionIds: [received.id],
-  };
-  f.run(command);
+  f.run({ type: "transaction.approve", transactionIds: [received.id] });
   assert.equal(f.transaction(sent.id).reviewed, true);
+  assert.equal(f.transaction(received.id).reviewed, true);
   f.save(
     { transferAccountId: "", payee: "Merchant", categoryId: "investing" },
     sent.id,
@@ -296,6 +328,8 @@ void test("changing destination retires the old counterpart and stale saves cann
 
 void test("tracking assets and activity never enter budget cash or spending", () => {
   const f = fixture();
+  const balance = (id: string) =>
+    f.view().accounts.find((item) => item.id === id)!.balance;
   assert.equal(f.view().cash, 250_000);
   assert.equal(f.view().readyToAssign, 170_000);
   f.save({
@@ -303,6 +337,8 @@ void test("tracking assets and activity never enter budget cash or spending", ()
     transferAccountId: "retirement",
     outflow: "1000",
   });
+  assert.equal(balance("brokerage"), 1_900_000);
+  assert.equal(balance("retirement"), 1_100_000);
   assert.equal(f.view().cash, 250_000);
   assert.equal(f.view().readyToAssign, 170_000);
   f.save({
@@ -311,8 +347,10 @@ void test("tracking assets and activity never enter budget cash or spending", ()
     outflow: "",
     inflow: "25",
   });
+  assert.equal(balance("brokerage"), 1_902_500);
   assert.equal(f.view().earnings, 0);
   f.save({ accountId: "brokerage", payee: "Trade fee", outflow: "5" });
+  assert.equal(balance("brokerage"), 1_902_000);
   assert.equal(f.view().personalSpending, 0);
 });
 
@@ -439,6 +477,17 @@ void test("rejecting an imported transfer removes both sides and undo restores t
   const sent = f.save({ transferAccountId: "savings" }, "import");
   const received = transferCounterparts(f.view().budget, sent)[0]!;
   const before = f.book;
+  const single = execute(before, "owner", {
+    type: "transaction.reject",
+    id: "reject-received",
+    transactionIds: [received.id],
+  });
+  for (const id of [sent.id, received.id])
+    assert.equal(
+      single.budgets.owner!.transactions.find((item) => item.id === id)!
+        .removed,
+      true,
+    );
   f.run({ type: "transaction.reject", transactionIds: [received.id, sent.id] });
   assert.equal(f.transaction(sent.id).removed, true);
   assert.equal(f.transaction(received.id).removed, true);
@@ -530,6 +579,16 @@ void test("rejecting converted payments restores card reserves and loan principa
         : { loanId: "loan", categoryId: "loan-category", interest: "10" },
       "import",
     );
+    if (destination === "visa") {
+      assert.equal(
+        f.view().accounts.find((item) => item.id === "visa")!.reserve,
+        15_000,
+      );
+    } else {
+      const [payment] = f.view().budget.loans[0]!.payments;
+      assert.equal(payment!.principal, 4_000);
+      assert.equal(payment!.interest, 1_000);
+    }
     f.run({ type: "transaction.reject", transactionIds: ["import"] });
     assert.equal(
       f.view().accounts.find((item) => item.id === "visa")!.reserve,
@@ -605,6 +664,9 @@ void test("categorizing a posted transfer preserves approval on both sides", () 
     categoryId: "other",
   });
   const sent = f.transaction("import");
-  assert.equal(sent.reviewed, false);
-  assert.equal(transferCounterparts(f.view().budget, sent)[0]!.reviewed, false);
+  const received = transferCounterparts(f.view().budget, sent)[0]!;
+  for (const side of [sent, received]) {
+    assert.equal(side.categoryId, "other");
+    assert.equal(side.reviewed, false);
+  }
 });

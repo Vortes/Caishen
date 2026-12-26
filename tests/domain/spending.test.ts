@@ -1,27 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  addMember,
-  createBook,
-  execute,
-  type Book,
-  type Command,
-} from "../../src/domain/engine";
+import type { CommandInput } from "./fixtures/command";
+import { createBook, execute } from "../../src/domain/engine";
 import { personalSpendingEntries } from "../../src/domain/spending";
 
 const month = "2026-10";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
 function household() {
-  let book: Book = addMember(
-    createBook("alan", "Alan", month),
-    "partner",
-    "Partner",
-    month,
-  );
+  let book = createBook("alan", "Alan", month);
   let sequence = 0;
-  const run = (command: WithoutId<Command>, actor = "alan") => {
-    book = execute(book, actor, { ...command, id: `op-${++sequence}` }, "user");
+  const run = (command: CommandInput) => {
+    book = execute(
+      book,
+      "alan",
+      { ...command, id: `op-${++sequence}` },
+      "user",
+    );
   };
   run({
     type: "account.add",
@@ -30,16 +24,6 @@ function household() {
     kind: "cash",
     openingBalance: 500_000,
   });
-  run(
-    {
-      type: "account.add",
-      accountId: "partner-cash",
-      name: "Partner bank",
-      kind: "cash",
-      openingBalance: 500_000,
-    },
-    "partner",
-  );
   run({ type: "category.add", categoryId: "food", name: "Food" });
   run({ type: "category.add", categoryId: "rent", name: "Rent" });
   return { run, entries: () => personalSpendingEntries(book, "alan") };

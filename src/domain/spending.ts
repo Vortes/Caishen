@@ -1,5 +1,6 @@
+import type { Transaction } from "./engine";
 import { counterpartyLines, shareContribution } from "./counterparty";
-import { isPersonalLedger, type AccountingState } from "./shared-ledger";
+import { findBudget, type AccountingState } from "./shared-ledger";
 
 // One transaction's contribution to a person's personal spending: their share of
 // a purchase or refund, wherever it was paid from, and the interest part of a
@@ -22,48 +23,49 @@ export type SpendingEntry = {
   amount: number;
 };
 
+export function countsTowardAmountPaid(transaction: Transaction): boolean {
+  return (
+    transaction.kind === "purchase" ||
+    transaction.kind === "refund" ||
+    (transaction.kind === "transfer" && Boolean(transaction.categoryId))
+  );
+}
+
 export function personalSpendingEntries(
   state: AccountingState,
   userId: string,
 ): SpendingEntry[] {
-  const budget = isPersonalLedger(state)
-    ? state.budget.userId === userId
-      ? state.budget
-      : undefined
-    : Object.hasOwn(state.budgets, userId)
-      ? state.budgets[userId]
-      : undefined;
-  const payments = budget?.loans.flatMap((loan) => loan.payments) ?? [];
+  const budget = findBudget(state, userId);
+  if (!budget) return [];
+  const payments = budget.loans.flatMap((loan) => loan.payments);
   const entries: SpendingEntry[] = [];
-  for (const transaction of budget?.transactions ?? []) {
+  for (const transaction of budget.transactions) {
     if (
       transaction.removed ||
-      budget?.accounts.find((item) => item.id === transaction.accountId)
+      budget.accounts.find((item) => item.id === transaction.accountId)
         ?.kind === "tracking"
     )
       continue;
     let amount = 0;
-    if (
-      transaction.kind === "purchase" ||
-      transaction.kind === "refund" ||
-      (transaction.kind === "transfer" && transaction.categoryId)
-    )
-      amount = -transaction.amount;
+    if (countsTowardAmountPaid(transaction)) amount = -transaction.amount;
     else if (transaction.kind === "loan-payment")
       amount =
         payments.find((payment) => payment.id === transaction.linkedId)
           ?.interest ?? 0;
     if (!amount) continue;
+    const common = {
+      transactionId: transaction.id,
+      paidByYou: true,
+      month: transaction.expenseMonth,
+      date: transaction.date,
+      payee: transaction.payee,
+      accountId: transaction.accountId,
+    };
     if (transaction.lines || transaction.counterpartyShare) {
       for (const line of counterpartyLines(transaction))
         entries.push({
           id: `${userId}:${transaction.id}:${line.id}`,
-          transactionId: transaction.id,
-          paidByYou: true,
-          month: transaction.expenseMonth,
-          date: transaction.date,
-          payee: transaction.payee,
-          accountId: transaction.accountId,
+          ...common,
           categoryId: line.categoryId,
           amount:
             -line.amount -
@@ -73,12 +75,7 @@ export function personalSpendingEntries(
     }
     entries.push({
       id: `${userId}:${transaction.id}`,
-      transactionId: transaction.id,
-      paidByYou: true,
-      month: transaction.expenseMonth,
-      date: transaction.date,
-      payee: transaction.payee,
-      accountId: transaction.accountId,
+      ...common,
       categoryId: transaction.categoryId,
       amount,
     });

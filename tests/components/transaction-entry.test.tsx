@@ -7,23 +7,17 @@ import {
   deferred,
   findToast,
   openPurchase,
+  openTransaction,
   renderShell,
+  sent,
   budgetFixture,
+  withMom,
   transactionRow,
   waitForSaves,
 } from "./shell-harness";
 
-// The owner's budget with one person, Mom.
-const withMom = () =>
-  execute(budgetFixture(), "owner", {
-    type: "person.add",
-    id: "add-mom",
-    accountId: personAccountId("mom"),
-    name: "Mom",
-  });
-
 test("a save closes the editor at once, and a draft the server refuses comes back", async () => {
-  const gate = deferred<void>();
+  const gate = deferred();
   const shell = await renderShell({
     execute: async (input, server) => {
       await gate.promise;
@@ -86,12 +80,7 @@ test("choosing a person under People categorizes the whole purchase and survives
   const shell = await renderShell({
     book: budgetFixture(),
   });
-  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
-  await shell.user.click(
-    screen.getByRole("button", { name: "Add transaction" }),
-  );
-  await shell.user.keyboard("{Escape}");
-  const form = screen.getByRole("form", { name: "New transaction" });
+  const form = await openTransaction(shell.user);
   await shell.user.type(
     within(form).getByLabelText("Payee", { exact: true }),
     "Noodles Plus",
@@ -123,12 +112,7 @@ test("a person picked before the amount keeps the full share as the amount chang
   const shell = await renderShell({
     book: budgetFixture(),
   });
-  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
-  await shell.user.click(
-    screen.getByRole("button", { name: "Add transaction" }),
-  );
-  await shell.user.keyboard("{Escape}");
-  const form = screen.getByRole("form", { name: "New transaction" });
+  const form = await openTransaction(shell.user);
   await shell.user.type(
     within(form).getByLabelText("Payee", { exact: true }),
     "Noodles Plus",
@@ -173,12 +157,7 @@ test("a person picked before the amount keeps the full share as the amount chang
 
 test("a half share stays half as the amount is retyped", async () => {
   const shell = await renderShell({ book: withMom() });
-  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
-  await shell.user.click(
-    screen.getByRole("button", { name: "Add transaction" }),
-  );
-  await shell.user.keyboard("{Escape}");
-  const form = screen.getByRole("form", { name: "New transaction" });
+  const form = await openTransaction(shell.user);
   const outflow = within(form).getByLabelText("Outflow", { exact: true });
   const share = () =>
     within(form).getByRole("button", { name: /^Share / }).textContent;
@@ -205,24 +184,67 @@ test("a half share stays half as the amount is retyped", async () => {
   );
   await shell.user.click(screen.getByRole("option", { name: /Gifts/ }));
   await shell.user.click(within(form).getByRole("button", { name: "Save" }));
-  const { command } = shell.execute.mock.calls.at(-1)![0];
-  expect(command).toMatchObject({ amount: -3001, categoryId: "gifts" });
-  expect(command).toHaveProperty("counterpartyShare", {
-    accountId: personAccountId("mom"),
-    amount: 1500,
-  });
+  await waitForSaves();
+  expect(sent(shell.execute)).toMatchObject([
+    {
+      type: "transaction.upsert",
+      accountId: "checking",
+      amount: -3001,
+      categoryId: "gifts",
+      counterpartyShare: { accountId: personAccountId("mom"), amount: 1500 },
+    },
+  ]);
 });
+
+test.each([
+  { original: -1, share: 0, outflow: "20.00", amount: -2000 },
+  { original: -3000, share: 200, outflow: "20.00", amount: -2000 },
+  { original: -3000, share: 200, outflow: "40.00", amount: -4000 },
+])(
+  "retyping the outflow as $outflow keeps the fixed share of $share cents and its category",
+  async ({ original, share, outflow: next, amount }) => {
+    const book = execute(withMom(), "owner", {
+      type: "transaction.upsert",
+      id: "purchase",
+      transactionId: "purchase",
+      accountId: "checking",
+      date: "2026-10-05",
+      amount: original,
+      payee: "Noodles Plus",
+      categoryId: "gifts",
+      recordedAt: "2026-10-05T12:00:00Z",
+      counterpartyShare: { accountId: personAccountId("mom"), amount: share },
+    });
+    const shell = await renderShell({ book });
+    await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
+    await shell.user.click(transactionRow("Noodles Plus"));
+    await shell.user.keyboard("e");
+    const form = within(screen.getByRole("form", { name: "Edit transaction" }));
+    const outflow = form.getByLabelText("Outflow", { exact: true });
+    await shell.user.clear(outflow);
+    expect(form.getByRole("combobox", { name: "Category" })).toHaveProperty(
+      "value",
+      "Gifts",
+    );
+    await shell.user.type(outflow, next);
+    await shell.user.click(form.getByRole("button", { name: "Save" }));
+    await waitForSaves();
+    expect(sent(shell.execute)).toMatchObject([
+      {
+        transactionId: "purchase",
+        amount,
+        categoryId: "gifts",
+        counterpartyShare: { accountId: personAccountId("mom"), amount: share },
+      },
+    ]);
+  },
+);
 
 test("a share typed before the amount fills the outflow with it", async () => {
   const shell = await renderShell({
     book: withPeople(budgetFixture()),
   });
-  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
-  await shell.user.click(
-    screen.getByRole("button", { name: "Add transaction" }),
-  );
-  await shell.user.keyboard("{Escape}");
-  const form = screen.getByRole("form", { name: "New transaction" });
+  const form = await openTransaction(shell.user);
   await shell.user.click(within(form).getByRole("button", { name: /^Share / }));
   await shell.user.type(
     screen.getByRole("combobox", { name: "Who is this for" }),
@@ -398,15 +420,16 @@ test("a refund owed in full to a person reopens with its person and saves withou
   await shell.user.click(within(form).getByRole("button", { name: "Save" }));
   expect(screen.queryByRole("form", { name: "Edit transaction" })).toBeNull();
   await waitForSaves();
-  const { command } = shell.execute.mock.calls.at(-1)![0];
-  expect(command).toMatchObject({
-    type: "transaction.upsert",
-    transactionId: "refund",
-    accountId: "card",
-    amount: 1_154,
-    counterpartyShare: { accountId: personAccountId("mom"), amount: 1_154 },
-    categoryId: undefined,
-  });
+  expect(sent(shell.execute)).toMatchObject([
+    {
+      type: "transaction.upsert",
+      transactionId: "refund",
+      accountId: "card",
+      amount: 1_154,
+      counterpartyShare: { accountId: personAccountId("mom"), amount: 1_154 },
+      categoryId: undefined,
+    },
+  ]);
   await shell.reload();
   await shell.user.click(
     within(

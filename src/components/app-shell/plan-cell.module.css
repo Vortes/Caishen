@@ -1,0 +1,59 @@
+/* Controls sit over the plan row on the same grid. Only their own cells
+   intercept clicks, so the row underneath can still be selected. */
+.overlay {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* Over the rows below and the sticky column header, for the field's error. */
+.overlay[data-editing] {
+  z-index: 3;
+}
+
+/* Reads as the row's amount; a ring on hover says it opens something. Its
+   padding hangs past the column, so the figure keeps its right edge. */
+.amount,
+.property {
+  display: block;
+  height: var(--size-control-xs);
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-row);
+  background: none;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: box-shadow 150ms;
+}
+.amount {
+  margin-right: -6px;
+}
+.property {
+  margin: 0 -6px 0 auto;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.amount:hover,
+.amount[data-state="open"],
+.property:hover,
+.property[data-state="open"] {
+  box-shadow: inset 0 0 0 1px var(--control-border-active);
+  color: var(--text-primary);
+}
+
+@media (pointer: coarse) {
+  .amount,
+  .property {
+    height: var(--size-row-lg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .amount,
+  .property {
+    transition: none;
+  }
+}

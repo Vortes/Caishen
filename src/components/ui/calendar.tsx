@@ -17,7 +17,6 @@ import {
 import styles from "./calendar.module.css";
 import { IconButton } from "./icon-button";
 
-// What a surrounding field can ask of the calendar.
 export type CalendarHandle = {
   // Moves focus to the selected day, or today. False if nothing rendered yet.
   focusDay: () => boolean;
@@ -26,13 +25,12 @@ export type CalendarHandle = {
 // Dates cross this boundary as YYYY-MM-DD, like the rest of the app.
 // DayPicker works in local Dates, so each one is local midnight.
 function toDate(iso: string) {
-  const [year, month, day] = iso.split("-").map(Number);
-  return new Date(year!, month! - 1, day);
+  return new Date(`${iso}T00:00:00`);
 }
 
-function toIso(date: Date) {
+export function isoDate(year: number, month: number, day: number) {
   const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return `${String(year).padStart(4, "0")}-${pad(month)}-${pad(day)}`;
 }
 
 const labels = {
@@ -169,7 +167,11 @@ export function Calendar({
         required
         showOutsideDays
         selected={value ? toDate(value) : undefined}
-        onSelect={(date) => onSelect(toIso(date))}
+        onSelect={(date) =>
+          onSelect(
+            isoDate(date.getFullYear(), date.getMonth() + 1, date.getDate()),
+          )
+        }
         month={month}
         onMonthChange={setMonth}
         today={toDate(today)}

@@ -1,29 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { CommandInput } from "./fixtures/command";
 import {
   bookSchema,
   createBook,
   execute,
   projectBook,
   type Book,
-  type Command,
   type CommandSource,
 } from "../../src/domain/engine";
 import { personalSpendingEntries } from "../../src/domain/spending";
 
-// A transaction split into lines, each with its own category and amount.
-
 const month = "2026-10";
 const date = "2026-10-10";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
+
+const costcoPurchase = {
+  type: "transaction.upsert",
+  transactionId: "costco",
+  accountId: "checking",
+  date,
+  amount: -20_000,
+  payee: "Costco",
+  lines: [
+    { lineId: "food", categoryId: "groceries", amount: -15_000 },
+    { lineId: "paper", categoryId: "household", amount: -5_000 },
+  ],
+} satisfies CommandInput;
 
 function costcoBudget() {
   let book = createBook("alan", "Alan", month);
   let sequence = 0;
-  const run = (
-    command: WithoutId<Command>,
-    source: CommandSource = "user",
-  ): Book => {
+  const run = (command: CommandInput, source: CommandSource = "user"): Book => {
     book = execute(
       book,
       "alan",
@@ -53,6 +60,8 @@ function costcoBudget() {
     get book() {
       return book;
     },
+    purchase: () =>
+      book.budgets.alan!.transactions.find(({ id }) => id === "costco")!,
     category: (id: string) =>
       projectBook(book, "alan", month).categories.find(
         (item) => item.id === id,
@@ -62,18 +71,7 @@ function costcoBudget() {
 
 void test("a purchase split across two categories counts each line as that category's activity", () => {
   const budget = costcoBudget();
-  budget.run({
-    type: "transaction.upsert",
-    transactionId: "costco",
-    accountId: "checking",
-    date,
-    amount: -20_000,
-    payee: "Costco",
-    lines: [
-      { lineId: "food", categoryId: "groceries", amount: -15_000 },
-      { lineId: "paper", categoryId: "household", amount: -5_000 },
-    ],
-  });
+  budget.run(costcoPurchase);
   assert.equal(budget.category("groceries").activity, -15_000);
   assert.equal(budget.category("household").activity, -5_000);
 });
@@ -155,18 +153,7 @@ void test("a split card purchase moves each line's funded money into the card pa
 
 void test("categorizing a split transaction replaces its lines with the one category", () => {
   const budget = costcoBudget();
-  budget.run({
-    type: "transaction.upsert",
-    transactionId: "costco",
-    accountId: "checking",
-    date,
-    amount: -20_000,
-    payee: "Costco",
-    lines: [
-      { lineId: "food", categoryId: "groceries", amount: -15_000 },
-      { lineId: "paper", categoryId: "household", amount: -5_000 },
-    ],
-  });
+  budget.run(costcoPurchase);
   budget.run({
     type: "transaction.categorize",
     transactionId: "costco",
@@ -178,19 +165,7 @@ void test("categorizing a split transaction replaces its lines with the one cate
 
 void test("when the bank changes a split transaction's amount, its lines scale in proportion and it goes back to review", () => {
   const budget = costcoBudget();
-  budget.run({
-    type: "transaction.upsert",
-    transactionId: "costco",
-    accountId: "checking",
-    date,
-    amount: -20_000,
-    payee: "Costco",
-    status: "pending",
-    lines: [
-      { lineId: "food", categoryId: "groceries", amount: -15_000 },
-      { lineId: "paper", categoryId: "household", amount: -5_000 },
-    ],
-  });
+  budget.run({ ...costcoPurchase, status: "pending" });
   const posted = (amount: number) =>
     budget.run(
       {
@@ -202,41 +177,28 @@ void test("when the bank changes a split transaction's amount, its lines scale i
         payee: "Costco",
         status: "posted",
       },
-      "agent",
+      "provider",
     );
   posted(-20_000);
+  assert.equal(budget.purchase().reviewed, true);
   assert.equal(budget.category("groceries").activity, -15_000);
   assert.equal(budget.category("household").activity, -5_000);
   posted(-22_000);
+  assert.equal(budget.purchase().reviewed, false);
   assert.equal(budget.category("groceries").activity, -16_500);
   assert.equal(budget.category("household").activity, -5_500);
   posted(-22_001);
   assert.equal(budget.category("groceries").activity, -16_501);
   assert.equal(budget.category("household").activity, -5_500);
-  const costco = budget.book.budgets.alan!.transactions.find(
-    (item) => item.id === "costco",
-  )!;
-  assert.equal(costco.reviewed, false);
+  assert.equal(budget.purchase().reviewed, false);
 });
 
 void test("a split counts as categorized: an imported split purchase can be approved and a split inflow is a refund", () => {
   const budget = costcoBudget();
-  budget.run(
-    {
-      type: "transaction.upsert",
-      transactionId: "costco",
-      accountId: "checking",
-      date,
-      amount: -20_000,
-      payee: "Costco",
-      lines: [
-        { lineId: "food", categoryId: "groceries", amount: -15_000 },
-        { lineId: "paper", categoryId: "household", amount: -5_000 },
-      ],
-    },
-    "agent",
-  );
+  budget.run(costcoPurchase, "agent");
+  assert.equal(budget.purchase().reviewed, false);
   budget.run({ type: "transaction.approve", transactionIds: ["costco"] });
+  assert.equal(budget.purchase().reviewed, true);
   budget.run({
     type: "transaction.upsert",
     transactionId: "costco-return",
@@ -260,18 +222,7 @@ void test("a split counts as categorized: an imported split purchase can be appr
 
 void test("personal spending counts each line of a split under its own category", () => {
   const budget = costcoBudget();
-  budget.run({
-    type: "transaction.upsert",
-    transactionId: "costco",
-    accountId: "visa",
-    date,
-    amount: -20_000,
-    payee: "Costco",
-    lines: [
-      { lineId: "food", categoryId: "groceries", amount: -15_000 },
-      { lineId: "paper", categoryId: "household", amount: -5_000 },
-    ],
-  });
+  budget.run({ ...costcoPurchase, accountId: "visa" });
   assert.deepStrictEqual(
     personalSpendingEntries(budget.book, "alan").map((entry) => [
       entry.transactionId,
@@ -348,21 +299,15 @@ void test("a split works on a card refund, but not as a transfer or on a trackin
 
 void test("a stored split whose line names a category the budget doesn't have does not read", () => {
   const budget = costcoBudget();
-  budget.run({
-    type: "transaction.upsert",
-    transactionId: "costco",
-    accountId: "checking",
-    date,
-    amount: -20_000,
-    payee: "Costco",
-    lines: [
-      { lineId: "food", categoryId: "groceries", amount: -15_000 },
-      { lineId: "paper", categoryId: "household", amount: -5_000 },
-    ],
-  });
-  const stored = structuredClone(budget.book);
+  budget.run(costcoPurchase);
+  const stored = bookSchema.parse(budget.book);
   stored.budgets.alan!.transactions.find(
     ({ id }) => id === "costco",
   )!.lines![1]!.categoryId = "gone";
-  assert.equal(bookSchema.safeParse(stored).success, false);
+  const result = bookSchema.safeParse(stored);
+  assert.equal(result.success, false);
+  assert.deepEqual(
+    result.error.issues.map((issue) => issue.message),
+    ["Invalid transaction reference"],
+  );
 });

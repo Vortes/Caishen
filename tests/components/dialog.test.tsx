@@ -2,16 +2,10 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, test } from "vitest";
-import { ConfirmDialog, Dialog } from "~/components/ui/dialog";
+import { ConfirmDialog, Dialog, DialogHeader } from "~/components/ui/dialog";
 import { SurfaceProvider } from "~/components/ui/surface";
 import surface from "~/components/ui/surface.module.css";
-
-// The themed root the shell passes to the provider.
-function themedRoot() {
-  const root = document.createElement("div");
-  document.body.append(root);
-  return root;
-}
+import { themedRoot } from "./themed-root";
 
 test("a dialog renders its scrim and content in the provider's container", () => {
   const root = themedRoot();
@@ -68,7 +62,6 @@ test("a pending confirm dialog disables both buttons and refuses to close", asyn
   );
 
   await user.keyboard("{Escape}");
-  expect(dialog.isConnected).toBe(true);
   expect(
     screen.getByRole("alertdialog", { name: "Disconnect from Sam?" }),
   ).toBe(dialog);
@@ -213,10 +206,6 @@ test("a dialog returns focus to what opened it", async () => {
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(opener));
 });
-
-// The heading a free-form dialog draws for itself, in the confirm dialog's
-// style.
-import { DialogHeader } from "~/components/ui/dialog";
 
 test("a dialog header shows its title as the dialog's heading and its description", () => {
   render(

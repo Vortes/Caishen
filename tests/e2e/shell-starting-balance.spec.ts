@@ -6,6 +6,7 @@ import {
   readyToAssign,
   reloadBudget,
   saved,
+  transactionRow,
   transactions,
 } from "./shell-controls";
 
@@ -15,7 +16,7 @@ test("a cash Starting Balance can be edited and counts once after a purchase and
 }) => {
   await expect(readyToAssign(page)).toHaveText("$700.00");
   await openRegister(page, budget.account);
-  const opening = transactions(page).filter({ hasText: "Starting Balance" });
+  const opening = transactionRow(page, "Starting Balance");
   await expect(opening).toContainText("$1,000.00");
   await expect(opening.getByLabel("Cleared", { exact: true })).toBeVisible();
   await expect(
@@ -62,10 +63,15 @@ test("a cash Starting Balance can be edited and counts once after a purchase and
   await expect(readyToAssign(page)).toHaveText("$900.00");
   await openRegister(page, budget.account);
   await expect(opening).toHaveCount(1);
+  await expect(opening).toContainText("$1,200.00");
+  await expect(transactionRow(page, "Opening balance market")).toContainText(
+    "$30.00",
+  );
+  await expect(transactions(page)).toHaveCount(2);
   await expect(accountBalance(page)).toHaveText("$1,170.00");
 });
 
-test("card debt and zero openings follow account, month, and search filters", async ({
+test("card debt and zero openings follow account and search filters", async ({
   page,
   budgets,
 }) => {
@@ -84,15 +90,15 @@ test("card debt and zero openings follow account, month, and search filters", as
   await budgets.signIn(page, budget);
   await expect(readyToAssign(page)).toHaveText("$700.00");
   await openRegister(page, "Travel card");
-  const card = transactions(page)
-    .filter({ hasText: "Starting Balance" })
-    .filter({ hasText: "Category not needed" });
+  const card = transactionRow(page, "Starting Balance").filter({
+    hasText: "Category not needed",
+  });
   await expect(card).toContainText("$1,200.00");
   await expect(accountBalance(page)).toHaveText("-$1,200.00");
   await expect(
-    transactions(page)
-      .filter({ hasText: "Starting Balance" })
-      .filter({ hasText: "Inflow: Ready to Assign" }),
+    transactionRow(page, "Starting Balance").filter({
+      hasText: "Inflow: Ready to Assign",
+    }),
   ).toHaveCount(0);
   const purchase = await fillPurchase(page, budget, "Card market", "30");
   await purchase.getByRole("button", { name: "Save", exact: true }).click();
@@ -104,19 +110,27 @@ test("card debt and zero openings follow account, month, and search filters", as
   await expect(card).toContainText("$1,200.00");
   await expect(accountBalance(page)).toHaveText("-$1,230.00");
   await page.goto(`/app/accounts?month=${budget.month}`);
-  const openings = transactions(page).filter({ hasText: "Starting Balance" });
+  const openings = transactionRow(page, "Starting Balance");
   await expect(openings).toHaveCount(3);
   await expect(openings.filter({ hasText: "Savings" })).toContainText("$0.00");
+  const market = transactionRow(page, "Card market");
+  await expect(market).toBeVisible();
+  await expect(transactions(page)).toHaveCount(4);
   const search = page.getByPlaceholder("Search all accounts");
   await search.fill("Starting Balance");
   await expect(openings).toHaveCount(3);
+  await expect(market).toHaveCount(0);
+  await expect(transactions(page)).toHaveCount(3);
   await search.fill("Travel card");
   await expect(openings).toHaveCount(1);
   await expect(card).toBeVisible();
   await search.fill("no-such-merchant");
   await expect(openings).toHaveCount(0);
+  await expect(transactions(page)).toHaveCount(0);
   await search.clear();
   await expect(openings).toHaveCount(3);
+  await expect(market).toBeVisible();
+  await expect(transactions(page)).toHaveCount(4);
 });
 
 test("compact all-account Starting Balances use ordinary adjustment rows", async ({
@@ -137,7 +151,7 @@ test("compact all-account Starting Balances use ordinary adjustment rows", async
   await budgets.signIn(page, budget);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/app/accounts?month=${budget.month}`);
-  const openings = transactions(page).filter({ hasText: "Starting Balance" });
+  const openings = transactionRow(page, "Starting Balance");
   await expect(openings).toHaveCount(2);
   await expect(
     openings.filter({ hasText: "Inflow: Ready to Assign" }),
@@ -149,21 +163,39 @@ test("compact all-account Starting Balances use ordinary adjustment rows", async
 
 test("compact positive openings retain the register's positive money treatment", async ({
   page,
-  budget,
+  budgets,
 }) => {
+  const budget = await budgets.create({
+    purchase: { payee: "Market", amount: 1_200 },
+  });
+  await page.goto(shellPath);
+  await budgets.signIn(page, budget);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/app/accounts/checking?month=${budget.month}`);
-  const amount = transactions(page)
-    .filter({ hasText: "Starting Balance" })
-    .getByText("$1,000.00", { exact: true });
+  const amount = transactionRow(page, "Starting Balance").getByText(
+    "$1,000.00",
+    { exact: true },
+  );
   await expect(amount).toBeVisible();
-  const positiveColor = await amount.evaluate((el) => {
-    const probe = document.createElement("span");
-    probe.style.color = "var(--money-positive)";
-    el.append(probe);
-    const color = getComputedStyle(probe).color;
-    probe.remove();
-    return color;
-  });
+  const positiveColor = await page
+    .getByRole("group", { name: "Transactions", exact: true })
+    .evaluate((el) => {
+      const token = getComputedStyle(el)
+        .getPropertyValue("--money-positive")
+        .trim();
+      if (!CSS.supports("color", token))
+        throw new Error("Missing or invalid --money-positive");
+      const probe = document.createElement("span");
+      probe.style.color = token;
+      el.append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    });
   await expect(amount).toHaveCSS("color", positiveColor);
+  const purchase = transactionRow(page, "Market").getByText("$12.00", {
+    exact: true,
+  });
+  await expect(purchase).toBeVisible();
+  await expect(purchase).not.toHaveCSS("color", positiveColor);
 });

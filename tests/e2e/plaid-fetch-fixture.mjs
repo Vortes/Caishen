@@ -9,7 +9,7 @@ if (process.env.CAISHEN_E2E_PLAID_FIXTURE !== "1")
   );
 const originalFetch = globalThis.fetch;
 const prefix = "caishen-e2e-plaid:";
-const delivered = new Set();
+const delivered = new Map();
 function decode(token) {
   if (typeof token !== "string" || !token.startsWith(prefix))
     throw new Error(
@@ -21,32 +21,26 @@ function decode(token) {
     ).toString(),
   );
 }
-function accountRows(token) {
-  const item = decode(token);
-  return item.accounts.map(({ id, name, mask, type, subtype }) => ({
-    account_id: id,
-    name,
-    mask,
-    type,
-    subtype,
-    official_name: null,
-    balances: {
-      current: balance(item, id),
-      available: balance(item, id),
-      iso_currency_code: "USD",
-      unofficial_currency_code: null,
-    },
-  }));
-}
-function balance(item, accountId) {
-  return (
-    1000 -
-    (delivered.has(item.id)
-      ? (item.transactions ?? [])
-          .filter((transaction) => transaction.account_id === accountId)
-          .reduce((total, transaction) => total + transaction.amount, 0)
-      : 0)
-  );
+function accountRows(item) {
+  const balances = delivered.get(item.id);
+  return item.accounts.map(({ id, name, mask, type, subtype }) => {
+    const credit = type === "credit";
+    const current = (credit ? balances?.card : balances?.checking) ?? 1000;
+    return {
+      account_id: id,
+      name,
+      mask,
+      type,
+      subtype,
+      official_name: null,
+      balances: {
+        current,
+        available: credit ? null : (balances?.available ?? current),
+        iso_currency_code: "USD",
+        unofficial_currency_code: null,
+      },
+    };
+  });
 }
 globalThis.fetch = async (input, init) => {
   const url = new URL(
@@ -80,7 +74,7 @@ globalThis.fetch = async (input, init) => {
       break;
     case "/accounts/get":
       answer = {
-        accounts: accountRows(body.access_token),
+        accounts: accountRows(decode(body.access_token)),
         item: { institution_id: "ins-e2e-chase", institution_name: "Chase" },
       };
       break;
@@ -104,7 +98,7 @@ globalThis.fetch = async (input, init) => {
         transactions.length > 0 &&
         (body.cursor === "e2e-ready" ||
           (!body.cursor && delivered.has(item.id)));
-      if (send) delivered.add(item.id);
+      if (send) delivered.set(item.id, item.balances);
       // Each update after that brings the bank's next change, if it has one:
       // the cursor says how many the app already has.
       const had =
@@ -112,8 +106,9 @@ globalThis.fetch = async (input, init) => {
           ? 0
           : Number(/^e2e-update-(\d+)$/.exec(body.cursor ?? "")?.[1] ?? NaN);
       const update = item.updates?.[had];
+      if (update) delivered.set(item.id, update.balances);
       answer = {
-        accounts: accountRows(body.access_token),
+        accounts: accountRows(item),
         added: update ? update.added : send ? transactions : [],
         modified: [],
         removed: update ? update.removed : [],

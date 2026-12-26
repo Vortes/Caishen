@@ -129,8 +129,6 @@ model BankProviderEvent {
 // replaces the connection's synchronizedAccountIds list). status is text whose
 // values only grow: shared, unavailable, revoked, retired. A row Plaid
 // reported again under a new id points at the row that took its place.
-// This release reads these rows and still writes the connection's JSON
-// lists; the writer release copies the lists into rows.
 // The migration also adds a partial unique index Prisma cannot express:
 // (connectionId, persistentAccountId) WHERE status = 'shared' AND
 // persistentAccountId IS NOT NULL.

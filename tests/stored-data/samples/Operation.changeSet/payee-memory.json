@@ -14,15 +14,41 @@
         "userId": "alex",
         "payeeKey": "coffee shop"
       }
+    },
+    {
+      "table": "payeeMemory",
+      "id": "alex/espresso",
+      "revision": 13,
+      "deleted": true,
+      "data": null
     }
   ],
   "before": [
     {
       "table": "payeeMemory",
       "id": "alex/coffee shop",
-      "revision": 0,
-      "deleted": true,
-      "data": null
+      "revision": 10,
+      "deleted": false,
+      "data": {
+        "payee": "Coffee Shop",
+        "kind": "category",
+        "categoryId": "groceries",
+        "userId": "alex",
+        "payeeKey": "coffee shop"
+      }
+    },
+    {
+      "table": "payeeMemory",
+      "id": "alex/espresso",
+      "revision": 10,
+      "deleted": false,
+      "data": {
+        "payee": "Espresso",
+        "kind": "category",
+        "categoryId": "groceries",
+        "userId": "alex",
+        "payeeKey": "espresso"
+      }
     }
   ]
 }

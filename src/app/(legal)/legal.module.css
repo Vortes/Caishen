@@ -1,9 +1,7 @@
 .page {
-  --policy-text: var(--foreground, var(--ink));
-  --policy-muted: var(--muted-foreground, var(--muted));
   min-height: 100dvh;
-  background: var(--background, var(--canvas));
-  color: var(--policy-text);
+  background: var(--background);
+  color: var(--foreground);
   font-size: 16px;
   line-height: 1.75;
 }
@@ -41,7 +39,7 @@
   display: inline-flex;
   min-height: 44px;
   align-items: center;
-  color: var(--policy-muted);
+  color: var(--muted-foreground);
 }
 
 .page a {
@@ -49,7 +47,7 @@
 }
 
 .page a:hover {
-  color: var(--policy-text);
+  color: var(--foreground);
 }
 
 .skipLink {
@@ -59,7 +57,7 @@
   z-index: 100;
   transform: translateY(-200%);
   padding: 8px 16px;
-  background: var(--background, var(--canvas));
+  background: var(--background);
 }
 
 .skipLink:focus {
@@ -92,7 +90,7 @@
 }
 
 .content header > p:first-of-type {
-  color: var(--policy-muted);
+  color: var(--muted-foreground);
   font-size: 14px;
 }
 

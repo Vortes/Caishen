@@ -14,7 +14,7 @@ import {
 } from "./surface";
 import styles from "./surface.module.css";
 
-export type PopoverSize = "form" | "wide" | "trigger";
+type PopoverSize = "form" | "wide" | "trigger";
 
 type Placement = {
   label: string;
@@ -69,7 +69,7 @@ export function Popover(props: TriggerProps | AnchorProps) {
     side = "bottom",
     align = "start",
     size,
-    motion = "frequent",
+    motion,
     arrow = false,
     children,
   } = props;
@@ -88,7 +88,12 @@ export function Popover(props: TriggerProps | AnchorProps) {
   return (
     <Primitive.Root open={open} onOpenChange={setOpen}>
       {props.trigger && (
-        <Primitive.Trigger asChild>{props.trigger}</Primitive.Trigger>
+        <Primitive.Trigger
+          asChild
+          {...(open && id !== undefined && { "aria-controls": id })}
+        >
+          {props.trigger}
+        </Primitive.Trigger>
       )}
       {/* After the trigger, so it replaces the trigger as the anchor. */}
       {props.anchor && (
@@ -99,7 +104,7 @@ export function Popover(props: TriggerProps | AnchorProps) {
       <Primitive.Portal container={container}>
         <Primitive.Content
           {...motionProps}
-          id={id}
+          {...(id !== undefined && { id })}
           className={className}
           aria-label={label}
           side={side}

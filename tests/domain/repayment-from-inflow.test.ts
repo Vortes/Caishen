@@ -1,19 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { CommandInput } from "./fixtures/command";
 import {
+  AccountingError,
   addMember,
   budgetSchema,
   createBook,
   execute,
   projectBook,
   type Book,
-  type Command,
 } from "../../src/domain/engine";
 import { withPeople } from "../../src/domain/people";
 import { envelopeOf, personId, withPerson } from "./fixtures/people";
 
 const month = "2026-11";
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 
 // Alan has $1,000 in checking and a Sapphire card. Mom owes $300 for a
 // dinner he put on the card.
@@ -24,7 +24,7 @@ function momOwes() {
     "Mom",
   );
   let sequence = 0;
-  const run = (command: WithoutId<Command>) => {
+  const run = (command: CommandInput) => {
     book = execute(book, "alan", {
       ...command,
       id: `operation-${++sequence}`,
@@ -140,10 +140,14 @@ void test("a repayment onto a card reads back from storage", () => {
     counterpartyAccountId: personId("Mom"),
   });
 
-  const stored = budgetSchema.safeParse(
+  const stored = budgetSchema.parse(
     JSON.parse(JSON.stringify(budget.book.budgets.alan)),
   );
-  assert.deepEqual(stored.error?.issues ?? [], []);
+  const payment = stored.transactions.find(({ id }) => id === "payment")!;
+  assert.equal(payment.kind, "reimbursement");
+  assert.equal(payment.linkedCounterpartyAccountId, personId("Mom"));
+  assert.equal(payment.providerId, "plaid:payment");
+  assert.equal(payment.amount, 30_000);
 });
 
 void test("saying nobody paid it makes Mom's repayment a statement credit again", () => {
@@ -225,21 +229,22 @@ void test("Mom's repayment can move to Dad, who owed the same", () => {
     counterpartyShare: { accountId: personId("Dad"), amount: 30_000 },
     recordedAt: `${month}-01T12:00:00Z`,
   });
-  const repaid = (from: string, id: string) =>
-    (book = execute(book, "alan", {
+  const repaid = (from: string, id: string) => {
+    book = execute(book, "alan", {
       type: "transaction.repayment",
       id,
       transactionId: "payment",
       counterpartyAccountId: personId(from),
-    }));
-  repaid("Mom", "to-mom");
-  repaid("Mom", "to-mom-again");
-  repaid("Dad", "to-dad");
-
-  const view = projectBook(book, "alan", month);
-  const owed = (name: string) =>
-    view.accounts.find((item) => item.id === personId(name))!.balance;
-  assert.deepEqual([owed("Mom"), owed("Dad")], [30_000, 0]);
+    });
+    const view = projectBook(book, "alan", month);
+    return ["Mom", "Dad"].map(
+      (name) =>
+        view.accounts.find((item) => item.id === personId(name))!.balance,
+    );
+  };
+  assert.deepEqual(repaid("Mom", "to-mom"), [0, 30_000]);
+  assert.deepEqual(repaid("Mom", "to-mom-again"), [0, 30_000]);
+  assert.deepEqual(repaid("Dad", "to-dad"), [30_000, 0]);
 });
 
 void test("a payment is refused from someone who owed less, and for anything but posted money coming in", () => {
@@ -275,7 +280,10 @@ void test("a payment is refused from someone who owed less, and for anything but
   assert.throws(() => repay("pending", "Mom"), /once it posts/);
   assert.throws(() => repay("dinner", "Mom"), /Only money coming in/);
   assert.throws(() => repay("payment", null), /isn't a repayment/);
-  assert.throws(() => repay("payment", "Nobody"), /Account not found|access/);
+  assert.throws(() => repay("payment", "Nobody"), {
+    name: AccountingError.name,
+    message: "Account access denied",
+  });
 
   budget.run({
     type: "transaction.upsert",

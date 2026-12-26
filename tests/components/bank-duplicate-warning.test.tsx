@@ -38,12 +38,22 @@ function review(verdict: Review["verdict"]): Review {
     ],
   };
 }
+function conflict(): never {
+  throw new TRPCError({
+    code: "CONFLICT",
+    message:
+      "Your bank accounts changed. Review the connection again before continuing.",
+  });
+}
+
 async function linked(
   verdict: Review["verdict"],
   options: { review?: () => Review; exchange?: () => { id: string } } = {},
 ) {
+  const opened = vi.fn<(token: string) => void>();
   const create = vi.fn<PlaidSdk["create"]>((options) => ({
     open: () => {
+      opened(options.token);
       if (options.token === "link-new")
         options.onSuccess("held-public-token", metadata);
     },
@@ -55,7 +65,8 @@ async function linked(
     expiration: "2026-10-21T00:00:00Z",
   }));
   const check = vi.fn(options.review ?? (() => review(verdict)));
-  const exchange = vi.fn(options.exchange ?? (() => ({ id: "second-bank" })));
+  const exchange = vi.fn(() => ({ id: "second-bank" }));
+  if (options.exchange) exchange.mockImplementationOnce(options.exchange);
   const shell = await renderShell({
     overview: () =>
       readyOverview({
@@ -67,7 +78,7 @@ async function linked(
   await shell.user.click(
     screen.getByRole("button", { name: "Connect a bank" }),
   );
-  return { ...shell, token, check, exchange, create };
+  return { ...shell, token, check, exchange, opened };
 }
 
 test("all-connected Link shows masked accounts and only Close without exchanging the token", async () => {
@@ -75,8 +86,9 @@ test("all-connected Link shows masked accounts and only Close without exchanging
   const dialog = await screen.findByRole("dialog", {
     name: "These accounts are already connected",
   });
-  expect(within(dialog).getByText("Everyday Checking")).toBeTruthy();
-  expect(within(dialog).getByText(/1234/)).toBeTruthy();
+  const account = within(within(dialog).getByRole("listitem"));
+  expect(account.getByText("Everyday Checking")).toBeTruthy();
+  expect(account.getByText("•••• 1234")).toBeTruthy();
   expect(
     within(dialog)
       .getAllByRole("button")
@@ -100,16 +112,20 @@ test("partial duplicate review offers shared-account recovery first and exchange
   const dialog = await screen.findByRole("dialog", {
     name: "You already connected this bank",
   });
+  const recover = within(dialog).getByRole("button", {
+    name: "Choose shared accounts",
+  });
+  const connect = within(dialog).getByRole("button", {
+    name: "Connect anyway",
+  });
   expect(
-    within(dialog).getByRole("button", { name: "Choose shared accounts" }),
+    recover.compareDocumentPosition(connect) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   expect(within(dialog).getByText(/second login.*stop updates/i)).toBeTruthy();
   expect(shell.exchange).not.toHaveBeenCalled();
-  await shell.user.click(
-    within(dialog).getByRole("button", { name: "Connect anyway" }),
-  );
+  await shell.user.click(connect);
   await waitFor(() =>
-    expect(shell.exchange).toHaveBeenCalledWith({
+    expect(shell.exchange).toHaveBeenCalledExactlyOnceWith({
       publicToken: "held-public-token",
       metadata,
       reviewId: "a".repeat(64),
@@ -137,6 +153,9 @@ test("unknown matches explain missing details and open the existing bank from a 
       connectionId: "chase-existing",
     }),
   );
+  await waitFor(() =>
+    expect(shell.opened).toHaveBeenLastCalledWith("link-existing"),
+  );
   expect(shell.exchange).not.toHaveBeenCalled();
 });
 
@@ -144,13 +163,7 @@ test("a changed connection is reviewed again and an all-connected result removes
   let calls = 0;
   const shell = await linked("some", {
     review: () => review(calls++ === 0 ? "some" : "all"),
-    exchange: () => {
-      throw new TRPCError({
-        code: "CONFLICT",
-        message:
-          "Your bank accounts changed. Review the connection again before continuing.",
-      });
-    },
+    exchange: conflict,
   });
   const first = await screen.findByRole("dialog", {
     name: "You already connected this bank",
@@ -167,6 +180,10 @@ test("a changed connection is reviewed again and an all-connected result removes
   expect(within(refreshed).getByRole("alert").textContent).toMatch(
     /bank accounts changed/i,
   );
+  expect(shell.check).toHaveBeenNthCalledWith(2, {
+    metadata,
+    recordCompletion: false,
+  });
   expect(shell.exchange).toHaveBeenCalledTimes(1);
 });
 
@@ -193,14 +210,13 @@ test("a removed existing connection is explained before retrying a held Link tok
     review: () =>
       calls++ === 0
         ? review("some")
-        : { ...review("none"), connections: [], mayDisconnectExisting: false },
-    exchange: () => {
-      throw new TRPCError({
-        code: "CONFLICT",
-        message:
-          "Your bank accounts changed. Review the connection again before continuing.",
-      });
-    },
+        : {
+            ...review("none"),
+            reviewId: "b".repeat(64),
+            connections: [],
+            mayDisconnectExisting: false,
+          },
+    exchange: conflict,
   });
   const first = await screen.findByRole("dialog", {
     name: "You already connected this bank",
@@ -217,8 +233,19 @@ test("a removed existing connection is explained before retrying a held Link tok
   expect(
     within(refreshed).queryByRole("button", { name: "Choose shared accounts" }),
   ).toBeNull();
-  expect(
-    within(refreshed).getByRole("button", { name: "Connect anyway" }),
-  ).toBeTruthy();
+  expect(shell.check).toHaveBeenNthCalledWith(2, {
+    metadata,
+    recordCompletion: false,
+  });
   expect(shell.exchange).toHaveBeenCalledTimes(1);
+
+  await shell.user.click(
+    within(refreshed).getByRole("button", { name: "Connect anyway" }),
+  );
+  await waitFor(() => expect(shell.exchange).toHaveBeenCalledTimes(2));
+  expect(shell.exchange).toHaveBeenNthCalledWith(2, {
+    publicToken: "held-public-token",
+    metadata,
+    reviewId: "b".repeat(64),
+  });
 });

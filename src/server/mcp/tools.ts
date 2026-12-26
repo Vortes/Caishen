@@ -1,11 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z, type AnyZodObject } from "zod";
+import { z } from "zod";
 import { CLIENT_FORMAT, CLIENT_FORMAT_HEADER } from "~/domain/client-format";
-import { commandSchema, ledgerCommandSchema } from "~/domain/engine";
-import type { Command, LedgerCommand } from "~/domain/engine";
-import { budgetDay } from "~/domain/user-command";
+import {
+  commandSchema,
+  ledgerCommandSchema,
+  monthSchema,
+} from "~/domain/engine";
+import { budgetDay } from "~/domain/calendar-date";
 import type { ChangeSet } from "~/domain/rows";
+import {
+  budgetName,
+  budgetTimezone,
+  starterCategory,
+  starterCategoryLimit,
+} from "~/server/api/budget-input";
 import { createCaller } from "~/server/api/root";
 import { ObservedRevision } from "~/server/api/revision-header";
 import { db } from "~/server/db";
@@ -13,31 +22,21 @@ import type { AssistantAccess } from "~/server/services/connected-assistants";
 import { addCounterpartyAccounts } from "~/server/services/household-operations";
 import { readHouseholdRevision } from "~/server/storage/rows";
 
-const month = z
-  .string()
-  .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
-  .describe("A budget month, YYYY-MM.");
+const month = monthSchema.describe("A budget month, YYYY-MM.");
 const day = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/)
   .describe("A day, YYYY-MM-DD.");
 
 // The engine's commands, with the operation id the server assigns left out.
-const withoutId = (schema: AnyZodObject) => schema.omit({ id: true });
-const assistantCommandSchema = z.discriminatedUnion(
-  "type",
-  ledgerCommandSchema.options.map(withoutId) as unknown as [
-    AnyZodObject,
-    AnyZodObject,
-    ...AnyZodObject[],
-  ],
-);
-// Bank activity is recorded only as a transaction.
-const recordImportSchema = withoutId(
-  commandSchema.options.find(
-    (option) => option.shape.type.value === "transaction.upsert",
-  )!,
-);
+const withoutId = ({
+  shape: { id: _id, ...fields },
+}: (typeof ledgerCommandSchema.options)[number]) => z.object(fields);
+const [first, ...rest] = ledgerCommandSchema.options;
+const assistantCommandSchema = z.discriminatedUnion("type", [
+  withoutId(first),
+  ...rest.map(withoutId),
+]);
 
 const CONVENTIONS = `Amounts are integer cents in US dollars: outflows are negative and inflows positive on account transactions. Days are YYYY-MM-DD and months YYYY-MM. Read ids with the get_ tools; give anything new (a transactionId, categoryId, accountId, lineId) a fresh UUID.`;
 
@@ -50,28 +49,27 @@ const OMITTED = new Set([
   "revision",
   "audit",
 ]);
-function compact(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(compact);
-  if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([key, item]) => !OMITTED.has(key) && item !== undefined)
-      .map(([key, item]) => [key, compact(item)]),
-  );
-}
-
 function reply(value: unknown) {
+  const text = JSON.stringify(value, (key, item: unknown) =>
+    OMITTED.has(key) ? undefined : item,
+  );
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(compact(value)) }],
+    content: [{ type: "text" as const, text }],
   };
 }
 
 const CHANGED_ROW_LIMIT = 40;
-function changed(operationId: string, result: { changeSet: ChangeSet | null }) {
-  const rows = result.changeSet?.after ?? [];
+function changed(
+  submittedId: string,
+  { changeSet }: { changeSet: ChangeSet | null },
+) {
+  const operationId = changeSet?.operationId ?? submittedId;
+  const rows = changeSet?.after ?? [];
   return {
     operationId,
-    undo: `To undo, call change_budget with {"type":"revert","targetOperationId":"${operationId}"}.`,
+    ...(changeSet && {
+      undo: `To undo, call change_budget with {"type":"revert","targetOperationId":"${operationId}"}.`,
+    }),
     changed: rows.slice(0, CHANGED_ROW_LIMIT).map((row) => ({
       table: row.table,
       id: row.id,
@@ -123,7 +121,9 @@ export function createCaishenMcpServer(input: {
     const result = await state(requested);
     if (result.status === "new")
       throw new Error(
-        "This Caishen user has no budget yet. Create one with setup_budget.",
+        access === "read"
+          ? "This Caishen user has no budget yet. Ask them to create one in Caishen."
+          : "This Caishen user has no budget yet. Create one with setup_budget.",
       );
     if (result.status !== "ready")
       throw new Error(
@@ -225,7 +225,7 @@ export function createCaishenMcpServer(input: {
     {
       title: "Read personal spending",
       description:
-        "The user's personal spending entries by month and category: their share of what they paid, plus their share of their partner's purchases. Repayments and settlements are not spending.",
+        "The user's share of spending on their own accounts by month and category. Excludes purchases paid by a partner, repayments and settlements.",
       inputSchema: { from: month.optional(), to: month.optional() },
       annotations: read,
     },
@@ -270,8 +270,7 @@ export function createCaishenMcpServer(input: {
     "get_banks",
     {
       title: "Read bank connections and the bank inbox",
-      description:
-        "The user's bank connections with their status and last update, and the bank inbox: imported bank activity waiting to be recorded, matched, approved or rejected with resolve_bank_item.",
+      description: `The user's bank connections with their status and last update, and the bank inbox: imported bank activity waiting to be recorded, matched, approved or rejected ${access === "read" ? "in Caishen" : "with resolve_bank_item"}.`,
       inputSchema: {},
       annotations: read,
     },
@@ -297,7 +296,7 @@ export function createCaishenMcpServer(input: {
     async ({ command }) => {
       const id = randomUUID();
       const result = await caller().budget.execute({
-        command: { ...command, id } as LedgerCommand,
+        command: ledgerCommandSchema.parse({ ...command, id }),
         baseRevision: await revision(),
         clientId: "connected-assistant",
       });
@@ -305,6 +304,10 @@ export function createCaishenMcpServer(input: {
     },
   );
 
+  const recordImportSchema =
+    assistantCommandSchema.optionsMap.get("transaction.upsert");
+  if (!recordImportSchema)
+    throw new Error("Missing transaction.upsert command schema.");
   server.registerTool(
     "resolve_bank_item",
     {
@@ -332,7 +335,12 @@ export function createCaishenMcpServer(input: {
         existingTransactionId: input.existingTransactionId,
         review: input.review,
         ...(input.command
-          ? { command: { ...input.command, id: operationId } as Command }
+          ? {
+              command: commandSchema.parse({
+                ...input.command,
+                id: operationId,
+              }),
+            }
           : { operationId }),
         ...(input.ignore ? { decidedAt: new Date().toISOString() } : {}),
       });
@@ -362,19 +370,13 @@ export function createCaishenMcpServer(input: {
       description:
         "Creates the budget for a Caishen user who has signed up but has none yet, with optional starter categories.",
       inputSchema: {
-        name: z.string().trim().min(1).max(120).describe("The budget's name."),
-        timezone: z
-          .string()
-          .max(100)
-          .describe("An IANA timezone, like America/New_York."),
+        name: budgetName.describe("The budget's name."),
+        timezone: budgetTimezone.describe(
+          "An IANA timezone, like America/New_York.",
+        ),
         categories: z
-          .array(
-            z.object({
-              name: z.string().trim().min(1).max(120),
-              group: z.string().max(120),
-            }),
-          )
-          .max(500)
+          .array(starterCategory)
+          .max(starterCategoryLimit)
           .default([]),
       },
       annotations: { ...write, destructiveHint: false },
@@ -423,12 +425,12 @@ export function createCaishenMcpServer(input: {
       inputSchema: { action: z.enum(["resend", "cancel"]) },
       annotations: write,
     },
-    async ({ action }) =>
-      reply(
-        action === "resend"
-          ? await caller().budget.resendInvitation()
-          : await caller().budget.cancelInvitation(),
-      ),
+    async ({ action }) => {
+      if (action === "resend")
+        return reply(await caller().budget.resendInvitation());
+      await caller().budget.cancelInvitation();
+      return reply({ cancelled: true });
+    },
   );
 
   server.registerTool(
@@ -439,8 +441,8 @@ export function createCaishenMcpServer(input: {
         "Joins the household of the partner who sent the user an invitation, from the invitation link the user pasted. A user with no budget yet also needs a budget name and timezone.",
       inputSchema: {
         invitationLink: z.string().url().max(2048),
-        name: z.string().trim().min(1).max(120).optional(),
-        timezone: z.string().max(100).optional(),
+        name: budgetName.optional(),
+        timezone: budgetTimezone.optional(),
       },
       annotations: write,
     },

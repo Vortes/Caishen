@@ -8,17 +8,12 @@ import type { DitherColor, Seed } from "./palette";
 import { seedOfColor } from "./palette";
 import {
   buildBandScale,
-  buildXScale,
   buildYScale,
   computeBands,
   indexAtBand,
-  nearestIndex,
   type StackType,
 } from "./scales";
-import type { Dimensions } from "./use-chart-dimensions";
-
-/** Which chart root a part is composed under — drives the boundary guards. */
-export type ChartType = "area" | "bar" | "line" | "pie" | "radar";
+import { type Dimensions, useChartPlot } from "./use-chart-dimensions";
 
 export type ChartConfig = Record<
   string,
@@ -35,22 +30,14 @@ export type Margins = {
 type Row = Record<string, unknown>;
 
 export type AreaVariant = "gradient" | "dotted" | "hatched" | "solid";
-export type StrokeVariant = "solid" | "dashed";
-export type SeriesKind = "area" | "line" | "bar";
-
-/** What each series part (<Area />, <Line />, <Bar />) registers so the canvas
- * knows which series to paint and how. */
 export type SeriesSpec = {
   dataKey: string;
-  kind: SeriesKind;
   variant: AreaVariant;
-  strokeVariant: StrokeVariant;
 };
 
 export type ChartContextValue = {
-  chartType: ChartType; // which root this part is under
   config: ChartConfig;
-  configKeys: string[]; // series order — drives stacking + legend
+  configKeys: string[]; // series order for stacking
   data: Row[];
   dataLength: number;
   stackType: StackType;
@@ -60,7 +47,6 @@ export type ChartContextValue = {
   ready: boolean; // true once measured (width > 0)
 
   xCenter: (index: number) => number; // category centre px within the plot
-  bandwidth: number; // category slot width (0 for point/area scales)
   indexAtX: (px: number) => number; // nearest category for a pointer x
   // Bar geometry in plot px — one source of truth for the canvas + click rects.
   barSlot: (
@@ -70,19 +56,14 @@ export type ChartContextValue = {
   ) => { x: number; width: number };
   y: ScaleLinear<number, number>; // value → px within the plot
   bands: Record<string, [number, number][]>; // per-series [y0, y1] per row
-  max: number;
-  min: number; // most-negative value (0 when nothing dips below the baseline)
 
   // Interaction state, shared by every part.
   selectedDataKey: string | null;
   selectDataKey: (key: string | null) => void;
-  /** Legend-hover spotlight — dims every series but this one while set. */
+  /** Focus spotlight — dims every series but this one while set. */
   focusDataKey: string | null;
-  setFocusDataKey: (key: string | null) => void;
   hoverIndex: number | null;
   setHoverIndex: (index: number | null) => void;
-  markerIndex: number | null; // controlled crosshair override (e.g. committed point)
-  cursorX: number;
   setCursorX: (px: number) => void;
   isMouseInChart: boolean;
   setMouseInChart: (over: boolean) => void;
@@ -100,60 +81,19 @@ export type ChartContextValue = {
   animate: boolean;
   animationDuration: number;
   revision: number;
-  entranceDone: boolean; // true once the entrance has played — gates SVG markers
-  markEntranceDone: () => void; // the canvas calls this when its reveal completes
 
   // Helpers.
   seedOf: (key: string) => Seed;
-  common: CommonChart; // shared surface for <Legend> / <Tooltip>
+  common: CommonChart;
 };
 
 const ChartContext = createContext<ChartContextValue | null>(null);
 
-const ROOT_OF: Record<ChartType, string> = {
-  area: "<AreaChart />",
-  bar: "<BarChart />",
-  line: "<LineChart />",
-  pie: "<PieChart />",
-  radar: "<RadarChart />",
-};
-
-/** Generic accessor for internal layers (canvas/overlay) that work for any root. */
-export function useChart() {
+export function useChartPart(part: string, kind?: "bar") {
   const ctx = use(ChartContext);
   if (!ctx) {
-    throw new Error(
-      "Chart parts must be used within a chart root (e.g. <AreaChart />).",
-    );
-  }
-  return ctx;
-}
-
-/**
- * Boundary guard for a composable part. Throws a precise error when used outside
- * a root, or inside the wrong chart type — e.g. `<Bar />` placed in an area
- * chart. `kind` omitted means the part works under any root (grid, axes, …).
- */
-export function useChartPart(
-  part: string,
-  kind?: ChartType | ChartType[],
-): ChartContextValue {
-  const ctx = use(ChartContext);
-  if (!ctx) {
-    const where = kind
-      ? ROOT_OF[Array.isArray(kind) ? kind[0]! : kind]
-      : "a chart root";
+    const where = kind ? "<BarChart />" : "a chart root";
     throw new Error(`<${part} /> must be used within ${where}.`);
-  }
-  if (kind) {
-    const allowed = Array.isArray(kind) ? kind : [kind];
-    if (!allowed.includes(ctx.chartType)) {
-      throw new Error(
-        `<${part} /> is not valid inside ${ROOT_OF[ctx.chartType]} — it belongs in ${allowed
-          .map((k) => ROOT_OF[k])
-          .join(" or ")}.`,
-      );
-    }
   }
   return ctx;
 }
@@ -181,7 +121,6 @@ export function useRevision(data: unknown, token: number) {
  * and owns the selection + hover state every part reads.
  */
 export function useChartController({
-  chartType,
   data,
   config,
   stackType,
@@ -190,14 +129,12 @@ export function useChartController({
   animate = true,
   animationDuration = 900,
   replayToken = 0,
-  markerIndex = null,
   hovered = false,
   bloom = "off",
   bloomOnHover = false,
   defaultSelectedDataKey = null,
   onSelectionChange,
 }: {
-  chartType: ChartType;
   data: Row[];
   config: ChartConfig;
   stackType: StackType;
@@ -206,23 +143,12 @@ export function useChartController({
   animate?: boolean;
   animationDuration?: number;
   replayToken?: number;
-  markerIndex?: number | null;
   hovered?: boolean;
   bloom?: BloomInput;
   bloomOnHover?: boolean;
   defaultSelectedDataKey?: string | null;
   onSelectionChange?: (key: string | null) => void;
 }): ChartContextValue {
-  // This object becomes the ChartContext value, so its identity — and the
-  // identity of every function/object it carries — must stay stable across
-  // renders that don't change the underlying inputs. Otherwise every consumer
-  // (axes, legend, tooltip, dots) re-renders on every parent render. So the
-  // expensive derivations, the exposed callbacks, and the returned value are
-  // memoized below; only cheap scalars (bandwidth, ready, plot sizes) are left
-  // bare, since they're just recomputed reads, not identities anyone depends on.
-
-  // Memoized: configKeys is the dep that drives `bands`, `common` and the
-  // canvas `targets` memo — a fresh array each render would bust all of them.
   const configKeys = useMemo(() => Object.keys(config), [config]);
   const revision = useRevision(data, replayToken);
 
@@ -237,15 +163,11 @@ export function useChartController({
     {},
   );
 
-  // useCallback because the series effects in area.tsx/bar.tsx list these as
-  // deps — without stable identities the unregister/register effect re-fires
-  // every render and its setState pair loops ("Maximum update depth exceeded").
+  // Bar registers in an effect. Unstable callbacks would cause a registration loop.
   const registerSeries = useCallback((spec: SeriesSpec) => {
     setSeriesSpecs((prev) => {
       const cur = prev[spec.dataKey];
-      return cur?.kind === spec.kind &&
-        cur.variant === spec.variant &&
-        cur.strokeVariant === spec.strokeVariant
+      return cur?.variant === spec.variant
         ? prev
         : { ...prev, [spec.dataKey]: spec };
     });
@@ -259,8 +181,6 @@ export function useChartController({
     });
   }, []);
 
-  // Stable so the memoized value keeps its identity; only re-created when the
-  // caller's selection handler does.
   const selectDataKey = useCallback(
     (key: string | null) => {
       setSelectedDataKey(key);
@@ -269,67 +189,29 @@ export function useChartController({
     [onSelectionChange],
   );
 
-  // The root spreads `{ ...DEFAULT_MARGINS, ...marginsProp }` fresh every
-  // render, so `margins` never keeps its identity. Pin one off the four numbers
-  // so it doesn't, on its own, invalidate the value or the plot geometry.
-  const { top: mTop, right: mRight, bottom: mBottom, left: mLeft } = margins;
-  const stableMargins = useMemo(
-    () => ({ top: mTop, right: mRight, bottom: mBottom, left: mLeft }),
-    [mTop, mRight, mBottom, mLeft],
+  const { stableMargins, plotWidth, plotHeight, ready } = useChartPlot(
+    dimensions,
+    margins,
   );
+  const { top: mTop, left: mLeft } = stableMargins;
 
-  const plotWidth = Math.max(0, dimensions.width - mLeft - mRight);
-  const plotHeight = Math.max(0, dimensions.height - mTop - mBottom);
-  const ready = plotWidth > 0 && plotHeight > 0;
-
-  // The entrance gate flips true when the canvas reveal completes (via
-  // `markEntranceDone`) so DOM markers fade in with the fill, and re-arms on
-  // each replay. Adjust-state-during-render instead of an effect, so the reset
-  // lands in the same render as the revision bump.
-  const [entrance, setEntrance] = useState({ revision, done: !animate });
-  if (entrance.revision !== revision) {
-    setEntrance({ revision, done: !animate });
-  }
-  const entranceDone =
-    entrance.revision === revision ? entrance.done : !animate;
-  // Stable across renders at the same revision; the canvas holds this in a ref.
-  const markEntranceDone = useCallback(
-    () => setEntrance({ revision, done: true }),
-    [revision],
-  );
-
-  // Memoized: the priciest derivation in the render path — it walks every
-  // row × series to build the stack bands. Hover/cursor state changes must not
-  // recompute it, only a real data/series/stack change.
   const { bands, max, min } = useMemo(
     () => computeBands(data, configKeys, stackType),
     [data, configKeys, stackType],
   );
 
-  const isBar = chartType === "bar";
-  // The d3 scale factories are memoized so `y` keeps a stable identity: the
-  // canvas `targets` memo (cartesian-canvas / bar-canvas) deps on ctx.y, and
-  // xCenter/indexAtX/barSlot below close over these.
-  const xPoint = useMemo(
-    () => buildXScale(data.length, plotWidth),
-    [data.length, plotWidth],
-  );
   const xBand = useMemo(
     () => buildBandScale(data.length, plotWidth),
     [data.length, plotWidth],
   );
-  const bandwidth = isBar ? xBand.bandwidth() : 0;
+  const bandwidth = xBand.bandwidth();
   const xCenter = useCallback(
-    (i: number) =>
-      isBar ? (xBand(i) ?? 0) + xBand.bandwidth() / 2 : (xPoint(i) ?? 0),
-    [isBar, xBand, xPoint],
+    (i: number) => (xBand(i) ?? 0) + bandwidth / 2,
+    [xBand, bandwidth],
   );
   const indexAtX = useCallback(
-    (px: number) =>
-      isBar
-        ? indexAtBand(px, data.length, plotWidth)
-        : nearestIndex(px, data.length, plotWidth),
-    [isBar, data.length, plotWidth],
+    (px: number) => indexAtBand(px, data.length, plotWidth),
+    [data.length, plotWidth],
   );
   const stacked = stackType === "stacked" || stackType === "percent";
   const barSlot = useCallback(
@@ -352,22 +234,16 @@ export function useChartController({
     [min, max, plotHeight],
   );
 
-  // Stable so `common` and the value stay stable; re-created only on config.
   const seedOf = useCallback(
-    (key: string) => seedOfColor(config[key]?.color ?? "grey"),
+    (key: string) => seedOfColor(config[key]?.color),
     [config],
   );
 
-  // Memoized: this is the value handed to CommonChartContext (Legend/Tooltip),
-  // so it needs its own stable identity independent of the parent value.
   const common: CommonChart = useMemo(
     () => ({
       names: configKeys,
-      labelOf: (n) => config[n]?.label ?? n,
-      seedOf,
       selectedDataKey,
       selectDataKey,
-      focusDataKey,
       setFocusDataKey,
       hoverIndex,
       ready,
@@ -424,14 +300,8 @@ export function useChartController({
     ],
   );
 
-  // Memoized: this is the ChartContext value. A fresh object here would
-  // re-render every consumer on every parent render — the whole reason the
-  // pieces above are stabilized. Rebuilds only when a listed input changes
-  // (which is exactly when a consumer needs the update). The useState setters
-  // are listed but never change identity, so they never trigger a rebuild.
   return useMemo<ChartContextValue>(
     () => ({
-      chartType,
       config,
       configKeys,
       data,
@@ -441,21 +311,15 @@ export function useChartController({
       plot: { width: plotWidth, height: plotHeight },
       ready,
       xCenter,
-      bandwidth,
       indexAtX,
       barSlot,
       y,
       bands,
-      max,
-      min,
       selectedDataKey,
       selectDataKey,
       focusDataKey,
-      setFocusDataKey,
       hoverIndex,
       setHoverIndex,
-      markerIndex,
-      cursorX,
       setCursorX,
       isMouseInChart,
       setMouseInChart,
@@ -468,13 +332,10 @@ export function useChartController({
       animate,
       animationDuration,
       revision,
-      entranceDone,
-      markEntranceDone,
       seedOf,
       common,
     }),
     [
-      chartType,
       config,
       configKeys,
       data,
@@ -484,21 +345,15 @@ export function useChartController({
       plotHeight,
       ready,
       xCenter,
-      bandwidth,
       indexAtX,
       barSlot,
       y,
       bands,
-      max,
-      min,
       selectedDataKey,
       selectDataKey,
       focusDataKey,
-      setFocusDataKey,
       hoverIndex,
       setHoverIndex,
-      markerIndex,
-      cursorX,
       setCursorX,
       isMouseInChart,
       setMouseInChart,
@@ -511,8 +366,6 @@ export function useChartController({
       animate,
       animationDuration,
       revision,
-      entranceDone,
-      markEntranceDone,
       seedOf,
       common,
     ],

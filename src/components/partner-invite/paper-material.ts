@@ -24,12 +24,10 @@ const vertex = /* glsl */ `
   attribute float torn;
   varying vec2 vRest;
   varying vec3 vWorld;
-  varying vec3 vLocal;
   varying float vSeam;
   varying float vTorn;
   void main() {
     vRest = rest;
-    vLocal = position;
     vSeam = seam;
     vTorn = torn;
     vec4 world = modelMatrix * vec4(position, 1.0);
@@ -76,7 +74,6 @@ const fragment = /* glsl */ `
   uniform sampler2D uDeckle;
   varying vec2 vRest;
   varying vec3 vWorld;
-  varying vec3 vLocal;
   varying float vSeam;
   varying float vTorn;
 

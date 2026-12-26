@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { CommandInput } from "./fixtures/command";
 import {
   applyChangeSet,
   executeRevert,
@@ -11,21 +12,16 @@ import {
   execute,
   executeWithChanges,
   type Book,
-  type Command,
   type CommandSource,
 } from "../../src/domain/engine";
 import { rememberedCategory } from "../../src/domain/payee-memory";
 import { bookToRows } from "../../src/domain/rows";
 import { READY_TO_ASSIGN } from "../../src/domain/transfers";
 
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
-
-// Alan's budget: Checking, a Visa card, a tracking account, and two
-// spending categories.
 function budget() {
   let book: Book = createBook("alan", "Alan", "2026-10");
   let sequence = 0;
-  const run = (command: WithoutId<Command>, source: CommandSource = "user") => {
+  const run = (command: CommandInput, source: CommandSource = "user") => {
     book = execute(
       book,
       "alan",
@@ -126,6 +122,7 @@ void test("explicitly choosing a transaction's current category refreshes its pa
   const alan = budget();
   alan.purchase("groceries-run", "Trader Joe's", "groceries");
   alan.purchase("household-run", "Trader Joe's", "household");
+  assert.equal(alan.remembered("Trader Joe's"), "household");
   alan.run({
     type: "transaction.categorize",
     transactionId: "groceries-run",
@@ -177,7 +174,8 @@ void test("undoing a categorization brings back what the payee's memory was", ()
     { type: "revert", id: "undo", targetOperationId: "recategorize" },
     stamped,
   );
-  assert.equal(remembered(undone.book as Book), "groceries");
+  assert.ok("budgets" in undone.book);
+  assert.equal(remembered(undone.book), "groceries");
 });
 
 void test("a payee's memory prefills only where it fits the account and direction", () => {
