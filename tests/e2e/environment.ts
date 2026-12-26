@@ -20,8 +20,8 @@ export function serverCommand({
   port: string;
 }) {
   const start = `npm run start -- --hostname ${hostname} --port ${port}`;
-  // Only the CI shards receive a build from this run. Local runs always
-  // build the current worktree, even if an older build is still on disk.
+  if (!process.env.CI) return `node scripts/build-e2e.ts && ${start}`;
+  // Only CI shards may use an artifact provided by the current workflow.
   return process.env.CAISHEN_E2E_PREBUILT === "1"
     ? start
     : `npm run build -- --no-lint && ${start}`;
