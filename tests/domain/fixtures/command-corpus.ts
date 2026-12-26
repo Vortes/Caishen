@@ -9,6 +9,7 @@ import {
 } from "../../../src/domain/engine";
 import type { ChangeSet } from "../../../src/domain/rows";
 import { withPeople } from "../../../src/domain/people";
+import type { CommandInput } from "./command";
 import { linkedPersonId, personId } from "./people";
 
 // A two-partner household driven through every command type, including the
@@ -17,7 +18,6 @@ import { linkedPersonId, personId } from "./people";
 // transfer's destination retires the old counterpart, and partner entries
 // update both sides of the ledger.
 
-type WithoutId<T> = T extends { id: string } ? Omit<T, "id"> : never;
 export type CorpusStep = {
   actorId: string;
   command: Command;
@@ -37,7 +37,7 @@ export function buildCommandCorpus(): { book: Book; steps: CorpusStep[] } {
   let sequence = 0;
   const run = (
     actorId: string,
-    command: WithoutId<Command> | ((book: Book) => WithoutId<Command>),
+    command: CommandInput | ((book: Book) => CommandInput),
     source: CommandSource = "user",
   ) => {
     const input: Command = {
@@ -59,7 +59,6 @@ export function buildCommandCorpus(): { book: Book; steps: CorpusStep[] } {
       changeSet,
     });
     book = after;
-    return input.id;
   };
   const alex = (command: Parameters<typeof run>[1], source?: CommandSource) =>
     run("alex", command, source);
@@ -207,7 +206,6 @@ export function buildCommandCorpus(): { book: Book; steps: CorpusStep[] } {
     transactionId: "groceries",
     duplicateId: "groceries-copy",
   });
-  // A receipt split across two categories.
   alex({
     ...purchase("warehouse", -9_000, "food"),
     recordedAt: "2026-01-05T12:00:00Z",
@@ -293,7 +291,7 @@ export function buildCommandCorpus(): { book: Book; steps: CorpusStep[] } {
     accountId: "visa",
     amount: 500,
     payee: "Posted statement credit",
-    status: false ? "posted" : "pending",
+    status: "pending",
   });
   alex({
     type: "loan.add",
@@ -348,7 +346,7 @@ export function buildCommandCorpus(): { book: Book; steps: CorpusStep[] } {
     date: "2026-01-14",
     interest: 0,
     accountId: "checking",
-    amount: -(1_000 + 0),
+    amount: -1_000,
     payee: "Loan payment",
     status: "posted",
   });
@@ -401,7 +399,6 @@ export function buildCommandCorpus(): { book: Book; steps: CorpusStep[] } {
   }));
   alex({ type: "account.reorder", accountIds: ["savings", "checking"] });
 
-  // The partner.
   jordan({
     type: "account.add",
     accountId: "checking",

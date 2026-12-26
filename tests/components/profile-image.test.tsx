@@ -1,5 +1,5 @@
 import { render } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { useUser } from "@clerk/nextjs";
 import {
   compressProfileImage,
@@ -12,24 +12,16 @@ vi.mock("@clerk/nextjs", () => ({
 }));
 
 type EncodedCrop = {
+  source: string;
   width: number;
   height: number;
   crop: number[];
   paintedBounds: number[];
 };
-const crops = new WeakMap<HTMLCanvasElement, number[]>();
-function encode(canvas: HTMLCanvasElement, type = "image/webp") {
-  return new Blob(
-    [
-      JSON.stringify({
-        width: canvas.width,
-        height: canvas.height,
-        crop: crops.get(canvas)?.slice(0, 4),
-        paintedBounds: crops.get(canvas)?.slice(4, 8),
-      }),
-    ],
-    { type },
-  );
+const crops = new WeakMap<HTMLCanvasElement, EncodedCrop>();
+function encode(canvas: HTMLCanvasElement, type = "image/png", bytes = 0) {
+  const image = JSON.stringify(crops.get(canvas));
+  return new Blob([image.padEnd(bytes)], { type });
 }
 async function readImage(blob: Blob): Promise<EncodedCrop> {
   const reader = new FileReader();
@@ -67,8 +59,14 @@ beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
     function (this: HTMLCanvasElement) {
       return {
-        drawImage: (_image: unknown, ...coordinates: number[]) => {
-          crops.set(this, coordinates);
+        drawImage: (image: HTMLImageElement, ...coordinates: number[]) => {
+          crops.set(this, {
+            source: image.src,
+            width: this.width,
+            height: this.height,
+            crop: coordinates.slice(0, 4),
+            paintedBounds: coordinates.slice(4, 8),
+          });
         },
       } as unknown as CanvasRenderingContext2D;
     },
@@ -76,13 +74,12 @@ beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(toBlob);
 });
 
-afterEach(() => vi.restoreAllMocks());
-
 test("compresses a large crop to WebP at 384px", async () => {
   const blob = await compressProfileImage("blob:photo", area);
   expect(blob.type).toBe("image/webp");
   expect(blob.size).toBeLessThanOrEqual(100 * 1024);
   const output = await readImage(blob);
+  expect(output.source).toBe("blob:photo");
   expect(output.crop).toEqual([100, 200, 1200, 1200]);
   expect([output.width, output.height]).toEqual([384, 384]);
   expect(output.paintedBounds).toEqual([0, 0, 384, 384]);
@@ -103,14 +100,11 @@ test("does not upscale a small crop", async () => {
 
 test("halves the size when encoding exceeds the byte budget, even in a browser that falls back to PNG", async () => {
   toBlob.mockImplementation(function (this: HTMLCanvasElement, callback) {
-    callback(
-      this.width > 240
-        ? new Blob([new Uint8Array(110 * 1024)], { type: "image/png" })
-        : encode(this, "image/png"),
-    );
+    callback(encode(this, "image/png", this.width > 240 ? 102_401 : 102_400));
   });
   const blob = await compressProfileImage("blob:photo", area);
-  expect(blob.size).toBeLessThanOrEqual(100 * 1024);
+  expect(blob.type).toBe("image/png");
+  expect(blob.size).toBe(102_400);
   const output = await readImage(blob);
   expect(output.crop).toEqual([100, 200, 1200, 1200]);
   expect([output.width, output.height]).toEqual([192, 192]);
@@ -119,7 +113,7 @@ test("halves the size when encoding exceeds the byte budget, even in a browser t
 
 test("rejects an image that cannot fit within the byte limit", async () => {
   toBlob.mockImplementation((callback) => {
-    callback(new Blob([new Uint8Array(110 * 1024)]));
+    callback(new Blob([new Uint8Array(102_401)]));
   });
   await expect(compressProfileImage("blob:photo", area)).rejects.toThrow(
     "too large",

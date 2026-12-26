@@ -3,6 +3,7 @@
     {
       "fields": [
         "accounts",
+        "disconnectedAt",
         "errors",
         "institutionId",
         "institutionName",
@@ -72,6 +73,7 @@
       ],
       "optional": [
         "accounts",
+        "disconnectedAt",
         "errors",
         "institutionId",
         "institutionName",
@@ -137,6 +139,10 @@
         ],
         "records[].history[].after.currency": [
           "USD"
+        ],
+        "records[].removed": [
+          false,
+          true
         ]
       }
     }
@@ -320,6 +326,10 @@
         ],
         "history[].after.currency": [
           "USD"
+        ],
+        "removed": [
+          false,
+          true
         ]
       }
     }
@@ -389,6 +399,7 @@
           "category",
           "categoryGroup",
           "expectedIncome",
+          "formerPartnerEntry",
           "loan",
           "loanPayment",
           "loanRate",
@@ -413,6 +424,7 @@
           "category",
           "categoryGroup",
           "expectedIncome",
+          "formerPartnerEntry",
           "loan",
           "loanPayment",
           "loanRate",
@@ -807,6 +819,14 @@
           "reimbursement",
           "statement-credit",
           "transfer"
+        ],
+        "cleared": [
+          false,
+          true
+        ],
+        "reviewed": [
+          false,
+          true
         ]
       }
     }
@@ -966,6 +986,7 @@
         "counterpartyShare.counterpartyName"
       ],
       "optional": [
+        "categoryId",
         "counterpartyShare",
         "counterpartyShare.counterpartyName"
       ],
@@ -997,7 +1018,8 @@
       "values": {
         "kind": [
           "category",
-          "readyToAssign"
+          "readyToAssign",
+          "share"
         ]
       }
     }
@@ -1058,6 +1080,14 @@
           "payee",
           "share",
           "status"
+        ],
+        "source.hasPurposeCategory": [
+          true,
+          false
+        ],
+        "source.onSplitPurchase": [
+          false,
+          true
         ]
       }
     }
@@ -1393,6 +1423,14 @@
           "payee",
           "share",
           "status"
+        ],
+        "source.hasPurposeCategory": [
+          true,
+          false
+        ],
+        "source.onSplitPurchase": [
+          false,
+          true
         ]
       }
     }

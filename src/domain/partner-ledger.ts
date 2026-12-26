@@ -2,16 +2,25 @@ import { z } from "zod";
 import { classifyRegisterEntry } from "./register-entry";
 import type { Changes } from "./changes";
 import type { Budget, Transaction, TransactionLine } from "./engine";
-import { isPending } from "./cleared";
-import { counterpartyLines, shareContribution } from "./counterparty";
+import {
+  counterpartyLines,
+  countsInRegister,
+  shareContribution,
+  spendingCategory,
+} from "./counterparty";
 import type { PartnerSettlement } from "./partner-settlements";
 import { payeeKey } from "./payee-memory";
 import { personRole } from "./person-role";
-import { isPersonalLedger, type AccountingState } from "./shared-ledger";
+import {
+  isPersonalLedger,
+  partnerKey,
+  storedDay,
+  storedIdentifier,
+  type AccountingState,
+} from "./shared-ledger";
 
-// The partner ledger: the one ledger both partners' budgets share (shared
-// costs phase 3). Each partner's Partner account shows it with the opposite
-// balance: positive is owed to the viewer, negative the viewer owes.
+// Each partner sees the shared ledger with opposite balances. A positive
+// balance means the other partner owes the viewer money.
 //
 // Mirrored-entry contract
 //
@@ -53,61 +62,14 @@ export const PARTNER_HISTORY_FIELDS = [
   "memo",
 ] as const;
 
-export type PartnerEntryChange = {
-  actorId: string;
-  at?: string;
-  operationId: string;
-  // "recorded" and "matched" come from purchases recorded before their
-  // payer's import, which stored entries still carry.
-  reason:
-    "created" | "recorded" | "matched" | "updated" | "removed" | "restored";
-  changes?: {
-    field: (typeof PARTNER_HISTORY_FIELDS)[number];
-    previous: string | number;
-    next: string | number;
-  }[];
-};
-
-export type PartnerEntry = {
-  id: string;
-  payerId: string;
-  source?: {
-    transactionId: string;
-    lineId: string;
-    hasPurposeCategory: boolean;
-    onSplitPurchase: boolean;
-  };
-  date: string;
-  payee: string;
-  // The payer's transaction memo, which either partner may change.
-  memo?: string;
-  status: "pending" | "posted";
-  // The shared line's signed amount as the payer's account recorded it:
-  // negative for a purchase, positive for a refund.
-  amount: number;
-  // The partner who didn't pay: their part of the amount.
-  share: number;
-  removed?: boolean;
-  history: PartnerEntryChange[];
-};
-
-// One partner's side of an entry: one category, or lines across several
-// that add up to their part, like a split transaction's.
-export type PartnerSideLine = {
-  id: string;
-  categoryId: string;
-  amount: number;
-};
-export type PartnerSide = { categoryId?: string; lines?: PartnerSideLine[] };
-
-const identifier = z.string().min(1).max(1024);
 const cents = z.number().int().safe();
-const day = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/);
 
 export const partnerEntryChangeSchema = z.object({
-  actorId: identifier,
+  actorId: storedIdentifier,
   at: z.string().optional(),
-  operationId: identifier,
+  operationId: storedIdentifier,
+  // Purchases recorded before the payer's import can still have "recorded"
+  // and "matched" in their history.
   reason: z.enum([
     "created",
     "recorded",
@@ -127,22 +89,27 @@ export const partnerEntryChangeSchema = z.object({
     .optional(),
 });
 
+export type PartnerEntryChange = z.infer<typeof partnerEntryChangeSchema>;
+
 export const partnerEntryObject = z.object({
-  id: identifier,
-  payerId: identifier,
+  id: storedIdentifier,
+  payerId: storedIdentifier,
   source: z
     .object({
-      transactionId: identifier,
-      lineId: identifier,
+      transactionId: storedIdentifier,
+      lineId: storedIdentifier,
       hasPurposeCategory: z.boolean(),
       onSplitPurchase: z.boolean(),
     })
     .optional(),
-  date: day,
+  date: storedDay,
   payee: z.string(),
+  // Either partner can edit the payer's transaction memo.
   memo: z.string().optional(),
   status: z.enum(["pending", "posted"]),
+  // The shared line as the payer recorded it, negative for a purchase.
   amount: cents.refine((value) => value !== 0),
+  // The other partner's part of the amount.
   share: cents.nonnegative(),
   removed: z.boolean().optional(),
   history: z.array(partnerEntryChangeSchema),
@@ -156,22 +123,29 @@ export const partnerEntrySchema = partnerEntryObject.refine(
   ...shareWithinAmount,
 );
 
+export type PartnerEntry = z.infer<typeof partnerEntrySchema>;
+
 // A former partner's entry, kept in each budget under the closed account it
 // belonged to when the partnership ended. It never changes again.
-export type FormerPartnerEntry = PartnerEntry & { accountId: string };
 export const formerPartnerEntrySchema = partnerEntryObject
-  .extend({ accountId: identifier })
+  .extend({ accountId: storedIdentifier })
   .refine(...shareWithinAmount);
 
+export type FormerPartnerEntry = z.infer<typeof formerPartnerEntrySchema>;
+
+// A partner's side names one category or splits their part across several.
 export const partnerSideLineSchema = z.object({
-  id: identifier,
-  categoryId: identifier,
+  id: storedIdentifier,
+  categoryId: storedIdentifier,
   amount: cents,
 });
 export const partnerSideSchema = z.object({
-  categoryId: identifier.optional(),
+  categoryId: storedIdentifier.optional(),
   lines: z.array(partnerSideLineSchema).optional(),
 });
+
+export type PartnerSideLine = z.infer<typeof partnerSideLineSchema>;
+export type PartnerSide = z.infer<typeof partnerSideSchema>;
 
 /** A mirrored entry's id: the payer's transaction line it mirrors. */
 export function partnerEntryId(
@@ -179,9 +153,7 @@ export function partnerEntryId(
   transactionId: string,
   lineId: string,
 ): string {
-  return [payerId, transactionId, lineId]
-    .map((part) => part.replaceAll("%", "%25").replaceAll(":", "%3A"))
-    .join(":");
+  return partnerKey([payerId, transactionId, lineId]);
 }
 
 /** The budget's Partner account, when the household is partnered. */
@@ -191,16 +163,10 @@ export function partnerAccountOf(
   return budget.accounts.find((account) => personRole(account) === "partner");
 }
 
-/**
- * The lines of a transaction that are shared with the partner: their share
- * names the payer's Partner account, or the given partner ledger account.
- */
-export function partnerLines(
-  budget: Pick<Budget, "accounts">,
+function partnerLines(
   transaction: Transaction,
-  accountId = partnerAccountOf(budget)?.id,
+  accountId: string,
 ): TransactionLine[] {
-  if (!accountId) return [];
   return counterpartyLines(transaction).filter(
     (line) => line.counterpartyShare?.accountId === accountId,
   );
@@ -233,12 +199,10 @@ export function ledgerEntries(
   );
 }
 
-/** Whether an entry counts toward balances by the cutoff day. */
+/** Whether an active mirrored entry counts toward balances by the cutoff day. */
 export function entryCounts(entry: PartnerEntry, cutoff: string): boolean {
   return (
-    !entry.removed &&
-    entry.date <= cutoff &&
-    !(entry.status === "pending" && entry.amount > 0)
+    entry.date <= cutoff && !(entry.status === "pending" && entry.amount > 0)
   );
 }
 
@@ -248,7 +212,6 @@ export function entryCounts(entry: PartnerEntry, cutoff: string): boolean {
  */
 export function mirroredChange(entry: PartnerEntry, viewerId: string): number {
   const payerChange = shareContribution(entry.amount, {
-    accountId: "",
     amount: entry.share,
   });
   return entry.payerId === viewerId ? payerChange : -payerChange || 0;
@@ -267,21 +230,17 @@ export function mirroredEntries(
   );
 }
 
-/** The key of a payer's line, for finding the entry it's the source of. */
-export const sourceKey = (transactionId: string, lineId: string) =>
-  `${transactionId}\u0000${lineId}`;
-
-/** The entry each source line is the source of. */
-export function entriesBySource(
+/** A matched entry keeps its original id even when its source has a different one. */
+function entriesBySource(
   entries: PartnerEntry[] | undefined,
 ): Map<string, PartnerEntry> {
-  return new Map(
-    (entries ?? []).flatMap((entry) =>
-      entry.source
-        ? [[sourceKey(entry.source.transactionId, entry.source.lineId), entry]]
-        : [],
-    ),
-  );
+  const bySource = new Map<string, PartnerEntry>();
+  for (const entry of entries ?? []) {
+    if (!entry.source) continue;
+    const { transactionId, lineId } = entry.source;
+    bySource.set(partnerEntryId(entry.payerId, transactionId, lineId), entry);
+  }
+  return bySource;
 }
 
 /**
@@ -339,16 +298,6 @@ export function sideNeedsCategory(
         0,
       ) !== change
     : !sideCategory(budget, entry.id) && entry.share > 0;
-}
-
-export function spendingCategory(
-  category: Budget["categories"][number],
-): boolean {
-  return (
-    !category.counterpartyAccountId &&
-    !category.pairedAccountId &&
-    !category.pairedLoanId
-  );
 }
 
 /** Why a budget's partner sides don't read, as reference issues. */
@@ -420,12 +369,7 @@ export function partnerLedgerRows(
   const bySource = entriesBySource(entries);
   const rows: Omit<PartnerLedgerRow, "balance">[] = [];
   for (const transaction of budget.transactions) {
-    if (
-      transaction.removed ||
-      transaction.date > cutoff ||
-      (isPending(transaction) && transaction.amount > 0)
-    )
-      continue;
+    if (!countsInRegister(transaction, cutoff)) continue;
     if (transaction.linkedCounterpartyAccountId === partner.id) {
       const settlement = settlements?.find(
         (item) => item.id === transaction.partnerSettlementId,
@@ -456,15 +400,17 @@ export function partnerLedgerRows(
       });
       continue;
     }
+    const lines = partnerLines(transaction, partner.id);
+    if (!lines.length) continue;
     const shareMode = classifyRegisterEntry(budget, transaction).capabilities
       .share;
-    for (const line of partnerLines(budget, transaction, partner.id)) {
+    for (const line of lines) {
       const share = line.counterpartyShare!.amount;
-      const entry = bySource.get(sourceKey(transaction.id, line.id));
+      const sourceId = partnerEntryId(viewerId, transaction.id, line.id);
+      const entry = bySource.get(sourceId);
       const shared = Math.abs(line.amount);
       rows.push({
-        // A matched entry keeps the id it was recorded under.
-        id: entry?.id ?? partnerEntryId(viewerId, transaction.id, line.id),
+        id: entry?.id ?? sourceId,
         kind: line.amount > 0 ? "refund" : "purchase",
         date: transaction.date,
         payee: transaction.payee,
@@ -687,16 +633,15 @@ export function synchronizePartnerEntries(
     : Object.values(state.budgets);
   const bySource = entriesBySource(state.partnerEntries);
   for (const budget of budgets) {
-    if (!partnerAccountOf(budget)) continue;
+    const partner = partnerAccountOf(budget);
+    if (!partner) continue;
     for (const { before, after } of changes.transactionEdits(budget)) {
       const transactionId = (after ?? before)!.id;
       const mirrored = new Set<string>();
       if (after && !after.removed)
-        for (const line of partnerLines(budget, after)) {
-          // A matched entry keeps the id it was recorded under.
-          const id =
-            bySource.get(sourceKey(after.id, line.id))?.id ??
-            partnerEntryId(budget.userId, after.id, line.id);
+        for (const line of partnerLines(after, partner.id)) {
+          const sourceId = partnerEntryId(budget.userId, after.id, line.id);
+          const id = bySource.get(sourceId)?.id ?? sourceId;
           mirrored.add(id);
           writeEntry(
             state,

@@ -1,7 +1,6 @@
 "use client";
 
 import { AnimatePresence, motion } from "motion/react";
-import { useState } from "react";
 import { useCommonChart } from "./common-context";
 import { cn } from "./lib";
 import { rgb } from "./palette";
@@ -28,22 +27,13 @@ export function Tooltip({
   variant?: TooltipVariant;
 }) {
   const chart = useCommonChart();
-  const show = chart.ready && chart.hoverIndex != null;
-
-  // Retain the last hovered index so the card keeps its content while fading
-  // out — adjust-state-during-render (no refs in render).
-  const [lastIndex, setLastIndex] = useState(0);
-  if (chart.hoverIndex != null && chart.hoverIndex !== lastIndex) {
-    setLastIndex(chart.hoverIndex);
-  }
-  const index = chart.hoverIndex ?? lastIndex;
-
-  const heading = chart.heading(index, labelKey);
-  const items = chart.itemsAt(index);
+  const index = chart.ready ? chart.hoverIndex : null;
+  const heading = index === null ? null : chart.heading(index, labelKey);
+  const items = index === null ? [] : chart.itemsAt(index);
 
   return (
     <AnimatePresence>
-      {show && items.length > 0 && (
+      {items.length > 0 && (
         <motion.div
           key="dither-tooltip"
           initial={{

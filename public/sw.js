@@ -3,8 +3,8 @@
 // before the browser can paint a skeleton. Never save that response.
 //
 // A refresh after load replaces the offline page only when all the files
-// it needs are available. Removing this worker and launch-cache.ts together
-// retires it on the next refresh.
+// it needs are available. To retire the worker, keep launch-cache.ts calling
+// remove() until returning clients have unregistered it and cleared the cache.
 
 // The project checks this file as page code, where `self` is a window, so
 // the few things only a worker has are described here.
@@ -65,7 +65,7 @@ worker.addEventListener("install", (/** @type {Installing} */ event) => {
     );
   // During an upgrade the old page can send its refresh to the old worker.
   // Prepare our own offline page before activation retires the old cache.
-  event.waitUntil(refresh().catch(() => undefined));
+  event.waitUntil(refresh());
   void worker.skipWaiting();
 });
 
@@ -150,7 +150,7 @@ async function refresh(clientId) {
     !(response.headers.get("content-type") ?? "").includes("text/html") ||
     (response.headers.get("cache-control") ?? "").includes("no-store")
   )
-    return;
+    throw new Error("The offline page is unavailable for caching.");
   const html = await response.clone().text();
   await Promise.all(
     assetsIn(html).map(async (asset) => {

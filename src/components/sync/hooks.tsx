@@ -11,10 +11,6 @@ import type { BudgetProjection } from "~/domain/engine";
 import type { BudgetClient } from "./budget-client";
 import type { BudgetSnapshot } from "./budget-store";
 
-// Components read the budget through these hooks. Every store change
-// publishes once, after the work that caused it, and a month's numbers are
-// computed once per ledger, so switching months or re-rendering is free.
-
 const BudgetClientContext = createContext<BudgetClient | null>(null);
 
 export function BudgetClientProvider({
@@ -63,18 +59,4 @@ export function useBudgetMonth(month: string): BudgetProjection | null {
   const { store } = useBudgetClient();
   const read = useMemo(() => () => store.month(month), [store, month]);
   return useSyncExternalStore(store.subscribe, read, read);
-}
-
-/** Runs commands, and undoes and redoes them, against the shown budget. */
-export function useCommand() {
-  const client = useBudgetClient();
-  return useMemo(
-    () => ({
-      run: client.run,
-      runOnServer: client.runOnServer,
-      undo: client.undo,
-      redo: client.redo,
-    }),
-    [client],
-  );
 }

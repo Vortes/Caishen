@@ -60,7 +60,7 @@ export function WellInput({
   autoComplete = "off",
   prefix,
   suffix,
-  clear,
+  clear: clearAction,
   disabled,
   readOnly,
   inputRef,
@@ -75,6 +75,7 @@ export function WellInput({
   onBlur?: (event: FocusEvent<HTMLInputElement>) => void;
 }) {
   const field = useFieldControl();
+  const clear = disabled || readOnly ? undefined : clearAction;
   return (
     <div
       className={styles.well}
@@ -128,7 +129,7 @@ export function WellInput({
           {suffix}
         </span>
       )}
-      {clear && !disabled && !readOnly && (
+      {clear && (
         <Tooltip label={clear.label}>
           <button
             type="button"

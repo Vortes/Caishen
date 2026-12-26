@@ -10,13 +10,7 @@ import {
   MenuSub,
 } from "~/components/ui/menu";
 import { SurfaceProvider } from "~/components/ui/surface";
-
-// The themed root the shell passes to the provider.
-function themedRoot() {
-  const root = document.createElement("div");
-  document.body.append(root);
-  return root;
-}
+import { themedRoot } from "./themed-root";
 
 test("an item runs its action and closes the menu", async () => {
   const user = userEvent.setup();
@@ -52,7 +46,9 @@ test("a link item navigates to its href", async () => {
   );
 
   await user.click(screen.getByRole("button", { name: "Household" }));
-  await user.click(screen.getByRole("menuitem", { name: "Settings" }));
+  const settings = screen.getByRole("menuitem", { name: "Settings" });
+  expect(settings.getAttribute("href")).toBe("/settings/profile");
+  await user.click(settings);
 
   expect(navigate).toHaveBeenCalledExactlyOnceWith("/settings/profile");
   expect(screen.queryByRole("menu", { name: "Profile" })).toBeNull();

@@ -1,17 +1,19 @@
 "use client";
 
 import { useState, type ComponentProps } from "react";
-import { readAmount } from "~/components/budget/amount";
-import type { DraftShare } from "~/components/transactions/transaction-draft";
+import {
+  draftShareBasis,
+  type DraftShare,
+} from "~/components/transactions/transaction-draft";
 import { Button } from "~/components/ui/button";
 import { Field } from "~/components/ui/field";
 import { Popover } from "~/components/ui/popover";
 import { type SearchListOption } from "~/components/ui/search-list";
 import { TextInput } from "~/components/ui/text-input";
-import { personKey } from "~/domain/people";
+import { isLinkedPerson } from "~/domain/engine";
+import { normalizePersonName, personKey } from "~/domain/person-name";
 import { CategoryField } from "./category-field";
-import { isLinked } from "./people";
-import { useShareParties } from "./share-field";
+import type { usePeople } from "./people";
 import styles from "./share.module.css";
 
 const PERSON = "\u0000person:";
@@ -20,32 +22,28 @@ const NEW_PERSON = "\u0000person:new";
 // The name box takes focus as the form opens.
 const focusName = (input: HTMLInputElement | null) => input?.focus();
 
-// A draft share's amount in cents, or null while it doesn't read.
-function shareCents(text: string) {
-  const reading = readAmount(text);
-  return reading.ok ? reading.cents : null;
-}
-
 // The category field a transaction's editor extends: People, which share
 // the whole line with someone instead of giving it a category.
 export function TransactionCategoryField({
   amount,
   share,
+  people,
+  addPerson,
   peopleEnabled,
   onChange,
   ...field
-}: Omit<ComponentProps<typeof CategoryField>, "onChange"> & {
-  amount: number;
-  share?: DraftShare | null;
-  peopleEnabled: boolean;
-  onChange: (categoryId: string, share?: DraftShare | null) => void;
-}) {
-  const { people, addPerson } = useShareParties();
+}: Omit<ComponentProps<typeof CategoryField>, "onChange"> &
+  Pick<ReturnType<typeof usePeople>, "people" | "addPerson"> & {
+    amount: number;
+    share?: DraftShare | null;
+    peopleEnabled: boolean;
+    onChange: (categoryId: string, share?: DraftShare | null) => void;
+  }) {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   // A person in the category list owes the whole line.
-  const full = share && shareCents(share.amount) === Math.abs(amount);
+  const full = share && draftShareBasis(share, amount) === "full";
   const value = (accountId: string) => `${PERSON}${accountId}`;
   const selected = full
     ? people.find((person) => person.id === share.accountId)
@@ -66,6 +64,7 @@ export function TransactionCategoryField({
   const pickPerson = (accountId: string) =>
     onChange("", {
       accountId,
+      basis: "full",
       amount: (Math.abs(amount) / 100).toFixed(2),
     });
   return (
@@ -108,11 +107,11 @@ export function TransactionCategoryField({
         onSubmit={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          const trimmed = name.trim().replace(/\s+/g, " ");
+          const trimmed = normalizePersonName(name);
           if (!trimmed) return setError("Enter their name.");
           const known = people.find(
             (person) =>
-              !isLinked(person) &&
+              !isLinkedPerson(person) &&
               personKey(person.name) === personKey(trimmed),
           );
           const added = known ? { accountId: known.id } : addPerson(trimmed);

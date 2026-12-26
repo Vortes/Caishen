@@ -1,8 +1,8 @@
 "use client";
 
 import { RadioGroup as Primitive } from "radix-ui";
-import type { ComponentProps } from "react";
-import { useOptionalFieldControl } from "./field";
+import { useContext, type ComponentProps } from "react";
+import { FieldContext } from "./field";
 import styles from "./segmented-control.module.css";
 
 type Clean<T> = Omit<T, "className" | "style" | "asChild">;
@@ -24,7 +24,7 @@ export function SegmentedControl({
   // leads a form in a narrow panel. Otherwise it takes its natural width.
   fill?: boolean;
 }) {
-  const field = useOptionalFieldControl();
+  const field = useContext(FieldContext);
   return (
     <Primitive.Root
       className={styles.root}

@@ -158,34 +158,35 @@ void test(
     });
     await api.budget.plaidReconnect({ connectionId: connection.id });
     const state = () => api.budget.state({ month });
-    let current = await state();
-    const deadline = Date.now() + 120_000;
-    while (true) {
-      await api.budget.sync();
-      current = await state();
-      const bank = current.connections.find(
-        (item) => item.id === connection.id,
-      )!;
-      assert.equal(
-        bank.error,
-        null,
-        "Sandbox account update failed; see request IDs below",
-      );
-      // Plaid can report the history complete one update before the
-      // accounts it covers are ready to add.
-      if (
-        bank.transactionStatus === "HISTORICAL_UPDATE_COMPLETE" &&
-        bank.synchronizedAccountIds.includes(checking.accountId)
-      )
-        break;
-      assert.ok(
-        Date.now() < deadline,
-        "Sandbox's checking account was not ready to add, with its history complete, within two minutes",
-      );
-      // eslint-disable-next-line no-restricted-syntax -- polling the real Plaid Sandbox, which gives no signal to wait on
-      await setTimeout(2_000);
-    }
-    const bank = current.connections.find((item) => item.id === connection.id)!;
+    const waitForHistory = async () => {
+      const deadline = Date.now() + 120_000;
+      while (true) {
+        await api.budget.sync();
+        const current = await state();
+        const bank = current.connections.find(
+          (item) => item.id === connection.id,
+        )!;
+        assert.equal(
+          bank.error,
+          null,
+          "Sandbox account update failed; see request IDs below",
+        );
+        // Plaid can report the history complete one update before the
+        // accounts it covers are ready to add.
+        if (
+          bank.transactionStatus === "HISTORICAL_UPDATE_COMPLETE" &&
+          bank.synchronizedAccountIds.includes(checking.accountId)
+        )
+          return { current, bank };
+        assert.ok(
+          Date.now() < deadline,
+          "Sandbox's checking account was not ready to add, with its history complete, within two minutes",
+        );
+        // eslint-disable-next-line no-restricted-syntax -- polling the real Plaid Sandbox, which gives no signal to wait on
+        await setTimeout(2_000);
+      }
+    };
+    const { current, bank } = await waitForHistory();
     // Sandbox also reports depository accounts that hold a balance and have
     // no transactions (an HSA, a cash management account). Their balance has
     // no history to match, so the app never makes them ready to add.
@@ -209,6 +210,20 @@ void test(
       (account) => !isCounterparty(account),
     );
     assert.equal(accounts.length, selected.length);
+    const linked = bankMappingsSchema.parse(
+      before.connections.find((item) => item.id === connection.id)!
+        .accountMappings,
+    );
+    assert.deepEqual(
+      Object.keys(linked).sort(),
+      selected.map((item) => item.accountId).sort(),
+    );
+    assert.deepEqual(
+      Object.values(linked)
+        .map((item) => item.accountId)
+        .sort(),
+      accounts.map((item) => item.id).sort(),
+    );
     await api.budget.plaidReconnect({ connectionId: connection.id });
     await api.budget.sync();
     const after = await state();
@@ -221,8 +236,9 @@ void test(
     )!;
     assert.equal(refreshed.error, null);
     const mappings = bankMappingsSchema.parse(refreshed.accountMappings);
-    assert.equal(Object.keys(mappings).length, selected.length);
-    for (const providerId of Object.keys(mappings)) {
+    assert.deepEqual(Object.keys(mappings).sort(), Object.keys(linked).sort());
+    for (const [providerId, mapping] of Object.entries(mappings)) {
+      assert.equal(mapping.accountId, linked[providerId]!.accountId);
       assert.ok(
         refreshed.accounts.some((account) => account.accountId === providerId),
         "A linked budget account has no provider identity",

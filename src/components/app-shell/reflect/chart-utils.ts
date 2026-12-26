@@ -5,8 +5,7 @@ import {
 } from "~/components/dither-kit/palette";
 import type { DrillPath } from "./report";
 
-// Hover state shared by a chart and the ranked list under it, so pointing at
-// either one points at both.
+// The ranked list highlights a chart series on hover or keyboard focus.
 export type Highlight = {
   id: string | null;
   set: (id: string | null) => void;
@@ -43,4 +42,9 @@ const compact = new Intl.NumberFormat("en-US", {
 
 export function compactMoney(cents: number) {
   return compact.format(cents / 100);
+}
+
+export function formatShare(share: number) {
+  if (share > 0 && share < 0.01) return "<1%";
+  return `${Math.round(share * 100)}%`;
 }

@@ -1,7 +1,7 @@
 "use client";
 
-import { SignIn, SignUp, useAuth, useClerk, useUser } from "@clerk/nextjs";
-import { CircleAlertIcon, MailIcon, Volume2, VolumeOff } from "lucide-react";
+import { SignIn, SignUp, useAuth, useUser } from "@clerk/nextjs";
+import { CircleAlertIcon, MailIcon } from "lucide-react";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { Brand } from "~/components/entry/brand";
@@ -12,14 +12,13 @@ import {
   Onboarding,
   savedInvitation,
 } from "~/components/onboarding/onboarding";
-import { deleteStoredBudgets } from "~/components/sync/indexed-db";
+import { useBudgetSignOut } from "~/components/sync/use-budget-sign-out";
 import { Button } from "~/components/ui/button";
-import { IconButton } from "~/components/ui/icon-button";
 import { SHELL_PATH } from "~/components/workspace/routes";
 import type { RouterOutputs } from "~/trpc/react";
 import { api } from "~/trpc/react";
 import { firstName } from "~/domain/invitation";
-import { Scene } from "./scene";
+import { Scene, SoundToggle } from "./scene";
 import { useSound } from "./use-sound";
 import batch from "~/components/entry/entry.module.css";
 import message from "~/components/entry/unsubscribe.module.css";
@@ -37,14 +36,16 @@ type Visitor =
   // Signed in; a newcomer has no budget yet.
   | { signedIn: true; newcomer: boolean };
 
-// The page an invitation email links to: the card itself, or why the link
-// no longer works.
-export function InvitationLink(props: {
+type LinkProps = {
   token: string;
   path: string;
   invitation: Opened;
   visitor: Visitor;
-}) {
+};
+
+// The page an invitation email links to: the card itself, or why the link
+// no longer works.
+export function InvitationLink(props: LinkProps) {
   return (
     <EntryPage>
       <OpenedLink {...props} />
@@ -52,17 +53,7 @@ export function InvitationLink(props: {
   );
 }
 
-function OpenedLink({
-  token,
-  path,
-  invitation,
-  visitor,
-}: {
-  token: string;
-  path: string;
-  invitation: Opened;
-  visitor: Visitor;
-}) {
+function OpenedLink({ token, path, invitation, visitor }: LinkProps) {
   if (invitation.status !== "live") {
     const sender = invitation.from ? firstName(invitation.from) : "They";
     const copy: Record<Exclude<Opened, Live>["status"], [string, string]> = {
@@ -214,15 +205,6 @@ function Account({
   );
 }
 
-// Whether this tab was setting up a budget from the link, once the browser
-// can say.
-function useResumed(token: string) {
-  const { userId } = useAuth();
-  return useBrowserValue(() =>
-    userId ? savedInvitation(userId) === token : undefined,
-  );
-}
-
 // The invitation plays. For someone with a budget, signing it accepts it and
 // joins the sender's household, and the clouds part onto the shared budget.
 // For a newcomer they part onto setting one up, which accepts it.
@@ -237,14 +219,20 @@ function Card({
   invitation: Live;
   newcomer: boolean;
 }) {
-  const resumed = useResumed(token);
+  const { isLoaded, userId } = useAuth();
+  const resumed = useBrowserValue(
+    () => newcomer && !!userId && savedInvitation(userId) === token,
+  );
   const [setup] = useState(() => ({
     token,
     id: invitation.id,
     from: invitation.from,
   }));
+  // The provider remounts when Clerk confirms the viewer. Starting the
+  // card earlier can discard a signature in progress.
+  if (!isLoaded || resumed === undefined) return null;
+  if (!userId) return <Account path={path} invitation={invitation} signIn />;
   if (!newcomer) return <Ceremony path={path} invitation={invitation} />;
-  if (resumed === undefined) return null;
   if (resumed) return <Onboarding invitation={setup} />;
   return (
     <Ceremony
@@ -267,7 +255,8 @@ function Ceremony({
   next?: ReactNode;
 }) {
   const { user } = useUser();
-  const clerk = useClerk();
+  const [signOutError, setSignOutError] = useState<string>();
+  const signOut = useBudgetSignOut(setSignOutError, path);
   const join = api.budget.joinInvitation.useMutation();
   // Signed before it was sent, so long dry.
   const [card] = useState(() => ({
@@ -275,7 +264,7 @@ function Ceremony({
     signature: invitation.signature.map((stroke) => ({ ...stroke, dried: 0 })),
   }));
   const [over, setOver] = useState(false);
-  const { sound, soundOn, chooseSound } = useSound(!over);
+  const { sound, ...toggle } = useSound(!over);
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   // The link proves the invitation, whoever's account opens it; a
   // different address is only pointed out.
@@ -294,7 +283,6 @@ function Ceremony({
         ) && (
           <Button
             variant="primary"
-            disabled={join.isPending}
             onClick={() =>
               join.mutate(
                 { id: invitation.id },
@@ -302,7 +290,7 @@ function Ceremony({
               )
             }
           >
-            {join.isPending ? "Trying again…" : "Try again"}
+            Try again
           </Button>
         )}
         <Button asChild>
@@ -341,33 +329,19 @@ function Ceremony({
           if (!next) window.location.assign(SHELL_PATH);
         }}
       />
-      {!over && (
-        <div className={styles.mute}>
-          <IconButton
-            variant="secondary"
-            label={soundOn ? "Mute" : "Unmute"}
-            pressed={!soundOn}
-            onClick={() => chooseSound(!soundOn)}
-          >
-            {soundOn ? <Volume2 /> : <VolumeOff />}
-          </IconButton>
-        </div>
-      )}
+      {!over && <SoundToggle {...toggle} />}
       {elsewhere && !join.isSuccess && !over && (
         <div className={styles.sentTo} role="note">
-          <span>
-            This was sent to{" "}
-            <span className={styles.sentToAddress}>{invitation.email}</span>.
-            Not you?
-          </span>
-          <Button
-            size="sm"
-            onClick={() =>
-              void deleteStoredBudgets().finally(() =>
-                clerk.signOut({ redirectUrl: path }),
-              )
-            }
-          >
+          {signOutError ? (
+            <span role="alert">{signOutError}</span>
+          ) : (
+            <span>
+              This was sent to{" "}
+              <span className={styles.sentToAddress}>{invitation.email}</span>.
+              Not you?
+            </span>
+          )}
+          <Button size="sm" onClick={signOut}>
             Switch account
           </Button>
         </div>

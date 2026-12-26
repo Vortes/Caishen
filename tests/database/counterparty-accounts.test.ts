@@ -10,18 +10,15 @@ import {
 import { withPeople } from "../../src/domain/people";
 import { bookToRows, tombstone, type WireRow } from "../../src/domain/rows";
 import { PrismaClient } from "../../src/generated/prisma";
-import {
-  createDatabaseCaller as createCaller,
-  databaseClientBuild as build,
-} from "./fixtures";
-import { ObservedRevision } from "../../src/server/api/trpc";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
 import { writeChangeSet } from "../../src/server/storage/rows";
 import { jsonValue } from "../../src/server/services/safety";
 import {
   createBankConnection,
+  createDatabaseCaller as createCaller,
   createHousehold,
   invitationFrom,
+  pullAll,
 } from "./fixtures";
 import {
   applyTransactionSync,
@@ -50,28 +47,10 @@ async function member(name: string) {
   const userId = `test-counterparty-${name.toLowerCase()}-${run}`;
   users.push(userId);
   await db.user.create({ data: { clerkUserId: userId } });
-  const api = createCaller({
-    db,
-    userId,
-    headers: new Headers(),
-    revision: new ObservedRevision(),
-  });
+  const api = createCaller({ db, userId });
   return { userId, api };
 }
 type Member = Awaited<ReturnType<typeof member>>;
-
-async function pullAll(who: Member, since: number | null = null) {
-  const rows: WireRow[] = [];
-  let first;
-  let cursor: string | undefined;
-  do {
-    const page = await who.api.sync.pull({ since, cursor, clientBuild: build });
-    first ??= page;
-    rows.push(...page.rows);
-    cursor = page.nextCursor;
-  } while (cursor);
-  return { ...first, rows };
-}
 
 // The people and paired envelopes among a member's rows.
 function people(rows: WireRow[]) {
@@ -132,17 +111,49 @@ test.after(async () => {
   await db.$disconnect();
 });
 
-// A legacy budget: a checking account and the empty Reimbursements account
-// and envelope every budget was given before people.
 function legacyBook(userId: string, name: string, startMonth = month) {
   return asLegacyReimbursements(createBook(userId, name, startMonth), userId);
+}
+
+function lunchWithMom(userId: string, name: string) {
+  let book = withPerson(createBook(userId, name, month), userId, "Mom");
+  book = execute(book, userId, {
+    type: "account.add",
+    id: randomUUID(),
+    accountId: "checking",
+    name: "Checking",
+    kind: "cash",
+    openingBalance: 100_000,
+  });
+  return execute(book, userId, {
+    type: "transaction.upsert",
+    id: randomUUID(),
+    transactionId: "lunch",
+    accountId: "checking",
+    date: "2026-10-05",
+    amount: -2_000,
+    payee: "Lunch",
+    counterpartyShare: { accountId: personId("Mom"), amount: 2_000 },
+    recordedAt: "2026-10-05T12:00:00Z",
+  });
+}
+
+function joinedBook(host: Member, guest: Member) {
+  return withPeople(
+    addMember(
+      createBook(host.userId, "Host", month),
+      guest.userId,
+      "Guest",
+      month,
+    ),
+  );
 }
 
 void test("a new budget starts with nobody", async () => {
   const alan = await member("Alan");
   await onboard(alan, "Alan");
 
-  assert.deepEqual(people((await pullAll(alan)).rows), {
+  assert.deepEqual(people((await pullAll(alan.api)).rows), {
     accounts: [],
     envelopes: [],
   });
@@ -162,7 +173,7 @@ void test("joining a partner gives each budget the person linked to the other an
     [alan, anna.userId],
     [anna, alan.userId],
   ] as const) {
-    const { rows } = await pullAll(who);
+    const { rows } = await pullAll(who.api);
     assert.deepEqual(people(rows), {
       accounts: [`person Partner ${other}`],
       envelopes: [["Partner", linkedAccountId(rows, other)]],
@@ -185,37 +196,14 @@ void test("joining a partner gives each budget the person linked to the other an
 
 void test("a budget stored with a Reimbursements account gets a person for each name once, the first time it loads", async () => {
   const sam = await member("Sam");
-  let book = withPerson(
-    createBook(sam.userId, "Sam", month),
-    sam.userId,
-    "Mom",
-  );
-  book = execute(book, sam.userId, {
-    type: "account.add",
-    id: randomUUID(),
-    accountId: "checking",
-    name: "Checking",
-    kind: "cash",
-    openingBalance: 100_000,
-  });
-  book = execute(book, sam.userId, {
-    type: "transaction.upsert",
-    id: randomUUID(),
-    transactionId: "lunch",
-    accountId: "checking",
-    date: "2026-10-05",
-    amount: -2_000,
-    payee: "Lunch",
-    counterpartyShare: { accountId: personId("Mom"), amount: 2_000 },
-    recordedAt: "2026-10-05T12:00:00Z",
-  });
+  const book = lunchWithMom(sam.userId, "Sam");
   const household = await createHousehold(
     db,
     asLegacyReimbursements(book, sam.userId),
   );
   workspaceIds.push(household);
 
-  const first = await pullAll(sam);
+  const first = await pullAll(sam.api);
   assert.equal(first.revision, 2);
   assert.deepEqual(people(first.rows), {
     accounts: ["person Mom "],
@@ -228,7 +216,7 @@ void test("a budget stored with a Reimbursements account gets a person for each 
     2_000,
   );
   // Later loads find them there and write nothing.
-  const again = await pullAll(sam, first.revision);
+  const again = await pullAll(sam.api, first.revision);
   assert.deepEqual([again.revision, again.rows], [first.revision, []]);
 });
 
@@ -264,35 +252,12 @@ void test("a budget under maintenance shows maintenance instead of being upgrade
   });
 
   // The upgrade waits; the budget shows its maintenance message.
-  await assert.rejects(() => pullAll(kim), /maintenance/);
+  await assert.rejects(() => pullAll(kim.api), /maintenance/);
 });
 
 void test("a legacy budget's first direct command creates its people's envelopes before assigning a float and retries only once", async () => {
   const lee = await member("Lee");
-  let book = withPerson(
-    createBook(lee.userId, "Lee", month),
-    lee.userId,
-    "Mom",
-  );
-  book = execute(book, lee.userId, {
-    type: "account.add",
-    id: randomUUID(),
-    accountId: "checking",
-    name: "Checking",
-    kind: "cash",
-    openingBalance: 100_000,
-  });
-  book = execute(book, lee.userId, {
-    type: "transaction.upsert",
-    id: randomUUID(),
-    transactionId: "lunch",
-    accountId: "checking",
-    date: "2026-10-05",
-    amount: -2_000,
-    payee: "Lunch",
-    counterpartyShare: { accountId: personId("Mom"), amount: 2_000 },
-    recordedAt: "2026-10-05T12:00:00Z",
-  });
+  const book = lunchWithMom(lee.userId, "Lee");
   workspaceIds.push(
     await createHousehold(db, asLegacyReimbursements(book, lee.userId)),
   );
@@ -340,11 +305,12 @@ void test("a legacy budget's first category import upgrades its accounts without
     },
   });
   const state = await robin.api.budget.state({ month });
+  assert.ok(state.status === "ready");
   assert.ok(
-    !state.view?.accounts.some((account) => account.kind === "reimbursements"),
+    !state.view.accounts.some((account) => account.kind === "reimbursements"),
   );
   assert.ok(
-    state.view?.categories.some((category) => category.id === "groceries"),
+    state.view.categories.some((category) => category.id === "groceries"),
   );
   assert.equal(saved.revision, 3);
   assert.equal(state.revision, 3);
@@ -509,7 +475,7 @@ void test("a legacy budget's first bank import keeps its original revision and r
   );
   assert.equal(state.view?.personalSpending, 1500);
   assert.ok(
-    !state.view?.accounts.some((account) => account.kind === "reimbursements"),
+    !state.view.accounts.some((account) => account.kind === "reimbursements"),
   );
 });
 
@@ -557,42 +523,26 @@ void test("a legacy budget can undo its previous user change before pulling with
     rebased: false,
   });
   const state = await noa.api.budget.state({ month });
-  assert.equal(state.view?.budget.expectedIncome[month], undefined);
+  assert.ok(state.status === "ready" && state.view);
+  assert.equal(state.view.budget.expectedIncome[month], undefined);
   assert.ok(
-    !state.view?.accounts.some((account) => account.kind === "reimbursements"),
+    !state.view.accounts.some((account) => account.kind === "reimbursements"),
   );
 });
 
 void test("a budget whose Reimbursements entries can't be converted shows maintenance and stays as it was stored", async () => {
   const ari = await member("Ari");
-  let book = withPerson(
-    createBook(ari.userId, "Ari", month),
-    ari.userId,
-    "Mom",
-  );
-  book = execute(book, ari.userId, {
-    type: "account.add",
+  const book = execute(lunchWithMom(ari.userId, "Ari"), ari.userId, {
+    type: "transaction.upsert",
     id: randomUUID(),
+    transactionId: "dinner",
     accountId: "checking",
-    name: "Checking",
-    kind: "cash",
-    openingBalance: 100_000,
+    date: "2026-10-06",
+    amount: -2_000,
+    payee: "Lunch",
+    counterpartyShare: { accountId: personId("Mom"), amount: 2_000 },
+    recordedAt: "2026-10-06T12:00:00Z",
   });
-  for (const [transactionId, day] of [
-    ["lunch", "05"],
-    ["dinner", "06"],
-  ] as const)
-    book = execute(book, ari.userId, {
-      type: "transaction.upsert",
-      id: randomUUID(),
-      transactionId,
-      accountId: "checking",
-      date: `2026-10-${day}`,
-      amount: -2_000,
-      payee: "Lunch",
-      counterpartyShare: { accountId: personId("Mom"), amount: 2_000 },
-      recordedAt: `2026-10-${day}T12:00:00Z`,
-    });
   const legacy = asLegacyReimbursements(book, ari.userId);
   // One entry spells Mom another way, so which person it names is unclear.
   legacy.budgets[ari.userId]!.transactions.find(
@@ -600,23 +550,16 @@ void test("a budget whose Reimbursements entries can't be converted shows mainte
   )!.counterpartyShare!.counterpartyName = "mom";
   workspaceIds.push(await createHousehold(db, legacy));
 
-  await assert.rejects(() => pullAll(ari), /maintenance/);
+  await assert.rejects(() => pullAll(ari.api), /maintenance/);
   const state = await ari.api.budget.state({ month });
   assert.deepEqual([state.status, state.revision], ["maintenance", 1]);
-  await assert.rejects(() => pullAll(ari), /maintenance/);
+  await assert.rejects(() => pullAll(ari.api), /maintenance/);
 });
 
 void test("a partner budget whose linked person is linked to its own member shows maintenance instead of being relinked", async () => {
   const host = await member("SelfHost");
   const guest = await member("SelfGuest");
-  const book = withPeople(
-    addMember(
-      createBook(host.userId, "Host", month),
-      guest.userId,
-      "Guest",
-      month,
-    ),
-  );
+  const book = joinedBook(host, guest);
   const budget = book.budgets[guest.userId]!;
   budget.accounts = budget.accounts.map((account) =>
     account.linkedUserId ? { ...account, linkedUserId: guest.userId } : account,
@@ -624,39 +567,32 @@ void test("a partner budget whose linked person is linked to its own member show
   workspaceIds.push(await createHousehold(db, book));
 
   for (const who of [host, guest])
-    await assert.rejects(() => pullAll(who), /maintenance/);
+    await assert.rejects(() => pullAll(who.api), /maintenance/);
 });
 
 void test("a linked person missing their paired envelope gets it back on load, once", async () => {
   const host = await member("EnvelopeHost");
   const guest = await member("EnvelopeGuest");
-  const book = withPeople(
-    addMember(
-      createBook(host.userId, "Host", month),
-      guest.userId,
-      "Guest",
-      month,
-    ),
-  );
+  const book = joinedBook(host, guest);
   const budget = book.budgets[guest.userId]!;
   budget.categories = budget.categories.filter(
     (category) => !category.counterpartyAccountId,
   );
   workspaceIds.push(await createHousehold(db, book));
 
-  const first = await pullAll(guest);
+  const first = await pullAll(guest.api);
   assert.deepEqual(people(first.rows), {
     accounts: [`person Partner ${host.userId}`],
     envelopes: [["Partner", linkedAccountId(first.rows, host.userId)]],
   });
-  const again = await pullAll(guest, first.revision);
+  const again = await pullAll(guest.api, first.revision);
   assert.deepEqual([again.revision, again.rows], [first.revision, []]);
 });
 
 void test("undo cannot restore the legacy account format after the people upgrade", async () => {
   const sam = await member("UpgradeUndo");
   workspaceIds.push(await createHousehold(db, legacyBook(sam.userId, "Sam")));
-  const first = await pullAll(sam, 1);
+  const first = await pullAll(sam.api, 1);
   assert.equal(first.confirmedOperationIds?.length, 1);
 
   await assert.rejects(
@@ -672,7 +608,7 @@ void test("undo cannot restore the legacy account format after the people upgrad
       }),
     /budget upgrade can't be undone/,
   );
-  const again = await pullAll(sam, first.revision);
+  const again = await pullAll(sam.api, first.revision);
   assert.deepEqual([again.revision, again.rows], [first.revision, []]);
 });
 
@@ -690,7 +626,7 @@ void test("joining converts a legacy host budget even before the host's next pul
     [host, guest.userId],
     [guest, host.userId],
   ] as const) {
-    const loaded = await pullAll(who);
+    const loaded = await pullAll(who.api);
     assert.deepEqual(people(loaded.rows), {
       accounts: [`person Partner ${other}`],
       envelopes: [["Partner", linkedAccountId(loaded.rows, other)]],
@@ -701,14 +637,7 @@ void test("joining converts a legacy host budget even before the host's next pul
 void test("legacy partner settlement legs load through conversion and keep both budgets' balances", async () => {
   const host = await member("SettlementHost");
   const guest = await member("SettlementGuest");
-  let book = withPeople(
-    addMember(
-      createBook(host.userId, "Host", month),
-      guest.userId,
-      "Guest",
-      month,
-    ),
-  );
+  let book = joinedBook(host, guest);
   for (const who of [host, guest])
     book = execute(book, who.userId, {
       type: "account.add",
@@ -755,7 +684,7 @@ void test("legacy partner settlement legs load through conversion and keep both 
       }
   workspaceIds.push(await createHousehold(db, book));
 
-  const first = await pullAll(host);
+  const first = await pullAll(host.api);
   assert.equal(first.revision, 2);
   for (const [who, bankBalance, personBalance] of [
     [host, 95_000, 5_000],
@@ -775,7 +704,7 @@ void test("legacy partner settlement legs load through conversion and keep both 
       personBalance,
     );
     assert.equal(state.view?.partnerSettlements[0]?.amount, 5_000);
-    const again = await pullAll(who, state.revision);
+    const again = await pullAll(who.api, state.revision);
     assert.deepEqual([again.revision, again.rows], [2, []]);
   }
 });

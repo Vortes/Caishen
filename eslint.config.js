@@ -1,6 +1,7 @@
 import { fixupConfigRules } from "@eslint/compat";
 import { FlatCompat } from "@eslint/eslintrc";
 import tseslint from "typescript-eslint";
+import { Prisma } from "./src/generated/prisma/index.js";
 
 const compat = new FlatCompat({
   baseDirectory: import.meta.dirname,
@@ -9,32 +10,13 @@ const compat = new FlatCompat({
 // Household rows and operations are read and written only through the
 // data-access layer in src/server/storage (ADR 0006), which leaves out
 // deleted rows and writes change sets with the household revision.
-const rowModels = [
-  "Member",
-  "BudgetSettings",
-  "Account",
-  "CategoryGroup",
-  "Category",
-  "Target",
-  "Assignment",
-  "ExpectedIncome",
-  "Transaction",
-  "TransactionShare",
-  "TransactionHistory",
-  "Loan",
-  "LoanRate",
-  "LoanPayment",
-  "Reimbursement",
-  "ReimbursementReceipt",
-  "Rule",
-  "BankImport",
-  "SharedCategory",
-  "Obligation",
-  "Settlement",
-  "SettlementAllocation",
-  "PartnerFact",
-  "Operation",
-];
+const rowModels = Prisma.dmmf.datamodel.models
+  .filter(({ fields }) =>
+    ["workspaceId", "revision"].every((key) =>
+      fields.some((field) => field.name === key),
+    ),
+  )
+  .map((model) => model.name);
 const rowAccessors = new Set(
   rowModels.map((model) => model.charAt(0).toLowerCase() + model.slice(1)),
 );
@@ -67,13 +49,7 @@ const rowAccess = {
           : "";
     return {
       MemberExpression(node) {
-        const name =
-          node.property.type === "Identifier" && !node.computed
-            ? node.property.name
-            : node.property.type === "Literal" &&
-                typeof node.property.value === "string"
-              ? node.property.value
-              : "";
+        const name = nameOf(node.property, node.computed);
         if (rowAccessors.has(name) && isPrismaClient(node.object))
           context.report({ node, messageId: "model", data: { name } });
       },

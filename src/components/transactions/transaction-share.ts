@@ -5,15 +5,15 @@ import { partnerAccountOf } from "~/domain/partner-ledger";
 import {
   buildTransactionDraftCommand,
   createTransactionDraft,
+  draftShare,
   type PreparedTransactionChange,
 } from "./transaction-draft";
-import {
-  createImportDraft,
-  importRowId,
-  type BankImport,
-} from "./import-draft";
+import { createImportDraft, type BankImport } from "./import-draft";
 
-import { transactionActions } from "./transaction-actions";
+import {
+  selectedTransactions,
+  transactionActions,
+} from "./transaction-actions";
 
 export type ShareChoice = {
   share: CounterpartyShare | null;
@@ -61,47 +61,43 @@ export function prepareTransactionShares(
   choice: ShareChoice,
   categoryId: string,
 ): PreparedTransactionChange[] {
-  return ids.map((rowId) => {
-    const transaction = view.budget.transactions.find(
-      (item) => item.id === rowId && !item.removed,
-    );
-    const imported = imports.find((item) => importRowId(item) === rowId);
-    const item = transaction ?? imported;
-    if (!item || transactionActions(view, item).share !== "edit")
-      throw new Error(
-        "This selection changed. Close Share and select the transactions again.",
+  return selectedTransactions(view, imports, ids).map(
+    ({ rowId, transaction: recorded, imported }) => {
+      const transaction = recorded?.removed ? undefined : recorded;
+      const item = transaction ?? imported;
+      if (!item || transactionActions(view, item).share !== "edit")
+        throw new Error(
+          "This selection changed. Close Share and select the transactions again.",
+        );
+      if (transaction?.lines?.length)
+        throw new Error("Edit split transactions individually.");
+      const draft = imported
+        ? createImportDraft(view, imported)
+        : createTransactionDraft(view, view.month, transaction);
+      const share = keepShare(
+        transaction?.counterpartyShare,
+        shareForAmount(choice, item.amount),
+        partnerAccountOf(view.budget)?.id,
       );
-    if (transaction?.lines?.length)
-      throw new Error("Edit split transactions individually.");
-    const draft = imported
-      ? createImportDraft(view, imported)
-      : createTransactionDraft(view, view.month, transaction);
-    const share = keepShare(
-      transaction?.counterpartyShare,
-      shareForAmount(choice, item.amount),
-      partnerAccountOf(view.budget)?.id,
-    );
-    draft.counterpartyShare = share && {
-      ...share,
-      amount: (share.amount / 100).toFixed(2),
-    };
-    if (
-      !draft.categoryId &&
-      !isFullShare({ amount: item.amount, counterpartyShare: share })
-    )
-      draft.categoryId = categoryId;
-    const command = buildTransactionDraftCommand({
-      draft,
-      view,
-      transaction,
-      operationId: crypto.randomUUID(),
-      entityId: crypto.randomUUID(),
-    });
-    return {
-      rowIds: [rowId],
-      imported,
-      command,
-      summary: `Saved ${item.payee}`,
-    };
-  });
+      draft.counterpartyShare = share && draftShare(share);
+      if (
+        !draft.categoryId &&
+        !isFullShare({ amount: item.amount, counterpartyShare: share })
+      )
+        draft.categoryId = categoryId;
+      const command = buildTransactionDraftCommand({
+        draft,
+        view,
+        transaction,
+        operationId: crypto.randomUUID(),
+        entityId: crypto.randomUUID(),
+      });
+      const change = {
+        rowIds: [rowId],
+        command,
+        summary: `Saved ${item.payee}`,
+      };
+      return imported ? { ...change, imported } : change;
+    },
+  );
 }

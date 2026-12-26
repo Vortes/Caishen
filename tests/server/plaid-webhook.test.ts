@@ -11,6 +11,7 @@ import {
   base64url,
   signingKey,
   verificationHeader,
+  webhookRequest,
 } from "../plaid-webhook-fixture";
 
 const now = new Date("2026-10-25T12:00:00Z");
@@ -21,9 +22,8 @@ const verification = (
   {
     keyId = "key-current",
     issuedAt = now.getTime() / 1000,
-    hash,
-  }: { keyId?: string; issuedAt?: number; hash?: string } = {},
-) => verificationHeader(body, privateKey, { keyId, issuedAt, hash });
+  }: { keyId?: string; issuedAt?: number } = {},
+) => verificationHeader(body, privateKey, { keyId, issuedAt });
 const body = JSON.stringify({
   webhook_type: "ITEM",
   webhook_code: "PENDING_DISCONNECT",
@@ -31,16 +31,8 @@ const body = JSON.stringify({
   environment: "sandbox",
 });
 
-function request(verificationHeader: string, payload = body) {
-  return new Request("https://caishen.example/api/webhooks/plaid", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "plaid-verification": verificationHeader,
-    },
-    body: payload,
-  });
-}
+const request = (header: string, payload = body) =>
+  webhookRequest(header, payload);
 
 const fetchKey = async (keyId: string) => {
   if (keyId === current.key.kid) return current.key;

@@ -5,6 +5,7 @@ import {
   execute,
   materialize,
   projectBook,
+  type Assignment,
   type Book,
   type Command,
 } from "../../src/domain/engine";
@@ -18,14 +19,13 @@ import { referenceAssign, referenceMaterialize } from "./reference/engine";
 // cross-month edge cases. Partner and counterparty activity use the current
 // command corpus; they did not exist in this reference engine.
 
-type Outcome = { value: unknown } | { error: string };
-function outcome(run: () => unknown): Outcome {
+type Outcome<T> = { value: T } | { error: string };
+function outcome<T>(run: () => T): Outcome<T> {
   try {
     return { value: run() };
   } catch (error) {
-    return {
-      error: `${(error as Error).name}: ${(error as Error).message}`,
-    };
+    if (!(error instanceof AccountingError)) throw error;
+    return { error: `${error.name}: ${error.message}` };
   }
 }
 
@@ -55,17 +55,21 @@ function broken(book: Book): Book {
     (transaction) =>
       transaction.date.slice(0, 7) === monthAfter(alex.startMonth, 5),
   )!.accountId = "closed";
-  alex.assignments.find(
-    (assignment) => assignment.month === monthAfter(alex.startMonth, 9),
+  const jordan = copy.budgets.jordan!;
+  jordan.assignments.find(
+    (assignment) => assignment.month === monthAfter(jordan.startMonth, 9),
   )!.categoryId = "deleted";
   return copy;
 }
-const books: [string, Book][] = [
+const validBooks: [string, Book][] = [
   ["personal activity", standardBook],
   ...edgeBooks.map((book, index): [string, Book] => [
     `edge ${index + 1}`,
     book,
   ]),
+];
+const books: [string, Book][] = [
+  ...validBooks,
   ["broken references", broken(edgeBooks[0]!)],
 ];
 
@@ -108,6 +112,18 @@ void test("month figures match the reference replay for every month and cutoff",
   assert.ok(compared > 500);
 });
 
+function expectedAssignments(rows: Assignment[]) {
+  return rows.flatMap((first, index) => {
+    const matches = (row: Assignment) =>
+      row.month === first.month && row.categoryId === first.categoryId;
+    if (rows.findIndex(matches) !== index) return [];
+    const amount = rows
+      .filter(matches)
+      .reduce((sum, row) => sum + row.amount, 0);
+    return [{ ...first, amount }];
+  });
+}
+
 void test("assignments pass and fail exactly as when each later month was replayed", () => {
   const seen = new Map<string, number>();
   for (const [name, book] of books)
@@ -118,8 +134,7 @@ void test("assignments pass and fail exactly as when each later month was replay
         const ready = outcome(
           () => referenceMaterialize(book, userId, month).readyToAssign,
         );
-        const readyToAssign =
-          "value" in ready ? (ready.value as number) : 10_000;
+        const readyToAssign = "value" in ready ? ready.value : 10_000;
         const assigned = (categoryId: string) =>
           budget.assignments
             .filter(
@@ -174,9 +189,11 @@ void test("assignments pass and fail exactly as when each later month was replay
         for (const command of commands) {
           const expected = outcome(() => {
             if (command.type !== "assign.set")
-              return foldAssignments(referenceAssign(book, userId, command));
+              return expectedAssignments(
+                referenceAssign(book, userId, command),
+              );
             const difference = command.amount - assigned(command.categoryId);
-            return foldAssignments(
+            return expectedAssignments(
               difference
                 ? referenceAssign(book, userId, {
                     ...command,
@@ -205,6 +222,7 @@ void test("assignments pass and fail exactly as when each later month was replay
     "AccountingError: Assignments require existing Ready to Assign cash",
     "AccountingError: Cannot unassign cash the category does not hold",
     "AccountingError: Account access denied",
+    "AccountingError: Category access denied",
   ])
     assert.ok(seen.get(result), `no case produced "${result}"`);
 });
@@ -216,15 +234,12 @@ void test("personal projections match the reference replay", () => {
       const reference = outcome(() =>
         referenceMaterialize(standardBook, userId, month),
       );
-      if ("error" in reference) {
+      if ("error" in reference || "error" in view) {
         assert.deepStrictEqual(view, reference);
         continue;
       }
-      const projection = (view as { value: ReturnType<typeof projectBook> })
-        .value;
-      const calculated = reference.value as ReturnType<
-        typeof referenceMaterialize
-      >;
+      const projection = view.value;
+      const calculated = reference.value;
       assert.equal(projection.readyToAssign, calculated.readyToAssign);
       assert.equal(projection.cash, calculated.cash);
       assert.deepStrictEqual(
@@ -288,8 +303,9 @@ void test("assignment commands keep one row per category and month with unchange
     Command,
     { type: "assign" | "assign.batch" | "assign.set" | "cover" }
   >;
-  let checked = 0;
-  for (const [name, original] of books.slice(0, -1)) {
+  assert.equal(validBooks.length, 5);
+  for (const [name, original] of validBooks) {
+    const succeeded = new Set<AssignmentCommand["type"]>();
     const userId = "alex";
     let book = original;
     // The same commands as unfolded rows, the way assignments were stored.
@@ -299,6 +315,7 @@ void test("assignment commands keep one row per category and month with unchange
       (category) => !category.pairedAccountId,
     ).map((category) => category.id);
     const months = monthsOf(original, userId).slice(1, 8);
+    assert.equal(months.length, 7, name);
     for (const [index, month] of months.entries()) {
       const [first, second, third] = [0, 1, 2].map(
         (offset) => categories[(index + offset) % categories.length]!,
@@ -396,7 +413,6 @@ void test("assignment commands keep one row per category and month with unchange
           return referenceAssign(shadow, userId, command);
         });
         const actual = outcome(() => execute(book, userId, command));
-        checked++;
         if ("error" in expected) {
           assert.deepStrictEqual(actual, expected, `${name}, ${command.id}`);
           continue;
@@ -405,13 +421,14 @@ void test("assignment commands keep one row per category and month with unchange
           "value" in actual,
           `${name}, ${command.id}: ${JSON.stringify(actual)}`,
         );
-        book = actual.value as Book;
-        rows.splice(0, rows.length, ...(expected.value as typeof rows));
+        succeeded.add(command.type);
+        book = actual.value;
+        rows.splice(0, rows.length, ...expected.value);
         const keys = assignmentKeys(book, userId);
         assert.equal(new Set(keys).size, keys.length, `${name}, ${command.id}`);
         assert.deepStrictEqual(
           book.budgets[userId]!.assignments,
-          foldAssignments(rows),
+          expectedAssignments(rows),
           `${name}, ${command.id}`,
         );
         for (const at of [month, months.at(-1)!])
@@ -422,15 +439,10 @@ void test("assignment commands keep one row per category and month with unchange
           );
       }
     }
+    assert.deepStrictEqual(
+      succeeded,
+      new Set(["assign", "assign.batch", "cover", "assign.set"]),
+      name,
+    );
   }
-  assert.equal(
-    checked,
-    books
-      .slice(0, -1)
-      .reduce(
-        (count, [, book]) =>
-          count + monthsOf(book, "alex").slice(1, 8).length * 6,
-        0,
-      ),
-  );
 });

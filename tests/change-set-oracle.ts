@@ -1,11 +1,6 @@
-// The change-set oracle (ADR 0006). Every test process loads this module
-// before any test (see the test scripts in package.json and
-// tests/components/setup.ts), so every command any test executes, through
-// the engine directly or through the server, has its change set compared
-// with a full comparison of the ledger's rows before and after. A miss (a
-// changed row the change set leaves out or gets wrong) or an extra (a row it
-// reports that did not change) fails the command and the test process.
-import { inspect } from "node:util";
+// Suites that preload this observer (ADR 0006) verify every emitted change
+// set against full ledger snapshots, independently of the engine's diff.
+import { inspect, isDeepStrictEqual } from "node:util";
 import {
   observeChangeSets,
   type Book,
@@ -13,11 +8,9 @@ import {
 } from "../src/domain/engine";
 import {
   bookToRows,
-  diffRows,
   foldAssignments,
   personalLedgerToRows,
   rowsToBook,
-  sameJson,
   type ChangeSet,
   type WireRow,
 } from "../src/domain/rows";
@@ -58,7 +51,22 @@ export function storedBook(book: Book): Book {
 
 const key = (row: WireRow) => `${row.table} ${row.id}`;
 
-/** What is wrong with a change set, compared with a full row comparison. */
+function sameWireValue(left: unknown, right: unknown) {
+  if (isDeepStrictEqual(left, right)) return true;
+  if (left === undefined || right === undefined) return false;
+  // Undefined object properties are absent from wire data.
+  return isDeepStrictEqual(
+    JSON.parse(JSON.stringify(left)),
+    JSON.parse(JSON.stringify(right)),
+  );
+}
+
+function snapshot(rows: WireRow[]) {
+  return new Map(
+    rows.filter((row) => !row.deleted).map((row) => [key(row), row.data]),
+  );
+}
+
 export function changeSetProblems(
   before: AccountingState,
   after: AccountingState,
@@ -67,13 +75,11 @@ export function changeSetProblems(
 ): string[] {
   const problems: string[] = [];
   const afterRows = rowsOf(after, fresh);
-  const expected = diffRows(rowsOf(before, fresh), afterRows);
-  const wanted = new Map(
-    expected.after.map((row, index) => [
-      key(row),
-      { before: expected.before[index]!, after: row },
-    ]),
-  );
+  const previous = snapshot(rowsOf(before, fresh));
+  const current = snapshot(afterRows);
+  const wanted = new Set([...previous.keys(), ...current.keys()]);
+  for (const id of wanted)
+    if (sameWireValue(previous.get(id), current.get(id))) wanted.delete(id);
   if (changeSet.before.length !== changeSet.after.length)
     problems.push("before and after differ in length");
   const reported = new Set<string>();
@@ -83,29 +89,28 @@ export function changeSetProblems(
       problems.push(`before and after are not the same row at ${index}`);
     if (reported.has(key(row))) problems.push(`reported twice: ${key(row)}`);
     reported.add(key(row));
-    const change = wanted.get(key(row));
-    if (!change) {
+    if (!wanted.has(key(row))) {
       problems.push(`extra: ${key(row)} did not change`);
       return;
     }
     for (const [side, actual, truth] of [
-      ["before", prior, change.before],
-      ["after", row, change.after],
+      ["before", prior, previous.get(key(row))],
+      ["after", row, current.get(key(row))],
     ] as const)
       if (
-        actual?.deleted !== truth.deleted ||
-        !sameJson(actual.data, truth.data)
+        actual?.deleted !== (truth === undefined) ||
+        !sameWireValue(actual.data, truth ?? null)
       )
         problems.push(
-          `wrong ${side}: ${key(row)}\n  reported ${inspect(actual?.data, { depth: 4 })}\n  actual   ${inspect(truth.data, { depth: 4 })}`,
+          `wrong ${side}: ${key(row)}\n  reported ${inspect(actual?.data, { depth: 4 })}\n  actual   ${inspect(truth ?? null, { depth: 4 })}`,
         );
   });
-  for (const id of wanted.keys())
+  for (const id of wanted)
     if (!reported.has(id)) problems.push(`missed: ${id}`);
   if (
     !isPersonalLedger(after) &&
     !problems.length &&
-    !sameJson(rowsToBook(afterRows), storedBook(after))
+    !sameWireValue(rowsToBook(afterRows), storedBook(after))
   )
     problems.push("the book does not round-trip through its rows");
   return problems.length && !fresh
@@ -116,7 +121,6 @@ export function changeSetProblems(
 let checked = 0;
 const failures: string[] = [];
 
-/** How many change sets the oracle has checked in this process. */
 export const oracleChecks = () => checked;
 
 /** Failures not yet reported, cleared as they are read. */

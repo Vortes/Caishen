@@ -85,14 +85,22 @@ const browser = (fetch: typeof globalThis.fetch) =>
     }),
   );
 
+function browsersFor(
+  people: People,
+  fetchFor: (userId: string) => typeof fetch,
+): Browsers {
+  return {
+    alex: browser(fetchFor(people.alex)),
+    jordan: browser(fetchFor(people.jordan)),
+    newcomer: browser(fetchFor(people.newcomer)),
+  };
+}
+
 function fakeBrowsers(people: People): Servers {
   const server = new FakeServer(household(people));
   server.withoutBudget.add(people.newcomer);
-  const browsers = {} as Browsers;
-  for (const [name, userId] of Object.entries(people))
-    browsers[name as keyof People] = browser(componentFetch(server, userId));
   return {
-    browsers,
+    browsers: browsersFor(people, (userId) => componentFetch(server, userId)),
     forget: async () => {
       server.keepsChangeSets = false;
     },
@@ -109,23 +117,21 @@ async function realBrowsers(
   });
   const workspaceId = await createHousehold(db, book);
   workspaces.push(workspaceId);
-  const browsers = {} as Browsers;
-  for (const [name, userId] of Object.entries(people))
-    browsers[name as keyof People] = browser(async (address, init) => {
-      const request = new Request(address, init);
-      return fetchRequestHandler({
-        endpoint: "/api/trpc",
-        req: request,
-        router: appRouter,
-        createContext: () => ({
-          db,
-          userId,
-          revision: new ObservedRevision(),
-          headers: request.headers,
-        }),
-        responseMeta: revisionResponseMeta,
-      });
+  const browsers = browsersFor(people, (userId) => async (address, init) => {
+    const request = new Request(address, init);
+    return fetchRequestHandler({
+      endpoint: "/api/trpc",
+      req: request,
+      router: appRouter,
+      createContext: () => ({
+        db,
+        userId,
+        revision: new ObservedRevision(),
+        headers: request.headers,
+      }),
+      responseMeta: revisionResponseMeta,
     });
+  });
   return {
     browsers,
     forget: async () => {
@@ -183,39 +189,29 @@ void test("a cursor page confirms its pinned revision only while the household i
  */
 async function conversation({ browsers, forget }: Servers, people: People) {
   const { alex, jordan, newcomer } = browsers;
-  const began = new Date().toISOString();
+  const serverTime = new Date().toISOString();
   let start = 0;
   const relative = (revision: number | undefined) =>
     revision === undefined ? undefined : revision - start;
-  // The servers stamp what they record with their own clock.
-  const stamped = (value: unknown): unknown =>
-    typeof value === "string" &&
-    /^\d{4}-\d\d-\d\dT/.test(value) &&
-    value >= began
-      ? "the server's time"
-      : Array.isArray(value)
-        ? value.map(stamped)
-        : value && typeof value === "object"
-          ? Object.fromEntries(
-              Object.entries(value).map(([key, item]) => [key, stamped(item)]),
-            )
-          : value;
   const rows = (list: WireRow[]) =>
     list
       // A row that didn't exist before a change is sent at revision 0.
       .map((row) => ({
         ...row,
         revision: row.revision === 0 ? 0 : relative(row.revision),
-        data: stamped(row.data),
       }))
       .sort((a, b) => (`${a.table} ${a.id}` < `${b.table} ${b.id}` ? -1 : 1));
-  const changes = (changeSet: ChangeSet | null) =>
-    changeSet && {
+  const changes = (changeSet: ChangeSet | null) => {
+    if (!changeSet) return null;
+    const keys = (list: WireRow[]) => list.map(({ table, id }) => [table, id]);
+    assert.deepEqual(keys(changeSet.after), keys(changeSet.before));
+    return {
       operationId: changeSet.operationId,
       revision: relative(changeSet.revision),
       before: rows(changeSet.before),
       after: rows(changeSet.after),
     };
+  };
   const pulled = async (
     who: SyncTransport,
     since: number | null,
@@ -243,6 +239,15 @@ async function conversation({ browsers, forget }: Servers, people: People) {
         baseRevision: baseRevision + start,
         clientId: "contract-tab",
       });
+      if (command.type === "transaction.upsert" && command.counterpartyShare) {
+        const history = result.changeSet?.after.find(
+          (row) =>
+            row.table === "transactionHistory" &&
+            row.data?.transactionId === command.transactionId,
+        );
+        assert.ok(history?.table === "transactionHistory");
+        assert.equal(history.data?.at, serverTime);
+      }
       return {
         revision: relative(result.revision),
         rebased: result.rebased,
@@ -376,7 +381,7 @@ async function conversation({ browsers, forget }: Servers, people: People) {
     recordedAt: "2026-10-05T12:00:00.000Z",
     ...(counterpartyShare ? { counterpartyShare } : {}),
   });
-  said["Alex records a purchase, and the server records when"] = await sent(
+  said["Alex records a purchase"] = await sent(
     alex,
     purchase("alex-market", "2026-10-05"),
     3,
@@ -414,7 +419,8 @@ async function conversation({ browsers, forget }: Servers, people: People) {
   return JSON.parse(JSON.stringify(said)) as Record<string, unknown>;
 }
 
-void test("the fake server the component tests use answers a browser exactly as the real server does", async () => {
+void test("the fake server the component tests use answers a browser exactly as the real server does", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date() });
   const run = randomUUID();
   const people = {
     alex: `contract-alex-${run}`,
@@ -456,7 +462,7 @@ void test("the fake server the component tests use answers a browser exactly as 
       "a command from a revision the server hasn't reached": "conflict",
       "a command the server can't read": "rejected",
       "someone without a budget saves": "rejected",
-      "Alex records a purchase, and the server records when": "answered",
+      "Alex records a purchase": "answered",
       "a purchase dated after today is refused": "rejected",
       "Jordan's purchase shared with Alex, from an older revision": "answered",
       "Alex pulls everything again": "answered",

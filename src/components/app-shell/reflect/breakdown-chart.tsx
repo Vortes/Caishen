@@ -6,11 +6,11 @@ import { PieChart } from "~/components/dither-kit/pie-chart";
 import { Popover } from "~/components/ui/popover";
 import type { SpendingEntry } from "~/domain/spending";
 import { money } from "../model";
-import type { Highlight } from "./chart-utils";
+import { formatShare, type Highlight } from "./chart-utils";
 import { ChartBridge, configOf, useChartRows } from "./dither-charts";
 import type { ChartItem, DrillPath } from "./report";
 import { LABEL, stageSize, useSize } from "./breakdown-stage";
-import { RingSkeleton } from "./ring-skeleton";
+import { INNER_RADIUS, RingSkeleton } from "./ring-skeleton";
 import { SlicePanel } from "./slice-popover";
 import styles from "./reflect.module.css";
 
@@ -34,7 +34,7 @@ function placeLabels(
   const radius = ring / 2 + LABEL.gap;
   let angle = 0;
   const labels = items.map((item): Label => {
-    const span = total ? (item.total / total) * Math.PI * 2 : 0;
+    const span = (item.total / total) * Math.PI * 2;
     const mid = angle + span / 2;
     angle += span;
     return {
@@ -110,10 +110,7 @@ export function BreakdownChart({
   if (open && open !== lastOpen) setLastOpen(open);
   const displayed = open ?? lastOpen;
   const focused =
-    open?.item ??
-    hovered ??
-    items.find((item) => item.id === highlight.id) ??
-    undefined;
+    open?.item ?? hovered ?? items.find((item) => item.id === highlight.id);
   const drill: DrillPath | undefined = open?.item.drill;
 
   return (
@@ -196,7 +193,7 @@ export function BreakdownChart({
               config={config}
               dataKey="value"
               nameKey="name"
-              innerRadius={0.62}
+              innerRadius={INNER_RADIUS}
               margins={{ top: 0, right: 0, bottom: 0, left: 0 }}
               bloom="off"
             >
@@ -211,9 +208,7 @@ export function BreakdownChart({
               <span>{focused ? focused.name : "Total spending"}</span>
               <strong>{money(focused ? focused.total : total)}</strong>
               {focused && (
-                <span>
-                  {Math.round((focused.total / total) * 100)}% of spending
-                </span>
+                <span>{formatShare(focused.total / total)} of spending</span>
               )}
             </div>
           </div>
@@ -229,7 +224,7 @@ export function BreakdownChart({
             >
               <span>{item.name}</span>
               <span>
-                {money(item.total)} · {Math.round((item.total / total) * 100)}%
+                {money(item.total)} · {formatShare(item.total / total)}
               </span>
             </div>
           ))}

@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
 import type { SpendingEntry } from "~/domain/spending";
-import { money, shortDay } from "../model";
-import { useShellData } from "../shell-data";
+import { useScrollFade } from "../use-scroll-fade";
+import { money } from "../model";
+import { useEntryDetails } from "./use-entry-details";
 import { Button } from "~/components/ui/button";
 import shell from "../shell.module.css";
 import { seriesColor } from "./chart-utils";
@@ -26,20 +26,8 @@ export function SlicePanel({
   onDrill?: () => void;
   onClose: () => void;
 }) {
-  const { accounts, partner } = useShellData();
-  const accountName = (entry: SpendingEntry) =>
-    entry.paidByYou
-      ? (accounts.find((account) => account.id === entry.accountId)?.name ??
-        "Account")
-      : `Paid by ${partner?.name ?? "your partner"}`;
-  const [more, setMore] = useState(false);
-  // The bottom fades while rows are hidden below it.
-  const measure = (element: HTMLElement | null) => {
-    if (!element) return;
-    setMore(
-      element.scrollHeight - element.scrollTop - element.clientHeight > 1,
-    );
-  };
+  const details = useEntryDetails();
+  const fade = useScrollFade();
   return (
     <div className={styles.slicePanel}>
       <div className={styles.sliceHeader}>
@@ -56,12 +44,7 @@ export function SlicePanel({
         </span>
       </div>
       <div className={styles.sliceTable} role="group" aria-label="Transactions">
-        <div
-          ref={measure}
-          className={styles.sliceRows}
-          data-more={more || undefined}
-          onScroll={(event) => measure(event.currentTarget)}
-        >
+        <div {...fade} className={styles.sliceRows}>
           <div className={styles.sliceColumns} data-header aria-hidden>
             <span>Account</span>
             <span>Date</span>
@@ -69,16 +52,15 @@ export function SlicePanel({
             <span>Amount</span>
           </div>
           {entries.map((entry) => {
+            const { account, date, inflow, amount } = details(entry);
             const cells = (
               <>
-                <span className={shell.truncate}>{accountName(entry)}</span>
-                <span>{shortDay(entry.date)}</span>
+                <span className={shell.truncate}>{account}</span>
+                <span>{date}</span>
                 <span className={shell.truncate} title={entry.payee}>
                   {entry.payee}
                 </span>
-                <span data-inflow={entry.amount < 0 || undefined}>
-                  {money(-entry.amount, true)}
-                </span>
+                <span data-inflow={inflow}>{amount}</span>
               </>
             );
             return entry.paidByYou ? (

@@ -10,14 +10,6 @@ import { budgetMaintenance, reportUnreadable } from "./stored-data";
 // sync.pull (ADR 0006): the rows a partner's browser holds, changed since
 // the revision it has, paged at one revision.
 
-/**
- * The oldest browser format the server still serves. A browser sends
- * `${format}:${build}` as its client build; one whose format is older is
- * told to reload (staleClient). Raise it when browsers that hold rows in
- * the old format could no longer read what the server sends.
- */
-export { MINIMUM_CLIENT_FORMAT } from "~/domain/client-format";
-
 export const PULL_PAGE_ROWS = 4_000;
 
 export const pullInputSchema = z.object({
@@ -46,6 +38,8 @@ function decode(cursor: string) {
   }
 }
 
+// Browsers send `${format}:${build}`. Raise MINIMUM_CLIENT_FORMAT when
+// older browsers can no longer read the rows the server sends.
 function clientFormat(build: string) {
   const format = Number(/^(\d+):/.exec(build)?.[1]);
   return Number.isSafeInteger(format) ? format : 0;

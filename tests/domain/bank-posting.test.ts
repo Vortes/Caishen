@@ -104,11 +104,12 @@ void test("new, unreviewed, or financially changed bank activity still requires 
     posting(),
     "agent",
   );
-  assert.equal(
-    unreviewed.budgets.alice!.transactions.find(({ id }) => id === "purchase")!
-      .reviewed,
-    false,
-  );
+  const transaction = unreviewed.budgets.alice!.transactions.find(
+    ({ id }) => id === "purchase",
+  )!;
+  assert.equal(transaction.reviewed, false);
+  assert.equal(transaction.status, "posted");
+  assert.equal(transaction.providerId, "posted-record");
 });
 
 void test("a bank update that changes nothing approved keeps a purchase approved", () => {
@@ -119,11 +120,11 @@ void test("a bank update that changes nothing approved keeps a purchase approved
     posting({ id: "bank-resent", payee: "COFFEE SHOP #123" }),
     "agent",
   );
-  assert.equal(
-    resent.budgets.alice!.transactions.find(({ id }) => id === "purchase")!
-      .reviewed,
-    true,
-  );
+  const transaction = resent.budgets.alice!.transactions.find(
+    ({ id }) => id === "purchase",
+  )!;
+  assert.equal(transaction.reviewed, true);
+  assert.equal(transaction.payee, "COFFEE SHOP #123");
 });
 
 function pendingTransfer() {
@@ -177,13 +178,16 @@ void test("a bank posting keeps an approved transfer approved on both sides", ()
     transferPosting(),
     "agent",
   );
-  const sides = transferSides(posted);
-  assert.equal(sides.length, 2);
   assert.deepEqual(
-    sides.map(({ status, reviewed }) => ({ status, reviewed })),
+    transferSides(posted).map(({ accountId, amount, status, reviewed }) => [
+      accountId,
+      amount,
+      status,
+      reviewed,
+    ]),
     [
-      { status: "posted", reviewed: true },
-      { status: "posted", reviewed: true },
+      ["cash", -5000, "posted", true],
+      ["savings", 5000, "posted", true],
     ],
   );
 });
@@ -202,14 +206,27 @@ void test("a bank update that changes a transfer's amount still requires approva
 });
 
 void test("each side of a transfer posts on its bank's own day without losing approval", () => {
-  const posted = execute(
-    pendingTransfer(),
-    "alice",
-    transferPosting({ date: "2026-10-22" }),
-    "agent",
-  );
+  const pending = pendingTransfer();
+  const update = transferPosting({ date: "2026-10-22" });
+  const posted = execute(pending, "alice", update, "provider");
   assert.deepEqual(
-    transferSides(posted).map(({ reviewed }) => reviewed),
-    [true, true],
+    transferSides(posted).map(({ accountId, date, status, reviewed }) => [
+      accountId,
+      date,
+      status,
+      reviewed,
+    ]),
+    [
+      ["cash", "2026-10-22", "posted", true],
+      ["savings", "2026-10-20", "posted", true],
+    ],
+  );
+  const agent = execute(pending, "alice", update, "agent");
+  assert.deepEqual(
+    transferSides(agent).map(({ status, reviewed }) => [status, reviewed]),
+    [
+      ["posted", true],
+      ["posted", true],
+    ],
   );
 });

@@ -19,17 +19,24 @@ import { plaidLinkMetadataSchema } from "~/lib/plaid-link-metadata";
 import {
   commandSchema,
   ledgerCommandSchema,
+  monthSchema as month,
   projectBook,
 } from "~/domain/engine";
 import { ledgerMembers } from "~/domain/shared-ledger";
 import { personalSpendingEntries } from "~/domain/spending";
-import { budgetDay } from "~/domain/user-command";
+import { budgetDay } from "~/domain/calendar-date";
 import {
   createTRPCRouter,
   publicProcedure,
   protectedProcedure,
   submittedInputProcedure,
 } from "~/server/api/trpc";
+import {
+  budgetName,
+  budgetTimezone,
+  starterCategory,
+  starterCategoryLimit,
+} from "~/server/api/budget-input";
 import { integrationStatus } from "~/server/integrations/status";
 import { domainError } from "~/server/services/safety";
 import { cancelScheduledDailyReviews } from "~/server/services/daily-delivery";
@@ -70,7 +77,6 @@ import {
   setupBankAccountsSchema,
 } from "~/server/services/bank-account-setup";
 
-const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const revision = z.number().int().nonnegative();
 // The command as the client sent it, which identifies a retried operation.
 const submittedCommand = z.object({ command: z.unknown() });
@@ -230,22 +236,14 @@ export const budgetRouter = createTRPCRouter({
       );
       if (budget.ledger === null)
         return {
-          status: budget.overview.status,
-          services: budget.overview.services,
-          connections: [],
-          imports: [],
+          ...budget.overview,
           revision: budget.revision,
           view: null,
         };
       const { overview, ledger, revision } = budget;
       try {
         return {
-          status: overview.status,
-          services: overview.services,
-          connections: overview.connections,
-          imports: overview.imports,
-          partnerFirstName: overview.partnerFirstName,
-          partnerImageUrl: overview.partnerImageUrl,
+          ...overview,
           revision,
           view: projectBook(
             ledger.state,
@@ -278,12 +276,12 @@ export const budgetRouter = createTRPCRouter({
     }
   }),
 
-  onboard: submittedInputProcedure
+  onboard: protectedProcedure
     .input(
       z.object({
-        name: z.string().trim().min(1).max(120),
+        name: budgetName,
         month,
-        timezone: z.string().max(100),
+        timezone: budgetTimezone,
         emailEnabled: z.boolean().optional(),
         // The invitation a newcomer signed: their budget joins its sender's.
         invitation: z.string().min(1).max(100).optional(),
@@ -310,11 +308,10 @@ export const budgetRouter = createTRPCRouter({
           .array(
             z.object({
               categoryId: z.string().startsWith("setup:").max(200),
-              name: z.string().trim().min(1).max(120),
-              group: z.string().max(120),
+              ...starterCategory.shape,
             }),
           )
-          .max(500),
+          .max(starterCategoryLimit),
       }),
     )
     .mutation(({ ctx, input }) =>
@@ -386,9 +383,14 @@ export const budgetRouter = createTRPCRouter({
   ),
   openInvitation: publicProcedure
     .input(z.object({ token: z.string().min(1).max(200) }))
-    .query(({ ctx, input }) =>
-      openPartnerInvitation(ctx.db, ctx.userId, input.token),
-    ),
+    .query(async ({ ctx, input }) => {
+      const { invitation } = await openPartnerInvitation(
+        ctx.db,
+        ctx.userId,
+        input.token,
+      );
+      return invitation;
+    }),
   joinInvitation: protectedProcedure
     .input(z.object({ id: z.string().min(1).max(100) }))
     .mutation(({ ctx, input }) =>

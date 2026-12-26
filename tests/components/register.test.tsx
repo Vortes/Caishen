@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { expect, onTestFinished, test, vi } from "vitest";
 import {
   addMember,
@@ -10,6 +10,7 @@ import {
 import { withPeople } from "~/domain/people";
 import { SyncError } from "~/components/sync/transport";
 import {
+  bankImport,
   budgetFixture,
   findToast,
   findTransactionRow as findRow,
@@ -18,7 +19,6 @@ import {
   sent,
   transactionRow as row,
   waitForSaves,
-  type Overview,
 } from "./shell-harness";
 
 const purchase = (
@@ -178,9 +178,7 @@ test("every register shows every month and today's balances, and leaving it retu
       purchase(),
       {
         ...purchase("coffee"),
-        id: "seed-coffee",
         date: "2026-11-05",
-        payee: "Coffee",
       },
     ],
   });
@@ -211,7 +209,6 @@ const shops = (count: number) =>
     const day = 1 + Math.floor((index * 19) / count);
     return {
       ...purchase(`shop-${number}`),
-      id: `seed-shop-${number}`,
       date: `2026-10-${String(day).padStart(2, "0")}`,
       payee: `Shop ${number}`,
     };
@@ -252,9 +249,13 @@ function fakeViewport() {
 }
 
 const shownRows = () =>
-  within(screen.getByRole("group", { name: "Transactions" })).queryAllByRole(
-    "checkbox",
-    { name: /^Select Shop/ },
+  within(screen.getByRole("group", { name: "Transactions" })).getAllByRole(
+    "button",
+    {
+      name: (_name, button) =>
+        button instanceof HTMLElement &&
+        within(button).queryByText(/^Shop \d{3}$/) !== null,
+    },
   );
 
 test("a long register keeps only the rows near the viewport in the page, and the arrow keys walk past them", async () => {
@@ -375,47 +376,23 @@ test.each([
               date: "2026-10-01",
             },
           ];
-    const imports: Overview["imports"] = [
-      {
-        connectionId: "bank",
+    const imports = [
+      bankImport({
         logicalId: "imported-coffee",
-        fingerprint: "a".repeat(64),
-        transactionId: undefined,
-        categoryId: undefined,
-        categoryName: null,
-        providerAccountId: "provider-checking",
         accountId,
-        date: "2026-10-10",
         payee: "Imported coffee",
-        amount: -2500,
         pending: status === "pending",
-        removed: false,
-        needsMatchReview: false,
-        error: null,
-        history: [],
-        reviewEvidence: [],
-        quarantined: false,
-        eligibility: "eligible",
-      },
+      }),
     ];
-    // The first save is refused; the next one resolves the import.
     let refuse = true;
     const shell = await renderShell({
       seedCommands,
       overview: () => readyOverview({ imports }),
-      resolveImport: (input, server) => {
+      beforeResolveImport: () => {
         if (refuse) {
           refuse = false;
           throw new SyncError("rejected", "Your bank changed this import.");
         }
-        return {
-          ...server.execute("owner", {
-            command: input.command!,
-            baseRevision: input.expectedRevision,
-            clientId: "import",
-          }),
-          resolved: true,
-        };
       },
     });
     await shell.user.click(
@@ -525,7 +502,7 @@ const cardSeeds: Command[] = [
   },
   {
     type: "transaction.upsert",
-    transactionId: `${"card-payment"}:cash`,
+    transactionId: "card-payment:cash",
     id: "card-payment",
     date: "2026-10-10",
     accountId: "checking",
@@ -665,6 +642,28 @@ test("categorization applies to both selected purchases at once", async () => {
   ).toBeTruthy();
 });
 
+test("approval reports a local refusal if a selected purchase has just been rejected", async () => {
+  const shell = await renderShell({
+    seedCommands: [purchase("coffee", false)],
+  });
+  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
+  await shell.user.click(row("Coffee"));
+  const reject = screen.getByRole("button", { name: "Reject" });
+  const approve = screen.getByRole("button", { name: "Approve (1)" });
+  // Both actions reach the toolbar before it rerenders the changed selection.
+  act(() => {
+    reject.click();
+    approve.click();
+  });
+  expect(
+    screen.getByText("Transaction access denied").parentElement,
+  ).toHaveProperty("role", "alert");
+  await waitForSaves();
+  expect(sent(shell.execute).map((command) => command.type)).toEqual([
+    "transaction.reject",
+  ]);
+});
+
 test("Reject removes only the unreviewed purchase in a mixed selection", async () => {
   const shell = await renderShell({
     seedCommands: [purchase(), purchase("coffee", false)],
@@ -752,7 +751,7 @@ test("editing a loan payment loads confirmed interest and sends the corrected to
     },
     {
       type: "transaction.upsert",
-      transactionId: `${"loan-payment"}:payment`,
+      transactionId: "loan-payment:payment",
       id: "loan-payment",
       loanId: "loan",
       date: "2026-10-10",
@@ -819,7 +818,7 @@ test("choosing and removing a transfer payee changes category requirements witho
       type: "account.add",
       id: "savings",
       accountId: "savings",
-      name: "Savings",
+      name: "Savings from work",
       kind: "cash",
       openingBalance: 0,
       date: "2026-10-01",
@@ -843,7 +842,12 @@ test("choosing and removing a transfer payee changes category requirements witho
   await shell.user.keyboard("e");
   await shell.user.click(editor().getByLabelText("Payee", { exact: true }));
   await shell.user.click(
-    screen.getByRole("option", { name: "Transfer to Savings" }),
+    screen.getByRole("option", { name: "Transfer to Savings from work" }),
+  );
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      editor().getByLabelText("Outflow", { exact: true }),
+    ),
   );
   expect(editor().getByLabelText("Category", { exact: true })).toHaveProperty(
     "value",
@@ -856,7 +860,7 @@ test("choosing and removing a transfer payee changes category requirements witho
   );
   expect(editor().getByLabelText("Payee", { exact: true })).toHaveProperty(
     "value",
-    "Transfer to Savings",
+    "Transfer to Savings from work",
   );
   expect(editor().getByLabelText("Category", { exact: true })).toHaveProperty(
     "value",
@@ -874,6 +878,20 @@ test("choosing and removing a transfer payee changes category requirements witho
   );
   await shell.user.click(editor().getByRole("button", { name: "Save" }));
   await findToast("Saved Merchant purchase");
+  const commands = sent(shell.execute);
+  expect(commands).toMatchObject([
+    {
+      type: "transaction.upsert",
+      transactionId: "purchase",
+      transferAccountId: "savings",
+    },
+    {
+      type: "transaction.upsert",
+      transactionId: "purchase",
+      categoryId: "gifts",
+    },
+  ]);
+  expect(commands[1]).not.toHaveProperty("transferAccountId");
   const saved = within(await findRow("Merchant purchase"));
   expect(saved.getByText("Gifts", { exact: true })).toBeTruthy();
   expect(saved.getByText("$25.00", { exact: true })).toBeTruthy();
@@ -882,7 +900,9 @@ test("choosing and removing a transfer payee changes category requirements witho
     screen.getAllByRole("checkbox", { name: "Select Merchant purchase" }),
   ).toHaveLength(1);
   expect(
-    within(screen.getByRole("link", { name: /^Savings/ })).getByText("$0.00"),
+    within(screen.getByRole("link", { name: /^Savings from work/ })).getByText(
+      "$0.00",
+    ),
   ).toBeTruthy();
 });
 
@@ -1041,7 +1061,15 @@ test("an adjustment can be corrected to zero and still have its payee edited", a
   await shell.user.click(editor().getByRole("button", { name: "Save" }));
   expect(screen.queryByRole("form", { name: "Edit transaction" })).toBeNull();
   await waitForSaves();
+  const expectZeroAdjustment = async (payee: string) => {
+    const adjustment = await findRow(payee);
+    expect(within(adjustment).getByText("$0.00")).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: /^Checking/ }).textContent,
+    ).toContain("$1,000.00");
+  };
   await shell.reload();
+  await expectZeroAdjustment("Reconciliation balance adjustment");
   await shell.user.click(row("Reconciliation balance adjustment"));
   await shell.user.keyboard("e");
   await shell.user.clear(editor().getByLabelText("Payee", { exact: true }));
@@ -1057,7 +1085,7 @@ test("an adjustment can be corrected to zero and still have its payee edited", a
   ).toBeTruthy();
   await waitForSaves();
   await shell.reload();
-  expect(await findRow("Zero adjustment")).toBeTruthy();
+  await expectZeroAdjustment("Zero adjustment");
 });
 
 test("opening an adjustment from its fixed category focuses Payee and Cancel returns focus to its row", async () => {

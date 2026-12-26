@@ -8,7 +8,7 @@ import {
   accountKindLabels,
 } from "~/domain/register-entry";
 import { earlierPayees } from "~/domain/payee-memory";
-import { transferNeedsCategory } from "~/domain/transfers";
+import { READY_TO_ASSIGN } from "~/domain/transfers";
 import {
   cardPaymentCategoryLabel,
   transactionCategory,
@@ -18,14 +18,15 @@ import { useEffect, useId, useMemo, useRef, type ReactNode } from "react";
 import { readAmount, sameAmount } from "~/components/budget/amount";
 import { newId, today } from "~/components/budget/format";
 import {
-  READY_TO_ASSIGN,
   SPLIT,
   amountFields,
   draftAmount,
-  draftShareFacts,
+  draftEntryFacts,
+  draftShare,
   lineField,
   paymentPayees,
   splitRemaining,
+  type DraftFieldKey,
   type DraftLine,
   type DraftShare,
 } from "~/components/transactions/transaction-draft";
@@ -42,7 +43,8 @@ import {
   type SearchListOption,
 } from "~/components/ui/search-list";
 import { TextInput } from "~/components/ui/text-input";
-import { useTransactionEntry, type DraftField } from "./transaction-entry";
+import { usePeople } from "./people";
+import { useTransactionEntry } from "./transaction-entry";
 import { ShareLabel, ShareMenu } from "./share-field";
 import { ClearedMark, clearedState } from "./cleared-mark";
 import { EditorCell, EditorFooter, EditorForm } from "./editor-row";
@@ -52,8 +54,6 @@ import { SplitFooter, SplitLine, SplitLines } from "./split-lines";
 import shareStyles from "./share.module.css";
 import styles from "./transaction-entry.module.css";
 
-// The open editor: a row in the register, under its column headers.
-// accountColumn is whether the register shows accounts.
 export function TransactionEditor({
   accountColumn = false,
 }: {
@@ -64,10 +64,11 @@ export function TransactionEditor({
   return <TransactionForm key={session.key} accountColumn={accountColumn} />;
 }
 
-type Control = DraftField | "error" | "addLine";
+type Control = DraftFieldKey | "error" | "addLine";
 
 function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
   const entry = useTransactionEntry();
+  const { nameOf, people, addPerson } = usePeople();
   const session = entry.session!;
   const { view, removed } = entry;
   const { draft, fields, initial } = session;
@@ -116,22 +117,14 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
   const loan = view.budget.loans.find((item) => item.id === draft.loanId);
   const draftCents = draftAmount(draft) ?? 0;
   const draftEntry = account
-    ? classifyRegisterEntry(view.budget, {
-        id: initial?.id ?? session.key,
-        accountId: account.id,
-        date: draft.date,
-        payee: draft.payee,
-        amount: draftCents === 0 ? (draft.inflow ? 1 : -1) : draftCents,
-        status: draft.status,
-        kind: adjustment ? "adjustment" : undefined,
-        transferAccountId: draft.transferAccountId || undefined,
-        loanId: draft.loanId || undefined,
-        categoryId:
-          draft.categoryId === READY_TO_ASSIGN
-            ? undefined
-            : draft.categoryId || undefined,
-        ...draftShareFacts(draft),
-      })
+    ? classifyRegisterEntry(
+        view.budget,
+        draftEntryFacts(draft, {
+          id: initial?.id ?? session.key,
+          adjustment,
+          amount: draftCents === 0 ? (draft.inflow ? 1 : -1) : draftCents,
+        }),
+      )
     : undefined;
   const initialEntry = initial
     ? classifyRegisterEntry(view.budget, initial)
@@ -170,24 +163,22 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
         (boundary ? !budgetInflow : !draftEntry?.fields.readyToAssign) ||
         (Boolean(initial?.categoryId) &&
           !boundary &&
-          initial !== undefined &&
           !initialEntry?.fields.clearCategory),
     },
     ...spendingOptions,
   ];
   const payees = useMemo(() => earlierPayees(view.budget), [view.budget]);
   const startDate = `${view.budget.startMonth}-01`;
-  const minDate = startDate;
 
-  const id = (field: DraftField) => `${formId}-${field}`;
+  const id = (field: DraftFieldKey) => `${formId}-${field}`;
   // One message about both amounts shows once, across their two columns.
   const amountError =
     fields.outflow && fields.outflow === fields.inflow ? fields.outflow : "";
   const amountErrorId = `${formId}-amount-error`;
-  const shownOnce = (field: DraftField) =>
+  const shownOnce = (field: DraftFieldKey) =>
     Boolean(amountError) && (field === "outflow" || field === "inflow");
   const cell = (
-    name: DraftField,
+    name: DraftFieldKey,
     column: string,
     label: string,
     control: ReactNode,
@@ -217,19 +208,23 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
         : {}),
     };
   };
-  const amount = (name: "outflow" | "inflow") => (
+  const amount = (name: "outflow" | "inflow", line?: DraftLine) => (
     <AmountInput
-      inputRef={register(name)}
-      name={name}
+      inputRef={register(line ? lineField(line.lineId, name) : name)}
+      name={line ? undefined : name}
       placeholder={name === "outflow" ? "Outflow" : "Inflow"}
       align="end"
-      value={draft[name]}
-      onChange={(value) => entry.change(amountChange(draft, name, value))}
+      value={(line ?? draft)[name]}
+      onChange={(value) => {
+        const next = amountChange(line ?? draft, name, value);
+        if (line) changeLine(line.lineId, next);
+        else entry.change(next);
+      }}
     />
   );
   // Taking a choice moves on to the next field, which opens its own list.
   // Touch keeps focus where it is, so a keyboard doesn't open over the form.
-  const advance = (to: DraftField) => {
+  const advance = (to: DraftFieldKey) => {
     if (!window.matchMedia("(pointer: fine)").matches) return;
     entry.focus(to);
   };
@@ -239,7 +234,7 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
       handle={dateField}
       name="date"
       value={draft.date}
-      min={minDate}
+      min={startDate}
       // Activity is recorded once it happened, so no later day can be picked.
       max={todayKey}
       today={todayKey}
@@ -273,14 +268,8 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
           loanId: selected.loanId,
           ...(selected.loanId !== draft.loanId ? { interest: "" } : {}),
           categoryId: selected.loanId
-            ? view.budget.loans.find((item) => item.id === selected.loanId)!
-                .categoryId
-            : account &&
-                selected.accountId &&
-                transferNeedsCategory(
-                  account,
-                  view.accounts.find((item) => item.id === selected.accountId)!,
-                )
+            ? selected.categoryId
+            : selected.needsCategory
               ? draft.categoryId || (budgetInflow ? READY_TO_ASSIGN : "")
               : "",
         });
@@ -297,15 +286,8 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
       }
       onPicked={(value) => {
         const selected = destinations.find((item) => item.value === value);
-        if (
-          selected?.accountId &&
-          account &&
-          !transferNeedsCategory(
-            account,
-            view.accounts.find((item) => item.id === selected.accountId)!,
-          )
-        )
-          advance(selected.label.includes(" from ") ? "inflow" : "outflow");
+        if (selected?.accountId && !selected.needsCategory)
+          advance(selected.inflow ? "inflow" : "outflow");
         else if (!selected && (categoryNotNeeded || adjustment))
           advance("outflow");
         else advance("categoryId");
@@ -324,7 +306,7 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
         )
           ? draft.categoryId
           : "",
-        ...amountFields(draftAmount(draft) ?? 0),
+        ...amountFields(draftCents),
         counterpartyShare: draft.counterpartyShare,
       },
       { lineId: newId(), categoryId: "", outflow: "", inflow: "" },
@@ -407,7 +389,7 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
     splitLines.current = null;
     if (!window.matchMedia("(pointer: fine)").matches) return;
     focusNext.current =
-      draftAmount(draft) && first
+      draftCents && first
         ? lineField(first.lineId, "categoryId")
         : draft.inflow.trim()
           ? "inflow"
@@ -441,7 +423,9 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
     />
   ) : (
     <TransactionCategoryField
-      amount={draftAmount(draft) ?? 0}
+      people={people}
+      addPerson={addPerson}
+      amount={draftCents}
       share={draft.counterpartyShare}
       peopleEnabled={shareable && !split}
       value={draft.categoryId}
@@ -538,22 +522,11 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
     const lineId = (
       field: "categoryId" | "counterpartyShare" | "outflow" | "inflow",
     ) => lineField(line.lineId, field);
-    const lineAmount = (name: "outflow" | "inflow") => (
-      <AmountInput
-        inputRef={register(lineId(name))}
-        placeholder={name === "outflow" ? "Outflow" : "Inflow"}
-        align="end"
-        value={line[name]}
-        onChange={(value) =>
-          changeLine(line.lineId, amountChange(line, name, value))
-        }
-      />
-    );
+    const lineCents = draftAmount(line) ?? 0;
     return (
       <SplitLine
         key={line.lineId}
         number={number}
-        accountColumn={accountColumn}
         onRemove={() => removeLine(line.lineId)}
       >
         {leadingColumns}
@@ -562,9 +535,11 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
           "category",
           `Line ${number} category`,
           <TransactionCategoryField
+            people={people}
+            addPerson={addPerson}
             amount={
               line.outflow.trim() || line.inflow.trim()
-                ? (draftAmount(line) ?? 0)
+                ? lineCents
                 : (remaining ?? 0)
             }
             share={line.counterpartyShare}
@@ -587,7 +562,7 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
           lineId("counterpartyShare"),
           `Line ${number} share`,
           line.counterpartyShare,
-          draftAmount(line) ?? 0,
+          lineCents,
           session.initial?.lines?.find((item) => item.id === line.lineId)
             ?.counterpartyShare,
           (counterpartyShare, outflow) =>
@@ -602,13 +577,13 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
           lineId("outflow"),
           "outflow",
           `Line ${number} outflow`,
-          lineAmount("outflow"),
+          amount("outflow", line),
         )}
         {cell(
           lineId("inflow"),
           "inflow",
           `Line ${number} inflow`,
-          lineAmount("inflow"),
+          amount("inflow", line),
         )}
       </SplitLine>
     );
@@ -617,7 +592,7 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
   // A line's Share cell: a well that opens the share menu. saved is the
   // line's share as last saved, which "Not shared" writes off.
   const shareCell = (
-    name: DraftField,
+    name: DraftFieldKey,
     label: string,
     value: DraftShare | null | undefined,
     lineAmount: number,
@@ -643,16 +618,21 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
           share={share}
           saved={saved}
           onChange={(next) => {
-            const amount = next ? (next.amount / 100).toFixed(2) : "";
+            const selected = next && draftShare(next);
             onChange(
-              next && { ...next, amount },
-              lineAmount === 0 && next?.amount ? amount : undefined,
+              selected,
+              lineAmount === 0 && next?.amount ? selected?.amount : undefined,
             );
             return null;
           }}
         >
           <FieldButton ref={register(name)} placeholder="Not shared">
-            {share?.amount ? <ShareLabel share={share} /> : undefined}
+            {share?.amount ? (
+              <ShareLabel
+                name={nameOf(share.accountId)}
+                amount={share.amount}
+              />
+            ) : undefined}
           </FieldButton>
         </ShareMenu>
       </EditorCell>
@@ -692,7 +672,7 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
             "counterpartyShare",
             "Share",
             draft.counterpartyShare,
-            draftAmount(draft) ?? 0,
+            draftCents,
             session.initial &&
               (session.initial.counterpartyShare ??
                 (session.initial.lines?.length === 1
@@ -741,14 +721,12 @@ function TransactionForm({ accountColumn }: { accountColumn: boolean }) {
           {draft.lines.map((line, index) => lineRow(line, index))}
           <SplitFooter
             leading={leadingColumns}
-            accountColumn={accountColumn}
             addRef={register("addLine")}
             onAdd={addLine}
             remainingRef={register("remaining")}
             remaining={remaining ?? 0}
-            total={draftAmount(draft) ?? 0}
+            total={draftCents}
             error={fields.remaining}
-            errorId={`${formId}-remaining-error`}
           />
         </SplitLines>
       )}

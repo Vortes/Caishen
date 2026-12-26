@@ -9,18 +9,24 @@ test("focus, coming online, and becoming visible each hint, but not while hidden
   const hints = vi.fn();
   signal.subscribe(hints);
   const stop = watchFocusAndOnline(signal);
-  window.dispatchEvent(new Event("focus"));
-  window.dispatchEvent(new Event("online"));
-  document.dispatchEvent(new Event("visibilitychange"));
-  expect(hints).toHaveBeenCalledTimes(3);
-  expect(hints).toHaveBeenCalledWith({});
+  const events = [
+    () => window.dispatchEvent(new Event("focus")),
+    () => window.dispatchEvent(new Event("online")),
+    () => document.dispatchEvent(new Event("visibilitychange")),
+  ];
+  for (const dispatch of events) {
+    dispatch();
+    expect(hints).toHaveBeenCalledExactlyOnceWith({});
+    hints.mockClear();
+  }
 
-  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
-  document.dispatchEvent(new Event("visibilitychange"));
-  expect(hints).toHaveBeenCalledTimes(3);
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  visibility.mockReturnValue("hidden");
+  for (const dispatch of events) dispatch();
+  expect(hints).not.toHaveBeenCalled();
 
   stop();
-  vi.restoreAllMocks();
-  window.dispatchEvent(new Event("focus"));
-  expect(hints).toHaveBeenCalledTimes(3);
+  visibility.mockRestore();
+  for (const dispatch of events) dispatch();
+  expect(hints).not.toHaveBeenCalled();
 });

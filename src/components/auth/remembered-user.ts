@@ -5,7 +5,7 @@
 // one is remembered and the shell waits for Clerk, as it does on a first
 // visit.
 
-export const REMEMBERED_USER_KEY = "caishen.session-user";
+const REMEMBERED_USER_KEY = "caishen.session-user";
 const FACES_KEY = "caishen.session-faces";
 
 export function rememberedUser(): string | undefined {
@@ -30,7 +30,7 @@ export function rememberUser(userId: string | null) {
   }
 }
 
-export type Faces = {
+type Faces = {
   /** The signed-in person, as Clerk names them. */
   name?: string | null;
   imageUrl?: string | null;
@@ -39,14 +39,28 @@ export type Faces = {
   partnerImageUrl?: string | null;
 };
 
+function validFaces(value: object): value is Faces {
+  const name = (text: unknown) => text === null || typeof text === "string";
+  const image = (url: unknown) =>
+    url === null || (typeof url === "string" && URL.canParse(url));
+  return (
+    (!("name" in value) || name(value.name)) &&
+    (!("partnerFirstName" in value) || name(value.partnerFirstName)) &&
+    (!("imageUrl" in value) || image(value.imageUrl)) &&
+    (!("partnerImageUrl" in value) || image(value.partnerImageUrl))
+  );
+}
+
 /** What was last known of `userId`; nothing for anyone else. */
 export function rememberedFaces(userId: string | null | undefined): Faces {
   if (typeof window === "undefined" || !userId) return {};
   try {
-    const { userId: owner, ...faces } = JSON.parse(
-      localStorage.getItem(FACES_KEY) ?? "{}",
-    ) as Faces & { userId?: string };
-    return owner === userId ? faces : {};
+    const saved: unknown = JSON.parse(
+      localStorage.getItem(FACES_KEY) ?? "null",
+    );
+    if (!saved || typeof saved !== "object" || !("userId" in saved)) return {};
+    const { userId: owner, ...faces } = saved;
+    return owner === userId && validFaces(faces) ? faces : {};
   } catch {
     return {};
   }

@@ -12,11 +12,6 @@
   margin: 0;
   text-wrap: pretty;
 }
-.loaded {
-  margin: 96px auto;
-  color: var(--text-tertiary);
-  text-align: center;
-}
 
 @media (max-width: 860px) {
   .sidebar {

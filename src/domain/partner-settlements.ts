@@ -1,10 +1,8 @@
 import { z } from "zod";
-import type { Budget, Transaction } from "./engine";
+import type { Account, Budget, Transaction } from "./engine";
 import { isPartnerLedger } from "./partner-ledger";
+import { partnerKey, storedDay, storedIdentifier } from "./shared-ledger";
 
-// Settling up between partners (shared costs phase 4): money one partner
-// sends the other, and what one partner asks the other to pay.
-//
 // Settlement contract
 //
 // - A settlement is one payment from one partner to the other: a Venmo,
@@ -49,38 +47,6 @@ export const SETTLEMENT_HISTORY_REASONS = [
   "removed",
 ] as const;
 
-export type PartnerSettlementChange = {
-  actorId: string;
-  at?: string;
-  operationId: string;
-  reason: (typeof SETTLEMENT_HISTORY_REASONS)[number];
-};
-
-export type PartnerSettlement = {
-  id: string;
-  payerId: string;
-  // The payer's leg date.
-  date: string;
-  // Positive: what the payer sent.
-  amount: number;
-  // How it was sent, as the bank named it: "Venmo", "Zelle", "Transfer",
-  // or "Card payment".
-  method: string;
-  confirmed: boolean;
-  removed?: boolean;
-  history: PartnerSettlementChange[];
-};
-
-export type PartnerRequest = {
-  id: string;
-  requesterId: string;
-  date: string;
-  // Positive: what the requester asked for.
-  amount: number;
-};
-
-const identifier = z.string().min(1).max(1024);
-const day = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/);
 const positiveCents = z
   .number()
   .int()
@@ -88,35 +54,43 @@ const positiveCents = z
   .refine((value) => value > 0, "Amount must be positive");
 
 export const partnerSettlementChangeSchema = z.object({
-  actorId: identifier,
+  actorId: storedIdentifier,
   at: z.string().optional(),
-  operationId: identifier,
+  operationId: storedIdentifier,
   reason: z.enum(SETTLEMENT_HISTORY_REASONS),
 });
 
+export type PartnerSettlementChange = z.infer<
+  typeof partnerSettlementChangeSchema
+>;
+
 export const partnerSettlementSchema = z.object({
-  id: identifier,
-  payerId: identifier,
-  date: day,
+  id: storedIdentifier,
+  payerId: storedIdentifier,
+  // The payer's leg date and the amount they sent.
+  date: storedDay,
   amount: positiveCents,
+  // The bank's name for how it was sent, such as Venmo or card payment.
   method: z.string().min(1).max(120),
   confirmed: z.boolean(),
   removed: z.boolean().optional(),
   history: z.array(partnerSettlementChangeSchema),
 });
 
+export type PartnerSettlement = z.infer<typeof partnerSettlementSchema>;
+
 export const partnerRequestSchema = z.object({
-  id: identifier,
-  requesterId: identifier,
-  date: day,
+  id: storedIdentifier,
+  requesterId: storedIdentifier,
+  date: storedDay,
+  // The amount the requester asked for.
   amount: positiveCents,
 });
+export type PartnerRequest = z.infer<typeof partnerRequestSchema>;
 
 /** A leg's transaction id: one per partner per settlement. */
 export function settlementLegId(settlementId: string, userId: string): string {
-  return [settlementId, userId, "leg"]
-    .map((part) => part.replaceAll("%", "%25").replaceAll(":", "%3A"))
-    .join(":");
+  return partnerKey([settlementId, userId, "leg"]);
 }
 
 /** Whether a transaction is one partner's leg of a settlement. */
@@ -138,6 +112,13 @@ export function isRejectedSettlementImport(
       transaction.providerId !== undefined &&
       providerIds.includes(transaction.providerId),
   );
+}
+
+export function acceptsSettlementLeg(
+  account: Account | undefined,
+  amount: number,
+) {
+  return account?.kind === "cash" || (account?.kind === "credit" && amount > 0);
 }
 
 /**
@@ -170,10 +151,7 @@ export function storedSettlementLegIssues(
       transaction.categoryId !== undefined ||
       transaction.lines !== undefined ||
       transaction.counterpartyShare !== undefined ||
-      !(
-        account?.kind === "cash" ||
-        (account?.kind === "credit" && transaction.amount > 0)
-      )
+      !acceptsSettlementLeg(account, transaction.amount)
     );
   })
     ? ["Invalid partner settlement leg"]

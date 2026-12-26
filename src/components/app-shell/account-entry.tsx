@@ -1,7 +1,7 @@
 "use client";
 
 import { CircleAlertIcon, PlusIcon } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { readAmount } from "~/components/budget/amount";
 import { newId, today } from "~/components/budget/format";
 import { AmountInput } from "~/components/ui/amount-input";
@@ -14,6 +14,7 @@ import { Select } from "~/components/ui/select";
 import { TextInput } from "~/components/ui/text-input";
 import type { Command } from "~/domain/engine";
 import { useTransactionEntry } from "./transaction-entry";
+import { useHoldOpen } from "./use-hold-open";
 import styles from "./account-entry.module.css";
 
 // The kinds a person adds; counterparty accounts are the system's.
@@ -29,17 +30,14 @@ export function AccountEntry() {
   const entry = useTransactionEntry();
   const id = useId();
   const [open, setOpen] = useState(false);
-  const { holdOpen } = entry;
-  useEffect(() => (open ? holdOpen() : undefined), [open, holdOpen]);
+  useHoldOpen(open, entry.holdOpen);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<NewAccountKind>("cash");
   const [balance, setBalance] = useState("");
   const [balanceError, setBalanceError] = useState<string>();
-  const [date, setDate] = useState(today(entry.view.budget.settings.timezone));
+  const todayKey = today(entry.view.budget.settings.timezone);
+  const [date, setDate] = useState(todayKey);
   const [error, setError] = useState("");
-  const attempt = useRef<Extract<Command, { type: "account.add" }> | null>(
-    null,
-  );
   const save = () => {
     const reading = readAmount(balance);
     if (!reading.ok) {
@@ -56,32 +54,20 @@ export function AccountEntry() {
         date > today(entry.view.budget.settings.timezone)
       )
         throw new Error("Choose a date between your budget start and today.");
-      const facts = {
+      const blocked = entry.addAccount({
+        type: "account.add",
+        id: newId(),
+        accountId: newId(),
         name: name.trim(),
         kind,
         openingBalance: kind === "credit" ? -amount : amount,
         date,
-      };
-      const previous = attempt.current;
-      if (
-        !previous ||
-        Object.entries(facts).some(
-          ([key, value]) => previous[key as keyof typeof facts] !== value,
-        )
-      )
-        attempt.current = {
-          type: "account.add",
-          id: newId(),
-          accountId: newId(),
-          ...facts,
-        };
-      const blocked = entry.addAccount(attempt.current!);
+      });
       if (blocked) throw new Error(blocked);
       setError("");
       setOpen(false);
       setName("");
       setBalance("");
-      attempt.current = null;
     } catch (failure) {
       setError(
         failure instanceof Error
@@ -160,8 +146,8 @@ export function AccountEntry() {
           <DateField
             value={date}
             min={`${entry.view.budget.startMonth}-01`}
-            max={today(entry.view.budget.settings.timezone)}
-            today={today(entry.view.budget.settings.timezone)}
+            max={todayKey}
+            today={todayKey}
             onChange={setDate}
           />
         </Field>

@@ -1,34 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  addMember,
   createBook,
   execute,
   projectBook,
   type Book,
 } from "../../src/domain/engine";
-import { withPeople } from "../../src/domain/people";
+import { pairedChecking } from "./fixtures/paired-book";
 
 const month = "2026-10";
 
-// Alan and Anna share a household; each has a checking account.
-function household(): Book {
-  let book = withPeople(
-    addMember(createBook("alan", "Alan", month), "anna", "Anna", month),
-  );
-  for (const actor of ["alan", "anna"])
-    book = execute(book, actor, {
-      type: "account.add",
-      id: `checking-${actor}`,
-      accountId: "checking",
-      name: "Checking",
-      kind: "cash",
-      openingBalance: 100_000,
-    });
-  return book;
-}
-
-// A payment between the partners, from `payer` to the other.
 function pay(
   book: Book,
   id: string,
@@ -64,7 +45,7 @@ function pay(
 const request = (book: Book) => projectBook(book, "alan", month).partnerRequest;
 
 void test("nobody has asked until a partner does, and both partners then see the same request", () => {
-  let book = household();
+  let book = pairedChecking().book;
   assert.equal(request(book), null);
   book = execute(book, "alan", {
     type: "partner.request",
@@ -86,7 +67,7 @@ void test("nobody has asked until a partner does, and both partners then see the
 });
 
 void test("a request counts what the partner has paid since it was made, and never owes less than nothing", () => {
-  let book = household();
+  let book = pairedChecking().book;
   // Paid before the request, so not toward it.
   book = pay(book, "earlier", "anna", "2026-10-05", 1_000);
   book = execute(book, "alan", {
@@ -108,7 +89,7 @@ void test("a request counts what the partner has paid since it was made, and nev
 });
 
 void test("a newer request replaces the one before it", () => {
-  let book = household();
+  let book = pairedChecking().book;
   for (const [requestId, date, amount] of [
     ["first", "2026-10-10", 8_000],
     ["second", "2026-10-20", 2_500],

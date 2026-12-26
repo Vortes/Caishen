@@ -68,7 +68,6 @@ function scenario(book: Book, months: number) {
       status: "posted",
     }),
     "projectBook (current month)": () => projectBook(book, "alex", current),
-    // Every execute starts by copying the whole household.
     "structuredClone (whole household)": () => structuredClone(book),
   };
 }

@@ -1,6 +1,3 @@
-import { withBankAccountSuccessors } from "../bank-account-rows";
-/** Connection lifecycle: creates and reviews Link sessions, exchanges tokens, refreshes authorization, and disconnects a login. It owns provider credentials and connection health; account identity and budget links are delegated to the account module. */
-
 import { IntegrationError } from "~/server/integrations/validation";
 import {
   type Database,
@@ -13,6 +10,7 @@ import {
 import { connectionMaintenance } from "../stored-data";
 import {
   bankAccountRowsSelection,
+  withBankAccountSuccessors,
   lockBankConnections,
 } from "../bank-account-rows";
 import { TRPCError } from "@trpc/server";
@@ -43,11 +41,13 @@ import { bankClient as client } from "../bank-provider-events";
 import {
   type StoredConnection,
   readConnectionColumn,
-  connectionColumnSchema,
   mappings,
   connectionMetadata,
 } from "./inbox";
-import { migrateBankAccounts } from "../bank-account-migration";
+import {
+  connectionColumnSchema,
+  migrateBankAccounts,
+} from "../bank-account-migration";
 import {
   currentProviderAccounts,
   followAccountIdentities,
@@ -81,6 +81,7 @@ function requireConnected(connection: StoredConnection) {
     throw new Error(
       "This bank is disconnected. Choose Link again to authorize a new connection.",
     );
+  return details;
 }
 
 export async function linkBankToken(
@@ -304,13 +305,10 @@ export async function exchangeBankToken(
         const result = await client(db, userId).exchangePublicToken(
           publicToken,
         );
-        const existing = await withBankAccountSuccessors(
-          tx,
-          tx.bankConnection.findUnique({
-            include: { bankAccounts: bankAccountRowsSelection },
-            where: { itemId: result.itemId },
-          }),
-        );
+        const existing = await tx.bankConnection.findUnique({
+          select: { id: true, clerkUserId: true },
+          where: { itemId: result.itemId },
+        });
         if (existing && existing.clerkUserId !== userId)
           throw new TRPCError({
             code: "CONFLICT",
@@ -412,13 +410,11 @@ async function refreshBankAccounts(
     }),
   );
   if (!requested) throw new TRPCError({ code: "NOT_FOUND" });
-  requireConnected(requested);
+  const column = requireConnected(requested);
   const accounts = await client(db, userId, requested.id).getAccounts(
     decryptBankToken(requested.encryptedToken, userId),
   );
   accounts.accounts = currentProviderAccounts(requested, accounts.accounts);
-  const column = readConnectionColumn(requested);
-  if (!column) throw connectionMaintenance();
   const identity = followAccountIdentities(
     column.accounts,
     accounts.accounts,

@@ -11,12 +11,6 @@
   letter-spacing: -0.003em;
   -webkit-font-smoothing: antialiased;
 }
-.page[data-fixed] {
-  position: fixed;
-  inset: 0;
-  min-height: 0;
-  overflow: hidden;
-}
 .page :where(button) {
   font: inherit;
   color: inherit;
@@ -64,22 +58,6 @@
   font-size: var(--type-small);
   text-wrap: pretty;
 }
-.error > svg {
-  flex: none;
-  transform: translateY(2px);
-}
-.success {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  color: var(--text-secondary);
-  font-size: var(--type-small);
-}
-.success > svg {
-  flex: none;
-  color: var(--feedback-success);
-  transform: translateY(2px);
-}
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -88,15 +66,4 @@
 }
 .actions[data-end] {
   justify-content: flex-end;
-}
-.textLink {
-  color: var(--text-secondary);
-  font-weight: 500;
-  text-decoration: underline;
-  text-decoration-color: var(--border-strong);
-  text-underline-offset: 3px;
-  transition: text-decoration-color 150ms;
-}
-.textLink:hover {
-  text-decoration-color: currentColor;
 }
