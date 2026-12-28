@@ -827,11 +827,7 @@ function partnerFundingOf(
   };
 }
 
-export const shortDay = (date: string) =>
-  new Date(`${date}T12:00:00`).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-  });
+export { shortDay } from "~/components/budget/format";
 
 const signedCurrency = new Intl.NumberFormat("en-US", {
   style: "currency",
