@@ -188,6 +188,11 @@ export class HouseholdCache {
     });
   }
 
+  /** A cache hint only. Membership and revision still need a database read. */
+  has(workspaceId: string) {
+    return this.households.has(workspaceId);
+  }
+
   /** Forgets every household, as a new server process would. */
   clear() {
     this.households.clear();
