@@ -118,7 +118,8 @@ export type Commit = {
   source: "server" | "tab" | "storage";
 };
 
-type Step = { ledger: PersonalLedger; rows: RowSet; changeSet: ChangeSet };
+type SavedStep = { ledger: PersonalLedger; changeSet: ChangeSet };
+type Step = SavedStep & { rows: RowSet };
 
 type PendingRequest = {
   readonly operationId: string;
@@ -172,7 +173,7 @@ export class BudgetStore {
   private pending: PendingOperation[] = [];
   private optimisticLedger: PersonalLedger | null = null;
   private optimisticRows: RowSet = noRows;
-  private steps = new Map<string, Step>();
+  private steps = new Map<string, SavedStep>();
   private undoStack: HistoryEntry[] = [];
   private redoStack: HistoryEntry[] = [];
   private sync: SyncState = {
@@ -454,10 +455,15 @@ export class BudgetStore {
       failures: 0,
     });
     if (step) {
-      this.steps.set(op.operationId, step);
+      this.saveStep(op.operationId, step);
       this.optimisticLedger = step.ledger;
       this.optimisticRows = step.rows;
     }
+  }
+
+  // Only the latest optimistic rows are needed to preview the next command.
+  private saveStep(operationId: string, { ledger, changeSet }: Step) {
+    this.steps.set(operationId, { ledger, changeSet });
   }
 
   private apply(
@@ -532,7 +538,7 @@ export class BudgetStore {
           const step: Step = op.command
             ? this.apply(ledger, rows, op.command, target)
             : this.previewStep(ledger, rows, op.preview!);
-          this.steps.set(op.operationId, step);
+          this.saveStep(op.operationId, step);
           ledger = step.ledger;
           rows = step.rows;
         } catch (error) {
@@ -555,18 +561,27 @@ export class BudgetStore {
    */
   private keepSteps() {
     let ledger = this.confirmedLedger;
-    let rows = this.confirmedRows;
-    const steps = new Map<string, Step>();
+    const after: WireRow[] = [];
+    const steps = new Map<string, SavedStep>();
     for (const op of this.pending) {
       const step = this.steps.get(op.operationId);
       if (!step) continue;
-      rows = applyChangeSet(rows, step.changeSet);
+      // Keep every write in queue order, even a revert that restores the
+      // same content with a different revision.
+      for (const row of step.changeSet.after) after.push(row);
       ledger = step.ledger;
-      steps.set(op.operationId, { ...step, rows });
+      steps.set(op.operationId, step);
     }
     this.steps = steps;
     this.optimisticLedger = ledger;
-    this.optimisticRows = rows;
+    this.optimisticRows = after.length
+      ? applyChangeSet(this.confirmedRows, {
+          operationId: "",
+          revision: 0,
+          before: [],
+          after,
+        })
+      : this.confirmedRows;
   }
 
   /** Rows read from this browser's storage, shown until a pull confirms them. */
