@@ -636,10 +636,12 @@ function LiveWorkspace({
     }
   };
   const unmatchSelection = (transactionIds: string[]) => {
-    const matched = imports.filter((item) =>
-      transactionIds.includes(
-        classifyRegisterEntry(view.budget, item).payment?.id ?? "",
-      ),
+    const selectedIds = new Set(transactionIds);
+    const matched = imports.filter(
+      (item) =>
+        item.matchedTransactionId &&
+        selectedIds.has(item.matchedTransactionId) &&
+        classifyRegisterEntry(view.budget, item).payment !== null,
     );
     if (!matched.length || matched.length !== transactionIds.length) {
       notify(
@@ -655,11 +657,15 @@ function LiveWorkspace({
     action: "approve" | "enter" | "reject" | "remove",
   ) => {
     if (!transactionIds.length) return;
+    const selectedIds =
+      transactionIds.length === 1 ? null : new Set(transactionIds);
+    const isSelected = (id: string) =>
+      selectedIds ? selectedIds.has(id) : id === transactionIds[0];
     const selectedImports = imports.filter((item) =>
-      transactionIds.includes(importRowId(item)),
+      isSelected(importRowId(item)),
     );
     const recorded = view.budget.transactions.filter((item) =>
-      transactionIds.includes(item.id),
+      isSelected(item.id),
     );
     if (
       selectedImports.length + recorded.length !== transactionIds.length ||
