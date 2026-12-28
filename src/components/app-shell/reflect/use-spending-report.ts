@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo } from "react";
 import type { BudgetSnapshot } from "~/components/sync/budget-store";
 import { useBudgetClient, useBudgetSelector } from "~/components/sync/hooks";
 import { personalSpendingEntries } from "~/domain/spending";
@@ -33,12 +33,10 @@ export function useSpendingReport({
   const { userId } = client.store;
   const ledger = useBudgetSelector(confirmed);
 
-  // Startup already pulls. On later visits, check for partner changes
-  // without making the report wait for the network.
-  const wasEnabled = useRef(enabled);
+  // Keep the report's 30-second freshness window. Startup, focus and
+  // reconnect pulls count too, even when no rows changed.
   useEffect(() => {
-    if (enabled && !wasEnabled.current) void client.refresh();
-    wasEnabled.current = enabled;
+    if (enabled) client.refreshIfStale(30_000);
   }, [client, enabled]);
 
   // Keep unconfirmed purchases out of the report. Filters and drill-downs

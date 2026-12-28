@@ -18,6 +18,7 @@ type SyncControllerOptions = {
 
 export class SyncController {
   private running: Promise<void> | null = null;
+  private lastPullAt: number | null = null;
   private again = false;
   private failures = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -30,6 +31,14 @@ export class SyncController {
     private readonly transport: SyncTransport,
     private readonly options: SyncControllerOptions,
   ) {}
+
+  /** Navigation can share a recent pull, an active pull or its scheduled retry. */
+  refreshIfStale(maxAgeMs: number) {
+    if (this.running || this.retryTimer) return;
+    if (this.lastPullAt !== null && Date.now() - this.lastPullAt < maxAgeMs)
+      return;
+    void this.request();
+  }
 
   /**
    * Pulls unless the store already holds `revision`. Resolves when the store
@@ -108,6 +117,7 @@ export class SyncController {
     this.retryTimer = null;
     try {
       this.store.applyPull(await this.download());
+      this.lastPullAt = Date.now();
       this.failures = 0;
       this.store.setSync({ refreshFailed: false });
     } catch (error) {
