@@ -1,7 +1,11 @@
 "use client";
 
 import { CheckIcon, ChevronRightIcon, CircleAlertIcon } from "lucide-react";
-import { DropdownMenu as Primitive, Slot } from "radix-ui";
+import {
+  ContextMenu as PointerPrimitive,
+  DropdownMenu as Primitive,
+  Slot,
+} from "radix-ui";
 import {
   createContext,
   useContext,
@@ -12,6 +16,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  SURFACE_COLLISION_PADDING,
   SURFACE_GAP,
   collisionPadding,
   useOpenState,
@@ -27,6 +32,23 @@ import styles from "./menu.module.css";
 
 // Closes the menu, for an item that stops Radix's own select.
 const CloseMenu = createContext<() => void>(() => undefined);
+
+// The parts a menu's items are drawn with: a Menu's, or a ContextMenu's.
+// Both are Radix's one menu, so an item reads and acts the same in either.
+type MenuParts = Pick<
+  typeof Primitive,
+  | "Item"
+  | "RadioGroup"
+  | "RadioItem"
+  | "ItemIndicator"
+  | "Sub"
+  | "SubTrigger"
+  | "SubContent"
+  | "Portal"
+  | "Separator"
+>;
+const pointerParts: MenuParts = PointerPrimitive;
+const Parts = createContext<MenuParts>(Primitive);
 
 type MenuProps = {
   label: string;
@@ -147,6 +169,90 @@ export function Menu({
   );
 }
 
+// A right-click opens this non-modal menu at the pointer. Like a Menu,
+// it supports keyboard navigation once open.
+export function ContextMenu({
+  label,
+  target,
+  open: controlled,
+  onOpenChange,
+  error,
+  children,
+}: {
+  label: string;
+  // What the menu is about, which keeps its own click and keys.
+  target: ReactElement;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  // A refused action's reason, shown below the items while the menu stays
+  // open.
+  error?: string;
+  children: ReactNode;
+}) {
+  const container = usePortalContainer();
+  const targetRef = useRef<HTMLElement>(null);
+  const rightClick = useRef(false);
+  const interactedOutside = useRef(false);
+  const [open, setOpenState] = useOpenState(controlled, onOpenChange);
+  const setOpen = (next: boolean) => {
+    // Radix also requests opening on long press, without a contextmenu event.
+    if (next && !rightClick.current) return;
+    rightClick.current = false;
+    if (next) interactedOutside.current = false;
+    setOpenState(next);
+  };
+  const motionProps = useSurfaceMotion(open);
+  return (
+    <PointerPrimitive.Root modal={false} open={open} onOpenChange={setOpen}>
+      <PointerPrimitive.Trigger
+        ref={targetRef}
+        asChild
+        onContextMenu={(event) => {
+          const native = event.nativeEvent;
+          rightClick.current =
+            event.button === 2 &&
+            (!("pointerType" in native) || native.pointerType === "mouse");
+        }}
+      >
+        {target}
+      </PointerPrimitive.Trigger>
+      <PointerPrimitive.Portal container={container}>
+        <PointerPrimitive.Content
+          {...motionProps}
+          className={`${surface.surface} ${surface.motion} ${styles.menu}`}
+          data-pointer=""
+          aria-label={label}
+          collisionPadding={SURFACE_COLLISION_PADDING}
+          onKeyDown={(event) => event.stopPropagation()}
+          onEscapeKeyDown={(event) => event.stopPropagation()}
+          // Focus goes back to what the menu is about, so a dialog an item
+          // opens returns there too.
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (!interactedOutside.current)
+              targetRef.current?.focus({ preventScroll: true });
+          }}
+          onInteractOutside={() => {
+            interactedOutside.current = true;
+          }}
+        >
+          <Parts.Provider value={pointerParts}>
+            <CloseMenu.Provider value={() => setOpen(false)}>
+              {children}
+            </CloseMenu.Provider>
+          </Parts.Provider>
+          {error && (
+            <p className={styles.error} role="alert">
+              <CircleAlertIcon aria-hidden size={14} />
+              {error}
+            </p>
+          )}
+        </PointerPrimitive.Content>
+      </PointerPrimitive.Portal>
+    </PointerPrimitive.Root>
+  );
+}
+
 type ItemContent = {
   icon?: ReactNode;
   title: string;
@@ -176,6 +282,7 @@ type LinkItem = ItemContent & {
 export function MenuItem(props: ActionItem | LinkItem) {
   const { icon, title, detail, disabled } = props;
   const close = useContext(CloseMenu);
+  const { Item } = useContext(Parts);
   const className = detail ? `${styles.item} ${styles.detailed}` : styles.item;
   const content = (
     <>
@@ -189,12 +296,7 @@ export function MenuItem(props: ActionItem | LinkItem) {
   if (props.href !== undefined) {
     const { href, onNavigate } = props;
     return (
-      <Primitive.Item
-        className={className}
-        disabled={disabled}
-        textValue={title}
-        asChild
-      >
+      <Item className={className} disabled={disabled} textValue={title} asChild>
         <a
           href={href}
           onClick={(event) => {
@@ -216,18 +318,18 @@ export function MenuItem(props: ActionItem | LinkItem) {
         >
           {content}
         </a>
-      </Primitive.Item>
+      </Item>
     );
   }
   return (
-    <Primitive.Item
+    <Item
       className={className}
       disabled={disabled}
       textValue={title}
       onSelect={props.onSelect}
     >
       {content}
-    </Primitive.Item>
+    </Item>
   );
 }
 
@@ -241,10 +343,11 @@ export function MenuRadioGroup({
   onValueChange: (value: string) => void;
   children: ReactNode;
 }) {
+  const { RadioGroup } = useContext(Parts);
   return (
-    <Primitive.RadioGroup value={value} onValueChange={onValueChange}>
+    <RadioGroup value={value} onValueChange={onValueChange}>
       {children}
-    </Primitive.RadioGroup>
+    </RadioGroup>
   );
 }
 
@@ -262,16 +365,17 @@ export function MenuRadioItem({
   detail?: string | readonly string[];
 }) {
   const lines = typeof detail === "string" ? [detail] : (detail ?? []);
+  const { RadioItem, ItemIndicator } = useContext(Parts);
   return (
-    <Primitive.RadioItem
+    <RadioItem
       value={value}
       className={`${styles.item} ${styles.detailed} ${styles.radio}`}
       textValue={title}
     >
       <span className={styles.check}>
-        <Primitive.ItemIndicator>
+        <ItemIndicator>
           <CheckIcon size={13} strokeWidth={2.5} aria-hidden />
-        </Primitive.ItemIndicator>
+        </ItemIndicator>
       </span>
       <span className={styles.text}>
         <span className={styles.title}>
@@ -293,7 +397,7 @@ export function MenuRadioItem({
           </span>
         ))}
       </span>
-    </Primitive.RadioItem>
+    </RadioItem>
   );
 }
 
@@ -311,20 +415,17 @@ export function MenuSub({
   children: ReactNode;
 }) {
   const container = usePortalContainer();
+  const { Sub, SubTrigger, SubContent, Portal } = useContext(Parts);
   return (
-    <Primitive.Sub>
-      <Primitive.SubTrigger
-        className={styles.item}
-        disabled={disabled}
-        textValue={title}
-      >
+    <Sub>
+      <SubTrigger className={styles.item} disabled={disabled} textValue={title}>
         <span className={styles.text}>
           <span className={styles.title}>{title}</span>
         </span>
         <ChevronRightIcon size={14} aria-hidden />
-      </Primitive.SubTrigger>
-      <Primitive.Portal container={container}>
-        <Primitive.SubContent
+      </SubTrigger>
+      <Portal container={container}>
+        <SubContent
           className={`${surface.surface} ${styles.menu}`}
           aria-label={label}
           aria-labelledby={undefined}
@@ -333,12 +434,13 @@ export function MenuSub({
           onKeyDown={(event) => event.stopPropagation()}
         >
           {children}
-        </Primitive.SubContent>
-      </Primitive.Portal>
-    </Primitive.Sub>
+        </SubContent>
+      </Portal>
+    </Sub>
   );
 }
 
 export function MenuSeparator() {
-  return <Primitive.Separator className={styles.separator} />;
+  const { Separator } = useContext(Parts);
+  return <Separator className={styles.separator} />;
 }

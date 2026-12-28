@@ -44,6 +44,7 @@ type BudgetOptions = {
     kind: "cash" | "credit";
     openingBalance: number;
   }[];
+  transfer?: { to: string; amount: number };
   purchase?: { payee: string; amount: number; reviewed?: boolean };
   uncategorizedPurchases?: { payee: string; amount: number }[];
   // Reviewed Groceries purchases with known ids, all on the budget's date, so
@@ -280,6 +281,19 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
           accountId: account.id,
           id: randomUUID(),
           date: budget.date,
+        });
+      if (options.transfer)
+        commands.push({
+          type: "transaction.upsert",
+          id: randomUUID(),
+          transactionId: randomUUID(),
+          accountId: "checking",
+          transferAccountId: options.transfer.to,
+          date: budget.date,
+          payee: "Transfer",
+          amount: -options.transfer.amount,
+          status: "posted",
+          reviewed: true,
         });
       const addPurchase = (
         purchase: { payee: string; amount: number; reviewed?: boolean },

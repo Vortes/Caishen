@@ -14,6 +14,7 @@ import {
 } from "~/components/budget/format";
 import type { State, View } from "~/components/budget/types";
 import { partnerOf } from "~/components/partner/partner";
+import { isBankAccountLive } from "~/lib/bank-account-identity";
 import { needsAttention } from "~/components/banks/connection-attention";
 import {
   cardPaymentCategoryLabel,
@@ -139,11 +140,15 @@ export type Account = {
   reconciled?: { date: string; balance: number };
   // A former partner's account: when it closed, and who disconnected.
   closed?: { at: string; by: string };
+  // Out of the budget for now: archived keeps its history in the budget and
+  // reports, excluded takes all of it out. Its register only reads.
+  inactive?: "archived" | "excluded";
   importReviewRequired?: boolean;
   // This account has transactions waiting for review.
   toReview?: boolean;
   connection?: {
     institution: string;
+    live: boolean;
     needsAttention: boolean;
   };
 };
@@ -230,6 +235,18 @@ export type ShellData = {
 };
 
 const relative = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
+
+const noActions: Transaction["actions"] = {
+  select: false,
+  edit: null,
+  approve: false,
+  enter: false,
+  reject: false,
+  remove: false,
+  categorize: false,
+  share: null,
+  repay: false,
+};
 
 export function syncedLabel(date: Date) {
   const minutes = Math.round((date.getTime() - Date.now()) / 60_000);
@@ -542,6 +559,15 @@ export function toShellData(
 
   const active = view.budget.transactions.filter((item) => !item.removed);
   const imported = balanceImports(view.budget, state.imports, todayKey);
+  // An inactive account's entries only read: nothing acts on them and
+  // nothing waits for review.
+  const inactive = new Set(
+    view.accounts.flatMap((item) => (item.inactive ? [item.id] : [])),
+  );
+  const readOnly = <T extends Transaction>(row: T): T =>
+    row.accountId && inactive.has(row.accountId)
+      ? { ...row, actions: noActions, needsReview: false }
+      : row;
   // The bank's pending side of a recorded card payment shows on that
   // payment's own row, which clears when the bank posts it.
   const matched = new Map(
@@ -560,6 +586,7 @@ export function toShellData(
   const countReview = (
     item: (typeof active)[number] | (typeof waiting)[number],
   ) => {
+    if (item.accountId && inactive.has(item.accountId)) return;
     if (!transactionNeedsReview(view, item)) return;
     total++;
     reviews.set(item.accountId, (reviews.get(item.accountId) ?? 0) + 1);
@@ -688,22 +715,30 @@ export function toShellData(
           categoryNotNeeded: false,
         };
       }),
-    ].sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+    ]
+      .map(readOnly)
+      .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
 
-  const connectionByAccount = new Map<string, State["connections"][number]>();
+  const connectionByAccount = new Map<
+    string,
+    { connection: State["connections"][number]; live: boolean }
+  >();
   for (const connection of state.connections)
-    for (const { accountId } of Object.values<Mappings[string]>(
+    for (const [providerId, { accountId }] of Object.entries<Mappings[string]>(
       connection.accountMappings,
-    ))
-      if (!connectionByAccount.has(accountId))
-        connectionByAccount.set(accountId, connection);
+    )) {
+      if (connectionByAccount.get(accountId)?.live) continue;
+      const live = isBankAccountLive(connection, providerId);
+      if (live || !connectionByAccount.has(accountId))
+        connectionByAccount.set(accountId, { connection, live });
+    }
 
   const accounts = view.accounts.map((item): Account => {
     const activity = imported.filter((entry) => entry.accountId === item.id);
     const working = activity.filter((entry) => entry.date <= `${month}-31`);
     const balance = working.reduce((sum, entry) => sum + entry.amount, 0);
     const posted = activity.reduce((sum, entry) => sum + entry.amount, 0);
-    const connection = connectionByAccount.get(item.id);
+    const feed = connectionByAccount.get(item.id);
     return {
       id: item.id,
       name: displayName(item),
@@ -725,15 +760,17 @@ export function toShellData(
       importReviewRequired: activity.length > 0,
       reconciled: item.reconciled,
       closed: item.closed,
+      ...(item.inactive ? { inactive: item.inactive } : {}),
       toReview:
         reviewCount(item.id) > 0 ||
         (item.id === partnerAccount?.id &&
           view.partnerLedger.some(
             (row) => row.needsCategory || row.confirmed === false,
           )),
-      connection: connection && {
-        institution: connection.institutionName ?? "Connected bank",
-        needsAttention: needsAttention(connection),
+      connection: feed && {
+        institution: feed.connection.institutionName ?? "Connected bank",
+        live: feed.live,
+        needsAttention: needsAttention(feed.connection),
       },
     };
   });

@@ -1,0 +1,13 @@
+{
+  "id": "savings",
+  "name": "Savings",
+  "kind": "cash",
+  "date": "2026-08-01",
+  "reconciled": {
+    "date": "2026-10-31",
+    "balance": 0
+  },
+  "inactive": "archived",
+  "userId": "alex",
+  "sort": 2
+}

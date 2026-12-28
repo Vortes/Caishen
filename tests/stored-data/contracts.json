@@ -631,12 +631,14 @@
         "closed",
         "closed.at",
         "closed.by",
-        "linkedUserId"
+        "linkedUserId",
+        "inactive"
       ],
       "optional": [
         "reconciled",
         "closed",
-        "linkedUserId"
+        "linkedUserId",
+        "inactive"
       ],
       "nullable": [],
       "values": {
@@ -648,6 +650,10 @@
           "person",
           "reimbursements",
           "tracking"
+        ],
+        "inactive": [
+          "archived",
+          "excluded"
         ]
       }
     }

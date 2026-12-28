@@ -1,3 +1,4 @@
+import { pausedAccountIds } from "./bank-paused-accounts";
 import { clerkClient } from "@clerk/nextjs/server";
 import { bankImportNeedsReview } from "~/lib/bank-import-review";
 import { terminalBankConnectionStatuses } from "~/lib/bank-connection-lifecycle";
@@ -87,9 +88,14 @@ async function preparePayload(
   if (!budget) throw new Error("The personal budget is no longer available.");
   if (!budget.settings.emailEnabled)
     throw new Error("Daily email has been disabled.");
+  // An archived or excluded account takes no review, like its bank activity.
+  const paused = pausedAccountIds(budget);
   const inboxCount =
     budget.transactions.filter(
-      (transaction) => !transaction.removed && !transaction.reviewed,
+      (transaction) =>
+        !transaction.removed &&
+        !transaction.reviewed &&
+        !paused.has(transaction.accountId),
     ).length + items.filter(bankImportNeedsReview).length;
   const oldestSync =
     syncTimes.length > 0 && syncTimes.every((time) => time !== null)

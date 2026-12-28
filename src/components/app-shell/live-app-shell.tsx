@@ -55,7 +55,13 @@ import {
   MAINTENANCE_DETAIL,
   MAINTENANCE_TITLE,
 } from "~/components/workspace/maintenance";
-import type { Command } from "~/domain/engine";
+import {
+  AccountingError,
+  previewBudgetProjection,
+  type BudgetProjection,
+  type Command,
+} from "~/domain/engine";
+import { accountStatusBlockers } from "~/domain/account-status";
 import { rejectImportChange } from "~/domain/bank-import-rejection";
 import { classifyRegisterEntry } from "~/domain/register-entry";
 import { sameJson } from "~/domain/rows";
@@ -69,6 +75,7 @@ import {
   showsEveryMonth,
 } from "~/components/workspace/routes";
 import { AssignMoneyProvider, type AssignMoney } from "./assigned";
+import type { AccountStatusActions } from "./account-status";
 import { dropLaunchCache, useLaunchCache } from "./launch-cache";
 import type { ServerRunner } from "~/components/banks/bank-account-setup";
 import {
@@ -440,7 +447,15 @@ function LiveWorkspace({
       )
         candidates.set(id, cached.item);
     }
+    // A recent import may still be cached for undo after exclusion. Do
+    // not put it back into the register or the review count until restore.
+    const inactive = new Set(
+      view.budget.accounts
+        .filter((item) => item.inactive)
+        .map((item) => item.id),
+    );
     return [...candidates.values()].filter((item) => {
+      if (item.accountId && inactive.has(item.accountId)) return false;
       if (
         snapshot.importState(item.connectionId, item.logicalId)
           ?.resolvedFingerprint === item.fingerprint
@@ -455,7 +470,13 @@ function LiveWorkspace({
         )
       );
     });
-  }, [allImports, importPreviews, snapshot, view.budget.transactions]);
+  }, [
+    allImports,
+    importPreviews,
+    snapshot,
+    view.budget.accounts,
+    view.budget.transactions,
+  ]);
   useEffect(() => {
     setImportPreviews((current) => {
       const next = new Map(
@@ -497,6 +518,10 @@ function LiveWorkspace({
       }),
     [view, connections, imports, partnerFirstName, partnerImageUrl],
   );
+
+  // Archiving, excluding and restoring weigh this month, whatever month the
+  // plan shows.
+  const thisMonth = useBudgetMonth(data.month.current)!;
 
   const [notice, setNotice] = useState<Notice | null>(null);
   const notify = useCallback(
@@ -575,6 +600,38 @@ function LiveWorkspace({
 
   const moveMoney: MoveMoney = { move: run, holdOpen };
   const categoryAdder: CategoryAdder = { send: run, holdOpen };
+  const accountStatus: AccountStatusActions = {
+    current: (accountId) => ({
+      readyToAssign: thisMonth.readyToAssign,
+      balance: thisMonth.budget.transactions
+        .filter((item) => item.accountId === accountId && !item.removed)
+        .reduce((sum, item) => sum + item.amount, 0),
+    }),
+    preview: (command) => {
+      let next: BudgetProjection;
+      try {
+        next = previewBudgetProjection(snapshot.ledger!, command);
+      } catch (error) {
+        if (error instanceof AccountingError)
+          return { ok: false, message: error.message };
+        throw error;
+      }
+      return {
+        ok: true,
+        readyToAssign: next.readyToAssign,
+        paymentLeft: Math.max(
+          0,
+          next.categories.find(
+            (category) => category.pairedAccountId === command.accountId,
+          )?.available ?? 0,
+        ),
+      };
+    },
+    blockers: (accountId, status) =>
+      accountStatusBlockers(thisMonth.budget, accountId, status),
+    change: (command, summary) => run(command, summary),
+    holdOpen,
+  };
   const targetEditing: TargetEditing = { save: run, holdOpen };
   const assignMoney: AssignMoney = {
     assign: run,
@@ -904,6 +961,7 @@ function LiveWorkspace({
             transactionSaver={transactionSaver}
             targetEditing={targetEditing}
             reconciling={{ reconcile: run, holdOpen }}
+            accountStatus={accountStatus}
             renameBudget={(name) =>
               run(
                 { type: "settings.update", id: newId(), name },

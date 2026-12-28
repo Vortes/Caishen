@@ -336,6 +336,8 @@ model Account {
   // A former partner's closed account: when it closed, and who disconnected.
   closedAt          String?
   closedBy          String?
+  // An archived or excluded account; active when unset.
+  inactive          String?
   sort              Int
   revision          Int
   deleted           Boolean @default(false)

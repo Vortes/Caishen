@@ -12,8 +12,9 @@ import styles from "./dialog.module.css";
 type DialogSize = "default" | "wide";
 
 // Focus goes back to what had it when the dialog opened, for a dialog the
-// site opens itself rather than through a trigger.
-function useReturnFocus() {
+// site opens itself rather than through a trigger. A site whose change moved
+// or removed that element names where focus goes instead.
+function useReturnFocus(returnFocus?: () => HTMLElement | null) {
   const opener = useRef<HTMLElement | null>(null);
   return {
     onOpenAutoFocus: () => {
@@ -24,7 +25,7 @@ function useReturnFocus() {
     },
     onCloseAutoFocus: (event: Event) => {
       event.preventDefault();
-      opener.current?.focus({ preventScroll: true });
+      (returnFocus?.() ?? opener.current)?.focus({ preventScroll: true });
     },
   };
 }
@@ -42,6 +43,9 @@ type DialogProps = {
   // Off to focus the dialog itself, so no control opens wearing a focus
   // ring; Tab then moves to the first control.
   autoFocus?: boolean;
+  // Where focus goes as it closes, found then, for a change that moved or
+  // removed what opened it. Finding nothing returns focus to the opener.
+  returnFocus?: () => HTMLElement | null;
   children: ReactNode;
 };
 
@@ -56,11 +60,12 @@ export function Dialog({
   size = "default",
   continued = false,
   autoFocus = true,
+  returnFocus: findReturn,
   children,
 }: DialogProps) {
   const container = usePortalContainer();
   const motion = useSurfaceMotion(open, "occasional");
-  const returnFocus = useReturnFocus();
+  const returnFocus = useReturnFocus(findReturn);
   return (
     <Primitive.Root open={open} onOpenChange={onOpenChange}>
       <Primitive.Portal container={container}>

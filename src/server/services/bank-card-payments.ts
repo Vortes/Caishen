@@ -45,9 +45,10 @@ export function paymentHistory(budget: Budget, states: ImportRowState[]) {
 }
 
 // A connection's imports that no budget transaction records yet, in the cash
-// accounts and credit cards they're mapped to. Pending imports are included
-// only when asked for: nothing is recorded from them, but they can show what
-// they will become once they post.
+// accounts and credit cards they're mapped to, unless the user archived or
+// excluded the account. Pending imports are included only when asked for:
+// nothing is recorded from them, but they can show what they will become
+// once they post.
 export function unrecordedImports(
   read: Extract<ReadConnection, { status: "ready" }>,
   budget: Budget,
@@ -63,6 +64,7 @@ export function unrecordedImports(
     if (
       !mapping ||
       (account?.kind !== "cash" && account?.kind !== "credit") ||
+      account.inactive ||
       record.removed ||
       (record.current.pending && !pending) ||
       record.matchStatus !== "confirmed" ||

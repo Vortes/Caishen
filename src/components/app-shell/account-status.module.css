@@ -1,0 +1,206 @@
+/* Archiving, excluding and restoring an account. The dialog's surface and
+   scrim are the shared ones; this lays out what's inside. */
+
+/* The wide dialog pins its header and footer; only the body scrolls. */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-card);
+  min-height: 0;
+}
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-card);
+  min-height: 0;
+  margin: 0 calc(-1 * var(--space-card));
+  padding: var(--space-card);
+  overflow-y: auto;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-inset);
+}
+
+.lead {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--type-body);
+  text-wrap: pretty;
+}
+.note {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--type-small);
+  text-wrap: pretty;
+}
+.figure {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* A checkbox and its text: the whole line toggles it. Fields and notes
+   under it line up with the text, past the 16px box and its 8px gap. */
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--size-row-sm);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+@media (pointer: coarse) {
+  .check {
+    min-height: var(--size-row-lg);
+  }
+}
+.indented,
+.indentedNote {
+  margin-left: 24px;
+}
+
+/* The destinations list, always open, framed so it reads as one control
+   inside the form. Its rows sit 4px in, so the frame's corner follows
+   theirs, as a menu's does. */
+.destinations {
+  display: flex;
+  flex-direction: column;
+  margin-left: 24px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-menu);
+}
+
+/* Ready to Assign before and after, with the label on the figure's line. */
+.impact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.impactLabel {
+  color: var(--text-secondary);
+}
+.impactFigures {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.impactFigures > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.before {
+  color: var(--text-tertiary);
+}
+.after {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.before[data-negative],
+.after[data-negative] {
+  color: var(--money-negative);
+}
+
+/* The transactions to resolve: each opens in its register. The list
+   reaches 8px past the text column so a row's hover fill has room while
+   its text lines up with the paragraphs. */
+.entries {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -8px;
+  padding: 0;
+  list-style: none;
+}
+.entry {
+  display: grid;
+  grid-template-columns: 3.75rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--size-row-lg);
+  padding: 4px 8px;
+  border-radius: var(--radius-row);
+  color: var(--text-primary);
+  text-decoration: none;
+}
+.entry:hover {
+  background: var(--surface-hover);
+}
+.entryDate {
+  color: var(--text-secondary);
+  font-size: var(--type-small);
+}
+.entryText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.entryPayee,
+.entryReason {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.entryReason {
+  color: var(--text-tertiary);
+  font-size: var(--type-small);
+}
+.entryAmount {
+  font-size: var(--type-small);
+  font-variant-numeric: tabular-nums;
+}
+.entryAmount[data-negative] {
+  color: var(--money-negative);
+}
+
+/* The restore dialog is short, so it doesn't pin anything. */
+.restore {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-card);
+}
+.alert {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--type-small);
+  text-wrap: pretty;
+}
+.alert > svg {
+  flex: none;
+  color: var(--feedback-attention);
+  transform: translateY(2px);
+}
+
+/* An inactive account's register header, in the place of its balances. */
+.summary {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 10px 4px 20px;
+}
+.summaryText {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--type-small);
+  text-wrap: pretty;
+}
+.summaryActions {
+  margin-left: auto;
+}

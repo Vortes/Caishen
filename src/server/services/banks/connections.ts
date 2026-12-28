@@ -12,7 +12,9 @@ import {
   bankAccountRowsSelection,
   withBankAccountSuccessors,
   lockBankConnections,
+  readBankAccountRows,
 } from "../bank-account-rows";
+import { pausedProviderAccounts } from "../bank-paused-accounts";
 import { TRPCError } from "@trpc/server";
 import { encryptBankToken, decryptBankToken } from "~/server/token-crypto";
 import { isDevelopmentSeedBank } from "~/server/dev/seed-banks";
@@ -29,6 +31,7 @@ import {
 import { recordBankLinkOutcome } from "../bank-provider-events";
 import {
   readHouseholdRevision,
+  writeAtRevision,
   findOperation,
   RevisionConflictError,
 } from "~/server/storage/rows";
@@ -420,6 +423,15 @@ async function refreshBankAccounts(
     accounts.accounts,
     mappings(requested),
   );
+  // An archived or excluded account keeps the balances it was paused with.
+  const opened = await requireHousehold(db, userId);
+  const paused = pausedProviderAccounts(
+    {
+      ...readBankAccountRows(requested)?.importMappings,
+      ...identity.mappings,
+    },
+    opened.ledger.budget,
+  );
   // Saved only over the connection the response was requested for, so an
   // older response cannot overwrite a newer update.
   const save = async (tx: Prisma.TransactionClient) => {
@@ -454,21 +466,20 @@ async function refreshBankAccounts(
       accounts.accounts,
       [],
       identity.decisions,
+      paused,
     );
-    const household = await readHouseholdRevision(db, userId);
-    if (household)
-      await writeBankLinks(
-        tx,
-        userId,
-        household.workspaceId,
-        requested.id,
-        identity.mappings,
-      );
+    await writeBankLinks(
+      tx,
+      userId,
+      opened.household.workspaceId,
+      requested.id,
+      identity.mappings,
+    );
   };
   if (!identity.decisions.length)
-    return db.$transaction(save, { timeout: 30_000, maxWait: 10_000 });
+    return writeAtRevision(db, opened.household, save);
   const operationId = randomUUID();
-  await writeServerOperation(db, await requireHousehold(db, userId), {
+  await writeServerOperation(db, opened, {
     actorId: userId,
     operationId,
     source: "provider",
@@ -507,6 +518,12 @@ export async function reconnectBank(
     await refreshBankAccounts(db, userId, connection.id);
     return { id: connection.id };
   } catch (error) {
+    if (error instanceof RevisionConflictError)
+      throw refusal(
+        "conflict",
+        "Your budget changed. Update accounts to refresh bank details.",
+        error.revision,
+      );
     return domainError(error);
   } finally {
     if (completed)

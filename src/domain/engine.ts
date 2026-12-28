@@ -83,6 +83,16 @@ import { payeeKey, rememberCategorizations } from "./payee-memory";
 import { personKey } from "./person-name";
 import { keepsCardRules, personRole } from "./person-role";
 import { foldAssignments, type ChangeSet } from "./rows";
+import {
+  archiveAdjustmentIssue,
+  countsInBudget,
+  dollars,
+  inactiveAccountMessage,
+  paymentPaused,
+  statusBlockersIssue,
+  statusChangeIssue,
+  type InactiveStatus,
+} from "./account-status";
 
 const identifierLimit = 160;
 const identifier = z.string().min(1).max(identifierLimit);
@@ -354,6 +364,25 @@ export const commandSchema = z.discriminatedUnion("type", [
     // the difference.
     adjustmentId: identifier.optional(),
   }),
+  // Archives or excludes a cash, credit or tracking account, or restores it
+  // (src/domain/account-status.ts). The adjustment and money move are the
+  // user's explicit choices on leaving active, never made silently.
+  z.object({
+    type: z.literal("account.status"),
+    id: identifier,
+    accountId: identifier,
+    status: z.enum(["active", "archived", "excluded"]),
+    date: daySchema,
+    adjustmentId: identifier.optional(),
+    // A prior closing date does not backdate a payment allocation.
+    adjustmentDate: daySchema.optional(),
+    // The signed change that brings the balance to zero.
+    adjustment: cents.optional(),
+    // Moves what the card's payment category holds; null is Ready to Assign.
+    movePayment: z
+      .object({ amount: positiveCents, toCategoryId: identifier.nullable() })
+      .optional(),
+  }),
   // Accounts in sidebar order, top first. They trade places among
   // themselves; accounts it leaves out keep theirs.
   z.object({
@@ -615,6 +644,9 @@ export type Account = {
   linkedUserId?: string;
   // When a former partner's account was closed, and who disconnected.
   closed?: { at: string; by: string };
+  // An archived or excluded account (src/domain/account-status.ts); an
+  // account without it is active.
+  inactive?: InactiveStatus;
 };
 // Counterparty kinds stored before every counterparty became a person.
 export type LegacyCounterpartyKind =
@@ -915,6 +947,7 @@ export const budgetShape = z.object({
       closed: z
         .object({ at: z.string().datetime(), by: storedIdentifier })
         .optional(),
+      inactive: z.enum(["archived", "excluded"]).optional(),
     }),
   ),
   groups: z.array(z.string()).optional(),
@@ -1420,6 +1453,46 @@ function refuseFrozenChanges(book: AccountingState, changes: Changes): void {
   }
 }
 
+// The accounts each budget held inactive before a command ran, by user.
+function inactiveAccountIds(book: AccountingState): Map<string, Set<string>> {
+  return new Map(
+    ledgerBudgets(book).map((budget) => [
+      budget.userId,
+      new Set(
+        budget.accounts
+          .filter((account) => account.inactive)
+          .map((account) => account.id),
+      ),
+    ]),
+  );
+}
+
+// An archived or excluded account is read-only: no command changes its
+// transactions, including one made through another account, like a
+// transfer's other side or a category's history moving. Only changing its
+// status, which adds the closing adjustment, writes to it.
+function refuseInactiveChanges(
+  book: AccountingState,
+  inactiveBefore: Map<string, Set<string>>,
+  changes: Changes,
+): void {
+  for (const budget of ledgerBudgets(book)) {
+    const inactive = inactiveBefore.get(budget.userId);
+    if (!inactive?.size) continue;
+    for (const { before, after } of changes.transactionEdits(budget)) {
+      if (canonicalJson(before ?? null) === canonicalJson(after ?? null))
+        continue;
+      for (const id of [before?.accountId, after?.accountId]) {
+        const account = budget.accounts.find((item) => item.id === id);
+        if (account?.inactive && inactive.has(account.id))
+          fail(inactiveAccountMessage(account));
+      }
+    }
+  }
+}
+
+// Until shares and settlements write them, a counterparty account holds no
+// entries of its own, so its balance stays what its paired envelope shows.
 function ensureNoCounterpartyEntries(budget: Budget): void {
   const counterpartyIds = new Set(
     budget.accounts.filter(isCounterparty).map((account) => account.id),
@@ -1818,7 +1891,7 @@ function cashPosition(
 ): { cash: number; readyToAssign: number } {
   const cash = sum(
     budget.accounts
-      .filter((account) => account.kind === "cash")
+      .filter((account) => account.kind === "cash" && countsInBudget(account))
       .map((account) => accounts.get(account.id)!.balance),
   );
   const allocated = sum(
@@ -1826,7 +1899,7 @@ function cashPosition(
   );
   const positiveCardBalances = sum(
     budget.accounts
-      .filter((account) => account.kind === "credit")
+      .filter((account) => account.kind === "credit" && countsInBudget(account))
       .map((account) => Math.max(0, accounts.get(account.id)!.balance)),
   );
   const currentCashOverspending = sum(
@@ -2131,7 +2204,9 @@ function replay(
         );
       else
         accountState.inflows = safe(accountState.inflows + transaction.amount);
-      if (account.kind === "tracking") continue;
+      // An excluded account's register keeps its balance, but none of its
+      // activity reaches the budget.
+      if (account.kind === "tracking" || !countsInBudget(account)) continue;
       if (
         transaction.kind === "transfer" &&
         account.kind === "credit" &&
@@ -2661,7 +2736,7 @@ function replay(
   for (const account of budget.accounts) {
     const state = accounts.get(account.id)!;
     state.shortfall =
-      account.kind === "credit"
+      account.kind === "credit" && countsInBudget(account)
         ? Math.max(0, -state.balance - Math.max(0, state.reserve))
         : 0;
   }
@@ -2701,6 +2776,9 @@ export type TargetProgress = {
   funded: number;
   total: number;
   snoozed: boolean;
+  // A card's payment target while the card is archived or excluded: it
+  // asks for nothing until the card is restored.
+  paused?: true;
   dueMonth?: string;
   monthsRemaining: number;
 };
@@ -2988,7 +3066,8 @@ export function projectBook(
   for (const transaction of budget.transactions.filter(active)) {
     if (
       transaction.expenseMonth !== month ||
-      getAccount(budget, transaction.accountId).kind === "tracking"
+      getAccount(budget, transaction.accountId).kind === "tracking" ||
+      !countsInBudget(getAccount(budget, transaction.accountId))
     )
       continue;
     if (transaction.kind === "income" && transaction.status === "posted")
@@ -3017,8 +3096,11 @@ export function projectBook(
     month,
     readyToAssign: calculated.readyToAssign,
     cash: calculated.cash,
-    categories: budget.categories.map((category) => {
+    // An inactive card's payment category leaves the plan in a month it
+    // ends empty; money it holds, or overspending, keeps it there.
+    categories: budget.categories.flatMap((category) => {
       const state = calculated.categories.get(category.id)!;
+      if (paymentPaused(budget, category) && !state.available) return [];
       return {
         ...category,
         ...state,
@@ -3037,25 +3119,37 @@ export function projectBook(
                 state.cashActivity,
             ),
         history: categoryHistory(calculated.snapshots, category.id, month),
-        targetProgress: category.target
-          ? targetProgress(
-              category.target,
-              category,
-              state,
-              month,
-              currentMonth,
-              calculated.snapshots,
-              category.pairedAccountId
-                ? calculated.accounts.get(category.pairedAccountId)!.balance
-                : 0,
-              category.pairedAccountId
-                ? payoffBalances.get(category.pairedAccountId)!
-                : 0,
-              category.pairedLoanId
-                ? budget.loans.find((loan) => loan.id === category.pairedLoanId)
-                : undefined,
-            )
-          : undefined,
+        targetProgress: !category.target
+          ? undefined
+          : paymentPaused(budget, category)
+            ? {
+                needed: 0,
+                required: 0,
+                funded: Math.max(0, state.available),
+                total: 0,
+                snoozed: false,
+                paused: true as const,
+                monthsRemaining: 0,
+              }
+            : targetProgress(
+                category.target,
+                category,
+                state,
+                month,
+                currentMonth,
+                calculated.snapshots,
+                category.pairedAccountId
+                  ? calculated.accounts.get(category.pairedAccountId)!.balance
+                  : 0,
+                category.pairedAccountId
+                  ? payoffBalances.get(category.pairedAccountId)!
+                  : 0,
+                category.pairedLoanId
+                  ? budget.loans.find(
+                      (loan) => loan.id === category.pairedLoanId,
+                    )
+                  : undefined,
+              ),
       };
     }),
     accounts: budget.accounts.map((account) => ({
@@ -3230,6 +3324,61 @@ export function personalLedger(book: Book, userId: string): PersonalLedger {
       book.audit.filter((entry) => entry.actorId === userId),
     ),
   };
+}
+
+export function previewBudgetProjection(
+  ledger: PersonalLedger,
+  command: Extract<Command, { type: "account.status" }>,
+): BudgetProjection {
+  const { userId } = ledger.budget;
+  const next = execute(ledger, userId, command);
+  return projectBook(next, userId, monthOf(command.date));
+}
+
+// Moves what an archived or excluded card's payment category holds in the
+// month of the status change, once the change counts: excluding gives its
+// purchases' money back to their categories first. The amount must be what
+// it holds, so a stale amount is refused rather than leaving money behind.
+function movePaymentMoney(
+  book: AccountingState,
+  budget: Budget,
+  account: Account,
+  command: Extract<ParsedCommand, { type: "account.status" }>,
+  changes: Changes,
+): void {
+  const { amount, toCategoryId } = command.movePayment!;
+  const payment =
+    budget.categories.find((item) => item.pairedAccountId === account.id) ??
+    fail("Only a credit card has a payment category to move");
+  const destination =
+    toCategoryId === null ? undefined : getCategory(budget, toCategoryId);
+  if (destination && paymentPaused(budget, destination))
+    fail("Choose another category for the payment money");
+  const month = monthOf(command.date);
+  const holds = materialize(book, budget.userId, month).categories.get(
+    payment.id,
+  )!.available;
+  if (amount !== holds)
+    fail(
+      `${payment.name} now holds ${dollars(holds)}. Review the amount to move`,
+    );
+  addAssignment(
+    changes,
+    budget,
+    payment.id,
+    month,
+    -amount,
+    `${command.id}:from`,
+  );
+  if (destination)
+    addAssignment(
+      changes,
+      budget,
+      destination.id,
+      month,
+      amount,
+      `${command.id}:to`,
+    );
 }
 
 function validateCardPayment(
@@ -3522,6 +3671,7 @@ function executeAccountingState<T extends AccountingState>(
     "account.add",
     "account.reconcile",
     "account.reorder",
+    "account.status",
     "group.add",
     "group.reorder",
     "group.rename",
@@ -3543,6 +3693,7 @@ function executeAccountingState<T extends AccountingState>(
   ];
   if (source !== "user" && userOnly.includes(command.type))
     fail("This decision requires a user action");
+  const inactiveBefore = inactiveAccountIds(original);
   const own = namedRecords(original, command);
   for (let attempt = 0; ; attempt++) {
     // A command that keeps reaching for more records rewrites much of the
@@ -3563,6 +3714,7 @@ function executeAccountingState<T extends AccountingState>(
       });
       ensureNoCounterpartyEntries(budget);
       refuseFrozenChanges(book, changes);
+      refuseInactiveChanges(book, inactiveBefore, changes);
       if (source === "user")
         rememberCategorizations(
           budget,
@@ -4222,6 +4374,58 @@ function applyCommand(
         });
       break;
     }
+    case "account.status": {
+      requireDate(budget, command.date);
+      const account = getAccount(budget, command.accountId);
+      if (command.adjustmentDate && !command.adjustmentId)
+        fail("Choose an adjustment before setting its date");
+      const issue =
+        statusChangeIssue(account, command.status, {
+          adjustment:
+            command.adjustment !== undefined ||
+            command.adjustmentId !== undefined,
+          movePayment: command.movePayment !== undefined,
+        }) ?? statusBlockersIssue(budget, account, command.status);
+      if (issue) fail(issue);
+      if (command.status === "archived") {
+        const entries = budget.transactions.filter(
+          (item) => active(item) && item.accountId === account.id,
+        );
+        const balance = sum(entries.map((item) => item.amount));
+        const issue = archiveAdjustmentIssue(account, balance, {
+          id: command.adjustmentId,
+          amount: command.adjustment,
+        });
+        if (issue) fail(issue);
+        const closingDate = command.adjustmentDate ?? command.date;
+        if (command.adjustmentId) {
+          requireDate(budget, closingDate);
+          if (closingDate > command.date)
+            fail("The adjustment date can’t be in the future.");
+          if (entries.some((item) => item.date > closingDate))
+            fail(
+              "Choose a date on or after the last transaction in this account.",
+            );
+          appendTransaction(changes, budget, command.id, {
+            id: command.adjustmentId,
+            accountId: account.id,
+            date: closingDate,
+            amount: -balance,
+            payee: "Closing balance adjustment",
+            status: "posted",
+            cleared: true,
+            expenseMonth: monthOf(closingDate),
+            kind: "adjustment",
+          });
+        }
+      }
+      if (command.status === "active")
+        delete changes.account(budget, account).inactive;
+      else changes.account(budget, account).inactive = command.status;
+      if (command.movePayment)
+        movePaymentMoney(book, budget, account, command, changes);
+      break;
+    }
     case "account.reorder": {
       budget.accounts = reorder(budget.accounts, command.accountIds, (item) =>
         changes.account(budget, item),
@@ -4237,6 +4441,7 @@ function applyCommand(
     case "account.reconcile": {
       requireDate(budget, command.date);
       const account = getAccount(budget, command.accountId);
+      if (account.inactive) fail(inactiveAccountMessage(account));
       const difference = safe(
         command.balance - clearedBalance(budget, account),
       );

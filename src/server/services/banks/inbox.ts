@@ -1,3 +1,4 @@
+import { pausedAccountIds } from "../bank-paused-accounts";
 import {
   type importStateSchema,
   connectionColumnSchema,
@@ -345,13 +346,14 @@ export function bankInboxItems(
   const cardPayments = budget
     ? pendingCardPayments(connections, budget)
     : new Map<string, string>();
+  const paused = pausedAccountIds(budget);
   const openingIds: OpeningIdIndex = new Map();
   const items = connections.flatMap((read) => {
     if (read.status === "maintenance") return [];
     const { connection, state, importMappings } = read;
     const imports = state.records.flatMap((record) => {
       const mapping = importMappings[record.current.providerAccountId];
-      if (!mapping) return [];
+      if (!mapping || paused.has(mapping.accountId)) return [];
       const eligibility = bankImportEligibility(mapping, record, openingIds);
       if (
         eligibility !== "eligible" &&
@@ -417,7 +419,7 @@ export function bankInboxItems(
       (review) => {
         const { transaction } = review;
         const mapping = importMappings[transaction.providerAccountId];
-        if (!mapping) return [];
+        if (!mapping || paused.has(mapping.accountId)) return [];
         const current = quarantineFingerprint(transaction);
         if (
           state.resolved[review.logicalTransactionId]?.fingerprint === current

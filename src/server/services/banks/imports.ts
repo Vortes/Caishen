@@ -1,6 +1,7 @@
 import { isBankAccountLive } from "~/lib/bank-account-identity";
 import { isCardPaymentOutflow } from "~/lib/card-payment-recognition";
 import { rememberedPaymentDestinations } from "../bank-payment-memory";
+import { pausedProviderAccounts } from "../bank-paused-accounts";
 import { transferImportCommand } from "~/domain/transfers";
 import { rejectImportChange } from "~/domain/bank-import-rejection";
 
@@ -22,7 +23,11 @@ import { itemHealthChange } from "../bank-connection-status";
 import { isBankConnectionTerminal } from "~/lib/bank-connection-lifecycle";
 import { decryptBankToken } from "~/server/token-crypto";
 import { isDevelopmentSeedBank } from "~/server/dev/seed-banks";
-import { RevisionConflictError, findOperation } from "~/server/storage/rows";
+import {
+  RevisionConflictError,
+  findOperation,
+  writeAtRevision,
+} from "~/server/storage/rows";
 import {
   isPrismaError,
   domainError,
@@ -309,7 +314,10 @@ async function applyBankUpdate(
     importMappings: previousImportMappings,
   } = readyConnection(fresh, readImportStates(opened.household.rows, userId));
   if (old.disconnectedAt) return { imported: 0, updated: 0 };
-  accounts.accounts = currentProviderAccounts(fresh, accounts.accounts);
+  accounts = {
+    ...accounts,
+    accounts: currentProviderAccounts(fresh, accounts.accounts),
+  };
   const identity = followAccountIdentities(
     old.accounts,
     accounts.accounts,
@@ -317,18 +325,26 @@ async function applyBankUpdate(
   );
   const { mappings } = identity;
   const importMappings = { ...previousImportMappings, ...mappings };
-  const revoked = new Set(
-    fresh.bankAccounts
+  // No new activity is saved for a revoked provider account, or for one
+  // feeding a budget account the user archived or excluded. A paused feed
+  // keeps the balances it had when it was paused.
+  const pausedProviders = pausedProviderAccounts(
+    importMappings,
+    opened.ledger.budget,
+  );
+  const heldBack = new Set([
+    ...fresh.bankAccounts
       .filter(
         (account) =>
           account.status === "revoked" &&
           !isBankAccountLive(accounts, account.providerAccountId),
       )
       .map((account) => account.providerAccountId),
-  );
-  if (revoked.size) {
+    ...pausedProviders,
+  ]);
+  if (heldBack.size) {
     const allowed = (record: { providerAccountId: string }) =>
-      !revoked.has(record.providerAccountId);
+      !heldBack.has(record.providerAccountId);
     delta = {
       ...delta,
       added: delta.added.filter(allowed),
@@ -341,7 +357,7 @@ async function applyBankUpdate(
               removed.providerTransactionId,
             ),
           )?.current.providerAccountId;
-        return !accountId || !revoked.has(accountId);
+        return !accountId || !heldBack.has(accountId);
       }),
       skipped: {
         ...delta.skipped,
@@ -590,6 +606,7 @@ async function applyBankUpdate(
       ),
       state.synchronizedAccountIds,
       identity.decisions,
+      pausedProviders,
     );
     await writer.writeBankLinks(opened.household.workspaceId, mappings);
   };
@@ -608,8 +625,7 @@ async function applyBankUpdate(
       changeSet,
       alongside: saveConnection,
     });
-  else
-    await db.$transaction(saveConnection, { timeout: 30_000, maxWait: 10_000 });
+  else await writeAtRevision(db, opened.household, saveConnection);
   return {
     imported: plan.changes.filter((c) => !c.before).length,
     updated: operations.length,
@@ -765,6 +781,21 @@ export async function resolveImport(
         },
       );
     const record = state.records.find((r) => r.id === input.logicalId);
+    const providerAccountId =
+      record?.current.providerAccountId ??
+      readQuarantine(state.reviews, input.logicalId)?.transaction
+        .providerAccountId;
+    const paused = providerAccountId
+      ? ledger.budget.accounts.find(
+          (account) =>
+            account.inactive &&
+            account.id === read.importMappings[providerAccountId]?.accountId,
+        )
+      : undefined;
+    if (paused)
+      throw new Error(
+        `Restore ${paused.name} before changing its bank activity.`,
+      );
     if (!record) {
       const quarantined = readQuarantine(state.reviews, input.logicalId);
       if (!quarantined) throw new TRPCError({ code: "NOT_FOUND" });

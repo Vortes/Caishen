@@ -1,3 +1,4 @@
+import { pausedAccountIds } from "./bank-paused-accounts";
 import { withBankAccountSuccessors } from "./bank-account-rows";
 import { bankAccountRowsSelection } from "./bank-account-rows";
 import { migrateBankAccounts } from "./bank-account-migration";
@@ -237,6 +238,7 @@ async function settleOnce(db: Database, userId: string) {
     const other = budget.accounts.find((account) => account.id === accounts[0]);
     if (
       !other ||
+      other.inactive ||
       !(
         (candidate.accountKind === "cash" &&
           candidate.amount < 0 &&
@@ -321,9 +323,12 @@ async function settleOnce(db: Database, userId: string) {
   }
 
   // Fill only empty purchases whose payee already names a reimbursement person.
-  for (const transaction of ownBudget(book, userId).transactions) {
+  const currentBudget = ownBudget(book, userId);
+  const paused = pausedAccountIds(currentBudget);
+  for (const transaction of currentBudget.transactions) {
     if (
       transaction.removed ||
+      paused.has(transaction.accountId) ||
       transaction.kind !== "purchase" ||
       transaction.status !== "posted" ||
       transaction.categoryId ||

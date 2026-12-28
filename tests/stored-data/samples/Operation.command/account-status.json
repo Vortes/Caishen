@@ -1,0 +1,14 @@
+{
+  "type": "account.status",
+  "id": "operation-sample",
+  "accountId": "visa",
+  "status": "archived",
+  "date": "2026-10-07",
+  "adjustmentDate": "2026-10-06",
+  "adjustmentId": "visa-closing",
+  "adjustment": 13000,
+  "movePayment": {
+    "amount": 3000,
+    "toCategoryId": null
+  }
+}

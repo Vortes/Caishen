@@ -145,6 +145,7 @@ const specs: Record<TableName, Omit<TableSpec, "table">> = {
       text("linkedUserId", true),
       { name: "closedAt", field: "at", within: "closed", type: "text" },
       { name: "closedBy", field: "by", within: "closed", type: "text" },
+      text("inactive", true),
       sort,
     ],
   },

@@ -1,0 +1,9 @@
+{
+  "id": "brokerage",
+  "name": "Brokerage",
+  "kind": "tracking",
+  "date": "2026-08-01",
+  "inactive": "excluded",
+  "userId": "alex",
+  "sort": 3
+}

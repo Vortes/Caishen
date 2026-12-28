@@ -1,3 +1,4 @@
+import { countsInBudget } from "./account-status";
 import type { Transaction } from "./engine";
 import { counterpartyLines, shareContribution } from "./counterparty";
 import { findBudget, type AccountingState } from "./shared-ledger";
@@ -40,10 +41,13 @@ export function personalSpendingEntries(
   const payments = budget.loans.flatMap((loan) => loan.payments);
   const entries: SpendingEntry[] = [];
   for (const transaction of budget.transactions) {
+    const account = budget.accounts.find(
+      (item) => item.id === transaction.accountId,
+    );
     if (
       transaction.removed ||
-      budget.accounts.find((item) => item.id === transaction.accountId)
-        ?.kind === "tracking"
+      account?.kind === "tracking" ||
+      (account && !countsInBudget(account))
     )
       continue;
     let amount = 0;

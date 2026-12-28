@@ -8,7 +8,8 @@
   );
   padding: 4px;
 }
-.menu[data-anchored] {
+.menu[data-anchored],
+.menu[data-pointer] {
   width: min(248px, calc(100vw - 24px));
 }
 

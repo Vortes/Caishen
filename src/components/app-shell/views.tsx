@@ -991,19 +991,32 @@ export function RegisterView({
     [accounts],
   );
   const accountName = (id: string | null) => accountNames.get(id ?? "");
-  const connection = accounts.find((item) => item.id === accountId)?.connection;
+  const account = accounts.find((item) => item.id === accountId);
+  const connection = account?.connection;
+  // An excluded account's history shows only in its own register.
+  const excluded = useMemo(
+    () =>
+      new Set(
+        accounts
+          .filter((item) => item.inactive === "excluded")
+          .map((item) => item.id),
+      ),
+    [accounts],
+  );
   const search = query.trim();
   // A register spans every month; To review and search only narrow it.
   const rows = useMemo(
     () =>
       transactions.filter(
         (item) =>
-          (!accountId || item.accountId === accountId) &&
+          (accountId
+            ? item.accountId === accountId
+            : !excluded.has(item.accountId ?? "")) &&
           (!reviewOnly || item.needsReview) &&
           (!search ||
             matches(item, search, accountNames.get(item.accountId ?? ""))),
       ),
-    [transactions, accountId, reviewOnly, search, accountNames],
+    [transactions, accountId, excluded, reviewOnly, search, accountNames],
   );
   const [pendingOpen, setPendingOpen] = useState(true);
   const pending = rows.filter((item) => item.pendingImport);
@@ -1079,11 +1092,13 @@ export function RegisterView({
     </Empty>
   ) : (
     <Empty title="No transactions yet.">
-      {connection
-        ? `New transactions from ${connection.institution} show up here as they import.`
-        : accountId
-          ? "Add one to start tracking this account."
-          : "Add one, or connect a bank, to start tracking your money."}
+      {account?.inactive
+        ? "Nothing was recorded here before it left your budget."
+        : connection
+          ? `New transactions from ${connection.institution} show up here as they import.`
+          : accountId
+            ? "Add one to start tracking this account."
+            : "Add one, or connect a bank, to start tracking your money."}
     </Empty>
   );
   const noMatch = search ? (

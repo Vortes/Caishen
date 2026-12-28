@@ -29,9 +29,17 @@ export async function writeProviderAccounts(
   accounts: BankAccount[],
   readyIds: string[],
   identities: { from: string; to: string }[] = [],
+  paused: ReadonlySet<string> = new Set(),
 ) {
   await lockBankConnections(tx, userId, [connectionId]);
-  await saveLockedAccounts(tx, connectionId, accounts, readyIds, identities);
+  await saveLockedAccounts(
+    tx,
+    connectionId,
+    accounts,
+    readyIds,
+    identities,
+    paused,
+  );
 }
 
 /** Persist the latest reported accounts; omission cannot undo a revocation. */
@@ -41,6 +49,7 @@ async function saveLockedAccounts(
   accounts: BankAccount[],
   readyIds: string[],
   identities: { from: string; to: string }[],
+  paused: ReadonlySet<string>,
 ) {
   const previous = await tx.bankAccount.findMany({
     where: { connectionId },
@@ -48,6 +57,10 @@ async function saveLockedAccounts(
       providerAccountId: true,
       status: true,
       persistentAccountId: true,
+      currentBalance: true,
+      availableBalance: true,
+      balancesAsOf: true,
+      historyComplete: true,
     },
   });
   const reported = new Set(accounts.map((account) => account.accountId));
@@ -71,14 +84,28 @@ async function saveLockedAccounts(
     );
     if (old?.status === "retired") continue;
     const { accountId, persistentAccountId, ...details } = account;
+    const from = identities.find((identity) => identity.to === accountId)?.from;
+    const predecessor =
+      old ?? previous.find((row) => row.providerAccountId === from);
     const data = {
       ...details,
       persistentAccountId:
         persistentAccountId ?? old?.persistentAccountId ?? null,
       status: "shared",
-      historyComplete: readyIds.includes(accountId),
       lastSeenAt: new Date(),
-      balancesAsOf: new Date(),
+      // Apply this once to the final catalog. A balance can come from
+      // /accounts/get even when /transactions/sync omitted the account.
+      ...(paused.has(accountId)
+        ? {
+            currentBalance: predecessor?.currentBalance ?? null,
+            availableBalance: predecessor?.availableBalance ?? null,
+            balancesAsOf: predecessor?.balancesAsOf ?? null,
+            historyComplete: predecessor?.historyComplete ?? false,
+          }
+        : {
+            balancesAsOf: new Date(),
+            historyComplete: readyIds.includes(accountId),
+          }),
     };
     await tx.bankAccount.upsert({
       where: {
