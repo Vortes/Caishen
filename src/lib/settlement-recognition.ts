@@ -97,10 +97,9 @@ export function matchSettlements<T extends SettlementCandidate>(
     namesPerson(candidate.text, partnerName(otherId));
   const service = (candidate: SettlementCandidate) =>
     transferMethod(candidate.text) !== undefined;
+  const userIds = [...new Set(candidates.map(({ userId }) => userId))];
   const namesPartner = (item: T) =>
-    candidates.some(
-      (other) => other.userId !== item.userId && names(item, other.userId),
-    );
+    userIds.some((id) => id !== item.userId && names(item, id));
   const outs = candidates.filter((item) =>
     maySettleOut(item, namesPartner(item)),
   );
