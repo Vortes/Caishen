@@ -79,6 +79,8 @@ export type BudgetSnapshot = SyncState & {
   status: "loading" | "ready" | "empty";
   /** The confirmed revision. */
   revision: number | null;
+  /** The ledger at that revision, without pending previews. */
+  confirmedLedger: PersonalLedger | null;
   /** The budget as shown: confirmed rows plus the pending commands. */
   ledger: PersonalLedger | null;
   importState: (
@@ -913,6 +915,7 @@ export class BudgetStore {
             ? "ready"
             : "empty",
       revision: this.revision,
+      confirmedLedger: this.confirmedLedger,
       ledger: this.optimisticLedger,
       importState: (connectionId, logicalId) => {
         const row = getRow(

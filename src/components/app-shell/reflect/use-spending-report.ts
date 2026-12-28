@@ -1,7 +1,9 @@
 "use client";
 
-import { useMemo } from "react";
-import { api } from "~/trpc/react";
+import { useEffect, useMemo } from "react";
+import type { BudgetSnapshot } from "~/components/sync/budget-store";
+import { useBudgetClient, useBudgetSelector } from "~/components/sync/hooks";
+import { personalSpendingEntries } from "~/domain/spending";
 import type { ShellData } from "../model";
 import { SLOTS } from "./chart-utils";
 import {
@@ -11,8 +13,8 @@ import {
   type ReflectFilters,
 } from "./report";
 
-// Loads every month of personal spending once, then filters and groups it
-// locally, so changing a filter or drilling down is instant.
+const confirmed = (snapshot: BudgetSnapshot) => snapshot.confirmedLedger;
+
 export function useSpendingReport({
   data,
   filters,
@@ -27,12 +29,28 @@ export function useSpendingReport({
   enabled: boolean;
 }) {
   const { categories, month } = data;
-  const query = api.budget.spending.useQuery(undefined, { enabled });
+  const client = useBudgetClient();
+  const { userId } = client.store;
+  const ledger = useBudgetSelector(confirmed);
+
+  // Keep the report's 30-second freshness window. Startup, focus and
+  // reconnect pulls count too, even when no rows changed.
+  useEffect(() => {
+    if (enabled) client.refreshIfStale(30_000);
+  }, [client, enabled]);
+
+  // Keep unconfirmed purchases out of the report. Filters and drill-downs
+  // reuse the same entries until the confirmed ledger changes.
+  const entries = useMemo(
+    () =>
+      enabled && ledger ? personalSpendingEntries(ledger, userId) : undefined,
+    [enabled, ledger, userId],
+  );
   const report = useMemo(
     () =>
-      enabled && query.data
+      entries
         ? buildReport({
-            entries: query.data.entries,
+            entries,
             categories,
             filters,
             path,
@@ -41,9 +59,9 @@ export function useSpendingReport({
             slots: SLOTS,
           })
         : undefined,
-    [enabled, query.data, categories, filters, path, grouping, month],
+    [entries, categories, filters, path, grouping, month],
   );
-  return { report, error: query.error?.message };
+  return { report, error: undefined };
 }
 
 export type SpendingReport = ReturnType<typeof useSpendingReport>;

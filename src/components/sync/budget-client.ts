@@ -39,6 +39,7 @@ export type BudgetClient = {
   redo: (onSettled?: RunOptions["onSettled"]) => RunResult | null;
   /** Try again after a failed refresh. */
   refresh: () => Promise<void>;
+  refreshIfStale: (maxAgeMs: number) => void;
   /** Try again after failed saves. */
   retrySaving: () => void;
   /** Resolves when nothing is being sent, pulled, or stored. */
@@ -132,6 +133,7 @@ export function createBudgetClient(options: BudgetClientOptions): BudgetClient {
       return result && started(result);
     },
     refresh: () => controller.request(),
+    refreshIfStale: (maxAgeMs) => controller.refreshIfStale(maxAgeMs),
     retrySaving: () => sender.retryNow(),
     idle: async () => {
       await ready;

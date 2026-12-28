@@ -247,8 +247,8 @@ function LiveBudget({
 }) {
   const snapshot = useBudgetSelector(whole);
   const [retrying, setRetrying] = useState(false);
-  // Bank connections, their inbox, and Reflect's spending are read beside
-  // the rows; they follow the budget's revision.
+  // Bank connections and their inbox are read beside the rows and follow
+  // the budget's revision.
   const utils = api.useUtils();
   const shown = useRef(snapshot.revision);
   const refreshForRevision = useCallback(
