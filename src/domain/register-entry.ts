@@ -94,6 +94,31 @@ export function isWaitingImport(item: WaitingImport) {
   );
 }
 
+export function groupByAmount<T extends { amount: number }>(
+  items: readonly T[],
+) {
+  const groups = new Map<number, T[]>();
+  for (const item of items) {
+    const group = groups.get(item.amount);
+    if (group) group.push(item);
+    else groups.set(item.amount, [item]);
+  }
+  return groups;
+}
+
+export function onlyMatch<T>(
+  items: readonly T[] | undefined,
+  matches: (item: T) => boolean,
+) {
+  let found: T | undefined;
+  for (const item of items ?? []) {
+    if (!matches(item)) continue;
+    if (found !== undefined) return undefined;
+    found = item;
+  }
+  return found;
+}
+
 // Pending bank imports matched with the recorded card payment each is the
 // bank's side of, by the payment side's transaction id. A match needs one
 // payment side waiting for the import and one import waiting for that side,
@@ -104,18 +129,25 @@ export function pendingPaymentMatches<T extends WaitingImport>(
   imports: readonly T[],
 ): Map<T, string> {
   const waiting = imports.filter(isWaitingImport);
-  const sidesFor = (item: T) =>
-    budget.transactions.filter((transaction) =>
-      awaitsPaymentImport(transaction, item),
-    );
   const matches = new Map<T, string>();
+  if (!waiting.some((item) => item.pending)) return matches;
+  const payments = groupByAmount(
+    budget.transactions.filter(
+      (transaction) => transaction.kind === "card-payment",
+    ),
+  );
+  // A posted import can also make a pending match ambiguous.
+  const byAmount = groupByAmount(waiting);
   for (const item of waiting) {
     if (!item.pending) continue;
-    const sides = sidesFor(item);
-    if (sides.length !== 1) continue;
-    const side = sides[0]!;
+    const side = onlyMatch(payments.get(item.amount), (transaction) =>
+      awaitsPaymentImport(transaction, item),
+    );
+    if (!side) continue;
     if (
-      waiting.filter((other) => awaitsPaymentImport(side, other)).length === 1
+      onlyMatch(byAmount.get(item.amount), (other) =>
+        awaitsPaymentImport(side, other),
+      ) === item
     )
       matches.set(item, side.id);
   }

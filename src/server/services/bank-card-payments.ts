@@ -1,8 +1,12 @@
-import { matchesManualImport } from "~/domain/register-entry";
+import {
+  groupByAmount,
+  matchesManualImport,
+  onlyMatch,
+} from "~/domain/register-entry";
 import { rememberedPaymentDestinations } from "./bank-payment-memory";
 import type { ImportRowState } from "./bank-import-rows";
 import type { Budget, Transaction } from "~/domain/engine";
-import { isRejectedSettlementImport } from "~/domain/partner-settlements";
+import { rejectedSettlementProviderId } from "~/domain/partner-settlements";
 import { paysCard } from "~/lib/card-payment-recognition";
 import {
   withinSettlementWindow,
@@ -44,6 +48,18 @@ export function paymentHistory(budget: Budget, states: ImportRowState[]) {
   };
 }
 
+function importProviderIds(budget: Budget) {
+  const recorded = new Set<string>();
+  const rejected = new Set<string>();
+  for (const transaction of budget.transactions) {
+    if (!transaction.removed && transaction.providerId !== undefined)
+      recorded.add(transaction.providerId);
+    const id = rejectedSettlementProviderId(transaction);
+    if (id !== undefined) rejected.add(id);
+  }
+  return { recorded, rejected };
+}
+
 // A connection's imports that no budget transaction records yet, in the cash
 // accounts and credit cards they're mapped to. Pending imports are included
 // only when asked for: nothing is recorded from them, but they can show what
@@ -55,6 +71,7 @@ export function unrecordedImports(
 ): ImportCandidate[] {
   const { connection, state, importMappings } = read;
   const openingIds: OpeningIdIndex = new Map();
+  let ids: ReturnType<typeof importProviderIds> | undefined;
   return state.records.flatMap((record): ImportCandidate[] => {
     const mapping = importMappings[record.current.providerAccountId];
     const account = budget.accounts.find(
@@ -67,13 +84,15 @@ export function unrecordedImports(
       (record.current.pending && !pending) ||
       record.matchStatus !== "confirmed" ||
       state.resolved[record.id] ||
-      isRejectedSettlementImport(budget, record.providerTransactionIds) ||
-      bankImportEligibility(mapping, record, openingIds) !== "eligible" ||
-      budget.transactions.some(
-        (transaction) =>
-          !transaction.removed &&
-          transaction.providerId === record.current.providerTransactionId,
-      )
+      bankImportEligibility(mapping, record, openingIds) !== "eligible"
+    )
+      return [];
+    // Only a rejection follows the import across changes of bank identity.
+    ids ??= importProviderIds(budget);
+    const { recorded, rejected } = ids;
+    if (
+      recorded.has(record.current.providerTransactionId) ||
+      record.providerTransactionIds.some((id) => rejected.has(id))
     )
       return [];
     return [
@@ -128,11 +147,17 @@ export function cardPaymentPairs(
         : cashDestinations.length > 0 || paymentText(card))
     );
   };
+  const byAmount = groupByAmount(candidates);
   return candidates.flatMap((cash): [ImportCandidate, ImportCandidate][] => {
-    const cards = candidates.filter((card) => matches(cash, card));
-    if (cards.length !== 1) return [];
-    const card = cards[0]!;
-    if (candidates.filter((other) => matches(other, card)).length !== 1)
+    if (cash.accountKind !== "cash" || cash.amount >= 0) return [];
+    const card = onlyMatch(byAmount.get(-cash.amount), (item) =>
+      matches(cash, item),
+    );
+    if (
+      !card ||
+      onlyMatch(byAmount.get(cash.amount), (other) => matches(other, card)) !==
+        cash
+    )
       return [];
     if (enteredByHand(cash) || enteredByHand(card)) return [];
     return [[cash, card]];

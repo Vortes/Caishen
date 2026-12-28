@@ -100,18 +100,21 @@ export function isSettlementLeg(
   return transaction.partnerSettlementId !== undefined;
 }
 
+export function rejectedSettlementProviderId(transaction: Transaction) {
+  return transaction.removed && isSettlementLeg(transaction)
+    ? transaction.providerId
+    : undefined;
+}
+
 /** A rejected leg stays in review even when the bank updates its identity. */
 export function isRejectedSettlementImport(
   budget: Pick<Budget, "transactions">,
   providerIds: readonly string[],
 ): boolean {
-  return budget.transactions.some(
-    (transaction) =>
-      transaction.removed &&
-      isSettlementLeg(transaction) &&
-      transaction.providerId !== undefined &&
-      providerIds.includes(transaction.providerId),
-  );
+  return budget.transactions.some((transaction) => {
+    const id = rejectedSettlementProviderId(transaction);
+    return id !== undefined && providerIds.includes(id);
+  });
 }
 
 export function acceptsSettlementLeg(

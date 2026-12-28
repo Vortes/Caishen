@@ -40,6 +40,7 @@ import { TRPCError } from "@trpc/server";
 import { type Database, openHousehold } from "../household";
 import { type Budget } from "~/domain/engine";
 import {
+  groupByAmount,
   pendingPaymentMatches,
   type ImportEligibility,
 } from "~/domain/register-entry";
@@ -477,13 +478,18 @@ function pendingCardPayments(connections: ReadConnection[], budget: Budget) {
     budget,
     ready.map((read) => read.state),
   );
+  let byAmount: Map<number, Budget["transactions"]> | undefined;
   const pairs = cardPaymentPairs(
     ready.flatMap((read) => unrecordedImports(read, budget, { pending: true })),
     destinationsOf,
-    (candidate) =>
-      budget.transactions.some((transaction) =>
-        manualMatch(transaction, candidate),
-      ),
+    (candidate) => {
+      byAmount ??= groupByAmount(budget.transactions);
+      return (
+        byAmount
+          .get(candidate.amount)
+          ?.some((transaction) => manualMatch(transaction, candidate)) ?? false
+      );
+    },
   );
   return new Map(
     pairs
