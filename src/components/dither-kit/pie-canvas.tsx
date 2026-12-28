@@ -34,23 +34,45 @@ export function PieCanvas() {
       cols={cols}
       rows={rows}
       signature={signature}
-      paint={(c, { progress, intensity, popEase }) => {
+      paint={(c, { progress, intensity, popEase, previousProgress }) => {
         const cx = ctx.center.x;
         const cy = ctx.center.y;
         const outerR = ctx.outerRadius;
         const innerR = ctx.innerRadius;
         const revealAngle = TOP + easeInOutCubic(progress) * TAU;
 
-        for (let y = 0; y < rows; y++) {
+        const maxRadius = outerR + POP * popEase;
+        let previousAngle = -Infinity;
+        let left = 0,
+          right = cols,
+          top = 0,
+          bottom = rows;
+        if (previousProgress !== undefined) {
+          previousAngle = TOP + easeInOutCubic(previousProgress) * TAU;
+          // Bound the new wedge around its midpoint. Half the ring thickness
+          // plus half the outer arc covers every cell, even on a skipped frame.
+          const mid = (previousAngle + revealAngle) / 2;
+          const radius = (innerR + outerR) / 2;
+          const pad =
+            (outerR - innerR + outerR * (revealAngle - previousAngle)) / 2;
+          const x = cx + radius * Math.cos(mid);
+          const y = cy + radius * Math.sin(mid);
+          left = Math.max(0, Math.floor(((x - pad) * cols) / width));
+          right = Math.min(cols, Math.ceil(((x + pad) * cols) / width));
+          top = Math.max(0, Math.floor(((y - pad) * rows) / height));
+          bottom = Math.min(rows, Math.ceil(((y + pad) * rows) / height));
+        }
+
+        for (let y = top; y < bottom; y++) {
           const py = ((y + 0.5) * height) / rows;
-          for (let x = 0; x < cols; x++) {
+          for (let x = left; x < right; x++) {
             const px = ((x + 0.5) * width) / cols;
             const dx = px - cx;
             const dy = py - cy;
             const r = Math.hypot(dx, dy);
-            if (r < innerR) continue;
+            if (r < innerR || r > maxRadius) continue;
             const angle = pieAngle(dx, dy);
-            if (angle > revealAngle) continue;
+            if (angle <= previousAngle || angle > revealAngle) continue;
             const si = sliceAtAngle(slices, angle);
             if (si < 0) continue;
             const slice = slices[si]!;

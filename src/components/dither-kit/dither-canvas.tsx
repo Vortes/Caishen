@@ -5,7 +5,13 @@ import type { ChartContextValue } from "./chart-context";
 import { bloomLayerStyle, prefersReducedMotion } from "./dither-paint";
 import type { PolarChartContextValue } from "./polar-context";
 
-type Frame = { progress: number; intensity: number; popEase: number };
+type Frame = {
+  progress: number;
+  intensity: number;
+  popEase: number;
+  // When set, the canvas already holds the pie through this progress.
+  previousProgress?: number;
+};
 
 export function DitherCanvas({
   chart,
@@ -56,6 +62,7 @@ export function DitherCanvas({
     const duration = latest.current.chart.animationDuration;
     let raf: number | undefined;
     let lastProgress = -1;
+    let sweepChart: PolarChartContextValue | undefined;
     let lastSelected: string | null | undefined;
     let lastHover: number | null | undefined;
     let lastSignature: string | undefined;
@@ -113,13 +120,27 @@ export function DitherCanvas({
         if (progress < 1) schedule();
         return;
       }
+      // Only the reveal moves during an uninterrupted pie entrance. A new
+      // chart, interaction, replay or resize needs a fresh canvas instead.
+      const sweep =
+        "pie" in chart && chart.hoverIndex === null && intensity === 0
+          ? chart
+          : undefined;
+      const previousProgress =
+        sweep &&
+        sweep === sweepChart &&
+        lastProgress >= 0 &&
+        progress > lastProgress
+          ? lastProgress
+          : undefined;
+      sweepChart = progress < 1 ? sweep : undefined;
       lastProgress = progress;
       lastSelected = selected;
       lastHover = chart.hoverIndex;
       lastSignature = signature;
       lastSeedOf = chart.seedOf;
-      context.clearRect(0, 0, cols, rows);
-      paint(context, { progress, intensity, popEase });
+      if (previousProgress === undefined) context.clearRect(0, 0, cols, rows);
+      paint(context, { progress, intensity, popEase, previousProgress });
       // One trailing frame lets bloom copy the settled image before going idle.
       schedule();
     };
