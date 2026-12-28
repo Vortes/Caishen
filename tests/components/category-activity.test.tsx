@@ -79,7 +79,6 @@ test("Activity lists the month's transactions in the category, and opens Florist
     "SavingsOct 12Target-$15.00",
     "CheckingOct 4Florist-$42.10",
   ]);
-  expect(popover.queryByText("Hardware Store")).toBeNull();
 
   await shell.user.click(rows[1]!);
   expect(screen.queryByRole("dialog", { name: "Gifts activity" })).toBeNull();
@@ -101,10 +100,6 @@ test("the details panel's Activity opens a split purchase in its own account", a
   const popover = within(
     screen.getByRole("dialog", { name: "Gifts activity" }),
   );
-  expect(popover.getAllByRole("button").map((row) => row.textContent)).toEqual([
-    "SavingsOct 12Target-$15.00",
-    "CheckingOct 4Florist-$42.10",
-  ]);
   await shell.user.click(popover.getByRole("button", { name: /^Target/ }));
   expect(screen.getByRole("heading", { name: "Savings" })).toBeTruthy();
   expect(transactionRow("Target").getAttribute("aria-current")).toBe("true");

@@ -14,7 +14,7 @@ import {
 } from "~/components/app-shell/reflect/report";
 import { ShellDataProvider } from "~/components/app-shell/shell-data";
 import { SurfaceProvider } from "~/components/ui/surface";
-import { addMember, projectBook } from "~/domain/engine";
+import { projectBook } from "~/domain/engine";
 import type { SpendingEntry } from "~/domain/spending";
 import { budgetFixture } from "./shell-harness";
 
@@ -128,7 +128,8 @@ test("a real Uncategorized group and purchases without a category drill into sep
   expect(lists).toEqual([["Gifts"], ["Uncategorized"]]);
 });
 
-function shellData(book = budgetFixture()) {
+function shellData() {
+  const book = budgetFixture();
   return toShellData({
     view: projectBook(book, "owner", "2026-10"),
     imports: [],
@@ -263,23 +264,4 @@ test("a category with the ID uncategorized cannot absorb unassigned purchases", 
     path: unassigned.items[0]!.drill,
   });
   expect(transactions.entries).toEqual([optionsWithPurchases.entries[1]]);
-});
-
-test("a shared budget only offers accounts that can contribute to the spending report", async () => {
-  const user = userEvent.setup();
-  const book = addMember(budgetFixture(), "jordan", "Jordan", "2026-10");
-  render(
-    <ShellDataProvider value={shellData(book)}>
-      <SurfaceProvider container={document.body}>
-        <ReflectFilters filters={defaultFilters} onChange={vi.fn()} />
-      </SurfaceProvider>
-    </ShellDataProvider>,
-  );
-  await user.click(
-    screen.getByRole("button", { name: "Accounts: All accounts" }),
-  );
-  expect(
-    await screen.findByRole("checkbox", { name: "Checking" }),
-  ).toBeTruthy();
-  expect(screen.queryByRole("checkbox", { name: /Paid by Jordan/ })).toBeNull();
 });

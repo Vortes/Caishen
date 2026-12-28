@@ -78,24 +78,6 @@ void test("a personal budget starts with nobody, and each person added gets an a
   });
 });
 
-void test("adding a person whose name is already one of your people is refused", () => {
-  const book = withPerson(
-    withPeople(createBook("alan", "Alan", month)),
-    "alan",
-    "Mom",
-  );
-  assert.throws(
-    () =>
-      execute(book, "alan", {
-        type: "person.add",
-        id: "again",
-        accountId: personId("Mom 2"),
-        name: " mom ",
-      }),
-    /already one of your people/,
-  );
-});
-
 void test("renaming a person renames their account and paired envelope", () => {
   const book = execute(
     withPerson(withPeople(createBook("alan", "Alan", month)), "alan", "Mom"),

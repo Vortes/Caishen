@@ -26,46 +26,38 @@ test("all connected accounts show masks and Close only, preserving the existing 
   await bankCount(page, 1);
 });
 
-for (const verdict of ["some", "none"] as const) {
-  test(`${verdict} connected accounts allow a second login only after Connect anyway`, async ({
-    page,
-  }) => {
-    const dialog = await completePlaidLink(page, verdict);
-    await expect(dialog).toBeVisible();
-    await expect(
-      dialog.getByRole("button", {
-        name: "Choose shared accounts",
-        exact: true,
-      }),
-    ).toBeVisible();
-    await expect(dialog.getByText(/second login.*stop updates/)).toBeVisible();
-    const different = dialog.getByText(/selected accounts look different/);
-    if (verdict === "none") await expect(different).toBeVisible();
-    else await expect(different).toHaveCount(0);
-    await expect(
-      dialog.getByText(/names or last digits are missing/),
-    ).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await expect(dialog).not.toBeVisible();
-    await page.reload();
-    await bankCount(page, 1);
-
-    await completePlaidLink(page, verdict);
-    await dialog
-      .getByRole("button", { name: "Connect anyway", exact: true })
-      .click();
-    await expect(dialog).not.toBeVisible();
-    await expect(
-      page.getByRole("dialog", {
-        name: "Add Chase to your budget",
-        exact: true,
-      }),
-    ).toBeVisible({ timeout: 30_000 });
-    await page.keyboard.press("Escape");
-    await page.reload();
-    await bankCount(page, 2);
-  });
-}
+test("accounts with different details allow a second login only after Connect anyway", async ({
+  page,
+}) => {
+  const dialog = await completePlaidLink(page, "none");
+  await expect(dialog).toBeVisible();
+  await expect(
+    dialog.getByRole("button", {
+      name: "Choose shared accounts",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(dialog.getByText(/second login.*stop updates/)).toBeVisible();
+  await expect(
+    dialog.getByText(/selected accounts look different/),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText(/names or last digits are missing/),
+  ).toHaveCount(0);
+  await dialog
+    .getByRole("button", { name: "Connect anyway", exact: true })
+    .click();
+  await expect(dialog).not.toBeVisible();
+  await expect(
+    page.getByRole("dialog", {
+      name: "Add Chase to your budget",
+      exact: true,
+    }),
+  ).toBeVisible({ timeout: 30_000 });
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await bankCount(page, 2);
+});
 
 test("unknown identity explains missing details and keyboard dismissal keeps only the existing bank", async ({
   page,

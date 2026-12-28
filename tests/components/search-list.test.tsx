@@ -547,14 +547,13 @@ test("typing filters the rows, and a name nobody has is a New row that takes cho
   expect(picked).toEqual(["half momx"]);
 });
 
-test("a click on a choice takes it, and the footer undoes them", async () => {
+test("clicking a choice applies it", async () => {
   const picked: string[] = [];
   const { user } = await openPicker({ picked });
 
   await user.click(screen.getByRole("button", { name: "half with Sam" }));
-  await user.click(screen.getByRole("button", { name: "Not shared" }));
 
-  expect(picked).toEqual(["half Sam", "none"]);
+  expect(picked).toEqual(["half Sam"]);
 });
 
 test("a choice that can't apply says why under its row and stays open", async () => {

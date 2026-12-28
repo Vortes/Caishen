@@ -1,13 +1,11 @@
-import { expect, shellPath, test } from "./shell-fixture";
+import { expect, test } from "./shell-fixture";
 import { available, reloadBudget, saved } from "./shell-controls";
 
 test("Tab takes the typed destination and the move lands there", async ({
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({ categories: ["Rent"] });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
+  const budget = await budgets.open(page, { categories: ["Rent"] });
   await expect(available(page, "Rent")).toHaveText("$0.00");
 
   await available(page, budget.category).click();

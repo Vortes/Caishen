@@ -1,12 +1,11 @@
 import {
-  asPartner,
   sendInvitation,
   signInvitation,
   signUp,
   withPartnerPage,
   createPartnerBudget,
 } from "./partner-household";
-import { expect, test, shellPath } from "./shell-fixture";
+import { expect, test } from "./shell-fixture";
 
 test("an invitation sent from Settings becomes a shared budget for someone new", async ({
   page,
@@ -14,12 +13,10 @@ test("an invitation sent from Settings becomes a shared budget for someone new",
   browser,
   baseURL,
 }) => {
-  const sender = await budgets.create({ name: "Sender budget" });
   const email = await budgets.newcomer();
 
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto(shellPath);
-  await budgets.signIn(page, sender);
+  await budgets.open(page, { name: "Sender budget" });
   const link = await sendInvitation(page, email, baseURL);
 
   await withPartnerPage(browser, baseURL, async (partner) => {
@@ -37,7 +34,7 @@ test("an invitation sent from Settings becomes a shared budget for someone new",
 
     // Back on the link, signed in: the card waits for a tap, then for ink.
     await expect(partner).toHaveURL(link.href);
-    const userId = await budgets.claim(email);
+    const userId = await budgets.claim(partner, email);
     await signInvitation(partner, "new");
 
     // The clouds part onto setting up a budget, which accepts the invitation.
@@ -105,17 +102,14 @@ test("an invitation sent from Settings becomes a shared budget for someone new",
 test("someone with a budget sees the household merge warning before signing", async ({
   page,
   budgets,
-  browser,
   baseURL,
 }) => {
-  const sender = await budgets.create({ name: "Sender budget" });
   const recipient = await budgets.create({ name: "Existing budget" });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.goto(shellPath);
-  await budgets.signIn(page, sender);
+  await budgets.open(page, { name: "Sender budget" });
   const link = await sendInvitation(page, recipient.email, baseURL);
 
-  await asPartner(browser, baseURL, recipient.email, async (partner) => {
+  await budgets.asPartner(recipient, async (partner) => {
     await partner.goto(link.href);
     await signInvitation(partner, "existing");
     await expect(

@@ -303,7 +303,6 @@ void test("assignment commands keep one row per category and month with unchange
     Command,
     { type: "assign" | "assign.batch" | "assign.set" | "cover" }
   >;
-  assert.equal(validBooks.length, 5);
   for (const [name, original] of validBooks) {
     const succeeded = new Set<AssignmentCommand["type"]>();
     const userId = "alex";

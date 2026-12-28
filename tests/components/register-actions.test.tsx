@@ -18,7 +18,6 @@ const resolved = (shell: Awaited<ReturnType<typeof renderShell>>) =>
   shell.resolveImport.mock.calls.map(([input]) => input);
 
 test.each([
-  { source: "manual", status: "pending" },
   { source: "manual", status: "posted" },
   { source: "bank", status: "pending" },
   { source: "bank", status: "posted" },

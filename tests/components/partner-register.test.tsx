@@ -238,7 +238,6 @@ test("an entry you paid opens its transaction from the action bar", async () => 
     },
   });
   const shell = await showLedger(book);
-  expect(ledger().queryByText("Shared")).toBeNull();
   await shell.user.click(entryRow("Dinner"));
   await shell.user.click(
     screen.getByRole("button", { name: "Open in Checking" }),

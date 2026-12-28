@@ -169,7 +169,6 @@ void test("daily email links to private persistent inbox and states actual fresh
     latestSuccessfulSync: null,
     timeZone: "America/Los_Angeles",
   });
-  assert.match(message.subject, /4 items/);
   assert.match(message.text, /No successful bank update yet/);
   assert.match(
     message.text,

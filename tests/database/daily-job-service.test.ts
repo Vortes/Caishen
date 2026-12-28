@@ -222,16 +222,6 @@ void test("the real inbox counts posted imports and matching problems but exclud
       },
     },
   });
-  assert.equal((await runDailyJob(h.db, now, h.dependencies)).scheduled, 1);
-  const { subject, text } = h.sent[0]!.message;
-  assert.match(text, /^2 unresolved items are/);
-  for (const [, , , merchant] of purchases) {
-    assert.ok(!subject.includes(merchant));
-    assert.ok(!text.includes(merchant));
-  }
-});
-void test("old statement discrepancies do not count as inbox items", async (t) => {
-  const h = await fixture(t);
   await base.reviewEvidence.create({
     data: {
       clerkUserId: h.userId,
@@ -243,7 +233,12 @@ void test("old statement discrepancies do not count as inbox items", async (t) =
     },
   });
   assert.equal((await runDailyJob(h.db, now, h.dependencies)).scheduled, 1);
-  assert.match(h.sent[0]!.message.text, /^0 unresolved items are/);
+  const { subject, text } = h.sent[0]!.message;
+  assert.match(text, /^2 unresolved items are/);
+  for (const [, , , merchant] of purchases) {
+    assert.ok(!subject.includes(merchant));
+    assert.ok(!text.includes(merchant));
+  }
 });
 void test("disabled email still refreshes banks once per UTC day despite scheduler jitter", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now });

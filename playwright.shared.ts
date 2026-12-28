@@ -30,12 +30,9 @@ export function playwrightConfig(
     testDir: "./tests/e2e",
     globalSetup: "./tests/e2e/global-setup.ts",
     outputDir: "./.next/cache/playwright/test-results",
-    // Every spec signs in its own new Clerk users and builds its own budget,
-    // so specs share the one server and database without meeting. Past four,
-    // more workers save little: specs wait mostly on Clerk and the one server.
-    // A CI runner has four slower cores and draws the invitation's 3D scene
-    // without a GPU, so two specs at a time is what fits there.
-    workers: process.env.CI ? 2 : 4,
+    // Four simultaneous sign-ins can exhaust Clerk's development quota,
+    // including requests needed for cleanup. CI selects one worker per job.
+    workers: 2,
     retries: 0,
     timeout: 120_000,
     expect: { timeout: 15_000 },

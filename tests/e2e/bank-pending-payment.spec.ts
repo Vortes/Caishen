@@ -25,11 +25,11 @@ const select = (page: Page, amount: string) =>
 
 test("a card payment whose checking debit is still pending is one row until the bank posts it, unless it is unmatched", async ({
   page,
-  budget,
   baseURL,
+  budgets,
 }) => {
   test.setTimeout(180_000);
-  void budget;
+  await budgets.open(page);
   const date = bankDate();
   const received = { date, name: "AUTOMATIC PAYMENT - THANK", card: true };
   const pending = {

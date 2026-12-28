@@ -173,9 +173,10 @@ void test("what a short category couldn't cover stays on the partner's envelope 
     assert.deepEqual(
       {
         owed: view.partnerFunding?.owed,
+        setAside: view.partnerFunding?.setAside,
         stillToFund: view.partnerFunding?.stillToFund,
       },
-      { owed: 4_000, stillToFund: 1_000 },
+      { owed: 4_000, setAside: 3_000, stillToFund: 1_000 },
       selected,
     );
   }
@@ -777,25 +778,19 @@ void test("a refund after an overpayment rolled over returns what you paid to th
 });
 
 void test("a partial payment leaves the unpaid debt to fund when the envelope is negative", () => {
-  const short = sharedGroceries(3_000);
   // Paying Anna $60 with nothing set aside leaves the envelope red, with
   // $40 still owed and none of it set aside.
   const red = household();
   red.annaBuys(20_000, 10_000);
   red.alanPays(6_000);
 
-  const funding = (home: ReturnType<typeof household>) => {
-    const { owed, setAside, stillToFund } = home.view().partnerFunding!;
-    return { owed, setAside, stillToFund };
-  };
-  assert.deepEqual(funding(short), {
-    owed: 4_000,
-    setAside: 3_000,
-    stillToFund: 1_000,
-  });
-  assert.deepEqual(funding(red), {
-    owed: 4_000,
-    setAside: 0,
-    stillToFund: 4_000,
-  });
+  const { owed, setAside, stillToFund } = red.view().partnerFunding!;
+  assert.deepEqual(
+    { owed, setAside, stillToFund },
+    {
+      owed: 4_000,
+      setAside: 0,
+      stillToFund: 4_000,
+    },
+  );
 });

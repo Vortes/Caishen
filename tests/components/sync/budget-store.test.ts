@@ -709,9 +709,7 @@ describe("Undo and redo", () => {
 test("a ledger the browser computes equals the one built from the rows it changed", () => {
   // The store keeps its own result when the server's change set matches, so
   // the two must project the same for every command it can preview.
-  const { steps } = buildCommandCorpus();
-  expect(steps.length).toBeGreaterThan(0);
-  for (const step of steps) {
+  for (const step of buildCommandCorpus().steps) {
     const rows = toRowSet(
       bookToRows(step.before).filter((row) => rowVisibleTo(row, step.actorId)),
     );

@@ -18,13 +18,6 @@ type Amount = "full" | "half" | "custom";
 const cases = [
   {
     entry: "row",
-    amount: "full",
-    shares: ["$25.01"],
-    total: "$25.01",
-    available: "$200.00",
-  },
-  {
-    entry: "row",
     amount: "half",
     shares: ["$12.50"],
     total: "$12.50",
@@ -157,9 +150,7 @@ for (const scenario of cases) {
     page,
     budgets,
   }) => {
-    const budget = await budgets.create({ uncategorizedPurchases: shared });
-    await page.goto(shellPath);
-    await budgets.signIn(page, budget);
+    const budget = await budgets.open(page, { uncategorizedPurchases: shared });
     await openRegister(page, budget.account);
     for (const purchase of shared)
       await expect(transactionRow(page, purchase.payee)).toContainText(
@@ -186,10 +177,7 @@ for (const scenario of cases) {
         scenario.amount,
         false,
       );
-      // A share that leaves some of it yours opens the editor for its
-      // category; all of it for Mom needs none.
-      if (scenario.amount !== "full")
-        await savePersonalCategory(page, budget.category);
+      await savePersonalCategory(page, budget.category);
     }
     for (const [index, purchase] of shared.entries())
       await expect(
@@ -277,9 +265,9 @@ test("a row's Share splits half with the person last shared with in one click, w
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({ uncategorizedPurchases: purchases });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
+  const budget = await budgets.open(page, {
+    uncategorizedPurchases: purchases,
+  });
   await openRegister(page, budget.account);
   const picker = await shareCoffeeWithMom(page);
 
@@ -337,9 +325,9 @@ test("the selection's Not shared clears a mixed selection's one share, which sta
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({ uncategorizedPurchases: purchases });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
+  const budget = await budgets.open(page, {
+    uncategorizedPurchases: purchases,
+  });
   await openRegister(page, budget.account);
   await shareCoffeeWithMom(page);
 

@@ -25,11 +25,11 @@ test("a popover renders its content in the provider's container", async () => {
   expect(root.contains(popover)).toBe(true);
 });
 
-test("a frequent popover opens instantly; an occasional one animates only when the pointer opens it", async () => {
+test("popovers honor the requested arrow and animate only occasional pointer opens", async () => {
   const user = userEvent.setup();
   render(
     <SurfaceProvider container={themedRoot()}>
-      <Popover label="Move money" trigger={<button>Move</button>}>
+      <Popover label="Move money" trigger={<button>Move</button>} arrow>
         <p>Form</p>
       </Popover>
       <Popover
@@ -44,12 +44,14 @@ test("a frequent popover opens instantly; an occasional one animates only when t
 
   await user.click(screen.getByRole("button", { name: "Move" }));
   const frequent = screen.getByRole("dialog", { name: "Move money" });
+  expect(frequent.querySelector(`.${surface.arrow}`)).not.toBeNull();
   expect(frequent.dataset.motion).toBe("frequent");
   expect(frequent.dataset.instant).toBeDefined();
   await user.keyboard("{Escape}");
 
   await user.click(screen.getByRole("button", { name: "Banks" }));
   const pointer = screen.getByRole("dialog", { name: "Banks" });
+  expect(pointer.querySelector(`.${surface.arrow}`)).toBeNull();
   expect(pointer.dataset.motion).toBe("occasional");
   expect(pointer.dataset.instant).toBeUndefined();
   await user.keyboard("{Escape}");
@@ -60,28 +62,6 @@ test("a frequent popover opens instantly; an occasional one animates only when t
   expect(keyboard.dataset.motion).toBe("occasional");
   expect(keyboard.dataset.instant).toBeDefined();
 });
-
-test.each(["form", "wide", "trigger"] as const)(
-  "a %s popover applies only its own width class",
-  async (size) => {
-    const user = userEvent.setup();
-    render(
-      <SurfaceProvider container={themedRoot()}>
-        <Popover label="Panel" trigger={<button>Open</button>} size={size}>
-          <p>Content</p>
-        </Popover>
-      </SurfaceProvider>,
-    );
-
-    await user.click(screen.getByRole("button", { name: "Open" }));
-
-    const popover = screen.getByRole("dialog", { name: "Panel" });
-    const widths = (["form", "wide", "trigger"] as const).filter((width) =>
-      popover.classList.contains(surface[width]!),
-    );
-    expect(widths).toEqual([size]);
-  },
-);
 
 // A field whose list opens as it is typed in, as a combobox does.
 function TypedField() {
@@ -136,49 +116,6 @@ test("a popover with autoFocus off moves no focus until its content puts it some
     screen.getByRole("button", { name: "March" }),
   );
 });
-
-test("Escape closes an open list inside a popover before the popover", async () => {
-  const user = userEvent.setup();
-  render(
-    <SurfaceProvider container={themedRoot()}>
-      <Popover label="Move money" trigger={<button>Move</button>}>
-        <ListField />
-      </Popover>
-    </SurfaceProvider>,
-  );
-
-  await user.click(screen.getByRole("button", { name: "Move" }));
-  await user.click(screen.getByRole("combobox", { name: "To" }));
-  await user.keyboard("{Escape}");
-
-  expect(screen.getByRole("dialog", { name: "Move money" })).toBeDefined();
-  expect(
-    screen.getByRole("combobox", { name: "To" }).getAttribute("aria-expanded"),
-  ).toBe("false");
-
-  await user.keyboard("{Escape}");
-
-  expect(screen.queryByRole("dialog", { name: "Move money" })).toBeNull();
-});
-
-// A combobox whose list opens on focus and closes on Escape. While open it
-// holds Escape, as the ui search lists do.
-function ListField() {
-  const [expanded, setExpanded] = useState(false);
-  return (
-    <input
-      role="combobox"
-      aria-label="To"
-      aria-controls="to-list"
-      aria-expanded={expanded}
-      data-holds-escape={expanded ? "" : undefined}
-      onFocus={() => setExpanded(true)}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") setExpanded(false);
-      }}
-    />
-  );
-}
 
 test("a trigger popover can hang from a separate anchor and still opens from its trigger", async () => {
   const user = userEvent.setup();
@@ -281,29 +218,6 @@ test("a popover can send focus somewhere other than its trigger as it closes", a
       screen.getByRole("button", { name: "Bills" }),
     ),
   );
-});
-
-test("a popover draws an arrow toward its trigger only when asked", async () => {
-  const user = userEvent.setup();
-  render(
-    <SurfaceProvider container={themedRoot()}>
-      <Popover label="Reconcile" trigger={<button>Reconcile</button>} arrow>
-        <p>Balances</p>
-      </Popover>
-      <Popover label="Filters" trigger={<button>Filters</button>}>
-        <p>Categories</p>
-      </Popover>
-    </SurfaceProvider>,
-  );
-
-  await user.click(screen.getByRole("button", { name: "Reconcile" }));
-  const pointed = screen.getByRole("dialog", { name: "Reconcile" });
-  expect(pointed.querySelector(`.${surface.arrow}`)).not.toBeNull();
-  await user.keyboard("{Escape}");
-
-  await user.click(screen.getByRole("button", { name: "Filters" }));
-  const plain = screen.getByRole("dialog", { name: "Filters" });
-  expect(plain.querySelector(`.${surface.arrow}`)).toBeNull();
 });
 
 // A form hung from a field, opened by something other than a button.

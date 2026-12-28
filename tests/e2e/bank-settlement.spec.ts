@@ -1,7 +1,7 @@
 import { bankDate } from "./calendar";
 import type { Locator, Page } from "@playwright/test";
 import { connectSettlementBank } from "./bank-link-fixture";
-import { asPartner, connectPartner } from "./partner-household";
+import { connectPartner } from "./partner-household";
 import { expect, shellPath, test } from "./shell-fixture";
 import {
   accountBalance,
@@ -38,21 +38,17 @@ async function expectConfirmed(form: Locator) {
 
 test("matched bank payments open on the second click and one confirmation persists in both people's ledgers", async ({
   page,
-  browser,
-  budget,
   budgets,
   baseURL,
 }) => {
   test.setTimeout(180_000);
-  void budget;
+  await budgets.open(page);
   const identity = await connectPartner({
     page,
-    browser,
-    baseURL,
     budgets,
-    partnerName: "Alex",
+    partnerFirstName: "Alex",
   });
-  await asPartner(browser, baseURL, identity.email, async (partner) => {
+  await budgets.asPartner(identity, async (partner) => {
     const date = bankDate();
     const sender = await connectSettlementBank(
       page,

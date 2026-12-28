@@ -1,6 +1,5 @@
 import {
   addJordanChecking,
-  asPartner,
   connectPartner,
   sharePurchase,
 } from "./partner-household";
@@ -9,24 +8,18 @@ import { editAssigned, saved } from "./shell-controls";
 
 test("what's still to fund for your partner is set aside by categorizing their purchases and assigning the rest", async ({
   page,
-  browser,
   budgets,
-  baseURL,
 }) => {
   test.setTimeout(180_000);
   // $1,000.00 in checking, $200.00 in Groceries, and Parking to fill.
-  const budget = await budgets.create({ categories: ["Parking"] });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
+  const budget = await budgets.open(page, { categories: ["Parking"] });
   const identity = await connectPartner({
     page,
-    browser,
-    baseURL,
     budgets,
-    partnerName: "Jordan",
+    partnerFirstName: "Jordan",
   });
 
-  await asPartner(browser, baseURL, identity.email, async (partner) => {
+  await budgets.asPartner(identity, async (partner) => {
     await addJordanChecking(partner);
     await sharePurchase(partner, budget.date, "Platinum Parking", "71");
     await sharePurchase(partner, budget.date, "Trader Joe’s", "33.42");

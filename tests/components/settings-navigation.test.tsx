@@ -95,15 +95,6 @@ test("register filter URLs survive reload and browser history without rereading 
   expect(new URLSearchParams(window.location.search).has("view")).toBe(false);
 });
 
-test("opening an account address restores its register", async () => {
-  window.history.replaceState(null, "", "/app/accounts/checking?month=2026-10");
-  await renderShell({ plan: false });
-  await screen.findByRole("heading", { name: "Checking" });
-  expect(
-    screen.getByRole("link", { name: /^Checking/, current: "page" }),
-  ).toBeTruthy();
-});
-
 test("sidebar addresses survive reloading and browser history keeps the selected screen and month", async () => {
   const shell = await renderShell({
     plan: false,

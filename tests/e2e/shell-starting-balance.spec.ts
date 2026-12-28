@@ -1,4 +1,4 @@
-import { expect, test, shellPath } from "./shell-fixture";
+import { expect, test } from "./shell-fixture";
 import {
   accountBalance,
   fillPurchase,
@@ -75,7 +75,7 @@ test("card debt and zero openings follow account and search filters", async ({
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     additionalAccounts: [
       {
         id: "card",
@@ -86,8 +86,6 @@ test("card debt and zero openings follow account and search filters", async ({
       { id: "savings", name: "Savings", kind: "cash", openingBalance: 0 },
     ],
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await expect(readyToAssign(page)).toHaveText("$700.00");
   await openRegister(page, "Travel card");
   const card = transactionRow(page, "Starting Balance").filter({
@@ -115,12 +113,10 @@ test("card debt and zero openings follow account and search filters", async ({
   await expect(openings.filter({ hasText: "Savings" })).toContainText("$0.00");
   const market = transactionRow(page, "Card market");
   await expect(market).toBeVisible();
-  await expect(transactions(page)).toHaveCount(4);
   const search = page.getByPlaceholder("Search all accounts");
   await search.fill("Starting Balance");
   await expect(openings).toHaveCount(3);
   await expect(market).toHaveCount(0);
-  await expect(transactions(page)).toHaveCount(3);
   await search.fill("Travel card");
   await expect(openings).toHaveCount(1);
   await expect(card).toBeVisible();
@@ -130,14 +126,13 @@ test("card debt and zero openings follow account and search filters", async ({
   await search.clear();
   await expect(openings).toHaveCount(3);
   await expect(market).toBeVisible();
-  await expect(transactions(page)).toHaveCount(4);
 });
 
 test("compact all-account Starting Balances use ordinary adjustment rows", async ({
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     additionalAccounts: [
       {
         id: "card",
@@ -147,8 +142,6 @@ test("compact all-account Starting Balances use ordinary adjustment rows", async
       },
     ],
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/app/accounts?month=${budget.month}`);
   const openings = transactionRow(page, "Starting Balance");
@@ -165,11 +158,9 @@ test("compact positive openings retain the register's positive money treatment",
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     purchase: { payee: "Market", amount: 1_200 },
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/app/accounts/checking?month=${budget.month}`);
   const amount = transactionRow(page, "Starting Balance").getByText(

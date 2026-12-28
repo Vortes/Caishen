@@ -211,9 +211,11 @@ void test("concurrent SDK requests share one script and a failed load can be ret
   try {
     const first = loadPlaid();
     const concurrent = loadPlaid();
-    assert.equal(first, concurrent);
     assert.equal(scripts.length, 1);
-    const failed = assert.rejects(first, /could not load/);
+    const failed = Promise.all([
+      assert.rejects(first, /could not load/),
+      assert.rejects(concurrent, /could not load/),
+    ]);
     scripts[0]!.onerror!();
     await failed;
     assert.equal(scripts[0]!.removed, true);

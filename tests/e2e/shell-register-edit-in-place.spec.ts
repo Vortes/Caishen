@@ -140,11 +140,9 @@ test("selecting a register row and opening it to edit keeps the text tops and me
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     purchase: { payee: "Corner market", amount: 3_742 },
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await openRegister(page, budget.account);
 
   await expectRowStill(
@@ -168,15 +166,11 @@ test("selecting a partner row and opening it to edit keeps the text tops and mea
   page,
   budget,
   budgets,
-  browser,
-  baseURL,
 }) => {
   await connectPartner({
     page,
-    browser,
-    baseURL,
     budgets,
-    partnerName: "Alex Partner",
+    partnerFirstName: "Alex",
   });
 
   // A purchase split with the partner, so their ledger has an entry.

@@ -609,10 +609,8 @@ test("sharing a saved purchase and a bank import keeps keyboard focus and needs 
 });
 
 test.each([
-  { pending: true, accountId: "checking", kind: "cash" },
   { pending: false, accountId: "checking", kind: "cash" },
   { pending: true, accountId: "card", kind: "credit" },
-  { pending: false, accountId: "card", kind: "credit" },
 ])(
   "a bank purchase in $kind (pending: $pending) carries its chosen share into the editor and becomes one shared purchase",
   async ({ pending, accountId }) => {

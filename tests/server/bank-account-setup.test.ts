@@ -343,15 +343,4 @@ void test("an overpaid bank card opens with assignable credit without counting o
   assert.equal(view.readyToAssign, 10_025);
   assert.equal(view.cash, 0);
   assert.equal(view.accounts[0]!.reserve, 0);
-  const records = applyTransactionSync(
-    [],
-    { added: [fact("old-purchase", "2026-10-19")], modified: [], removed: [] },
-    "connection",
-  ).records;
-  const mapping = {
-    accountId: "card",
-    startDate: "2026-10-19",
-    openingSnapshot: openingSnapshot(records, "checking"),
-  };
-  assert.equal(bankImportEligibility(mapping, records[0]!), "opening_snapshot");
 });

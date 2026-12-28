@@ -1,7 +1,6 @@
 import type { Page } from "@playwright/test";
 import {
   addJordanChecking,
-  asPartner,
   connectPartner,
   sharePurchase,
 } from "./partner-household";
@@ -22,11 +21,9 @@ test("a memo saves with its purchase, shows in its row, and search finds it", as
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     purchase: { payee: "Corner Grocer", amount: 4_210 },
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await openRegister(page, budget.account);
 
   const form = await openTransaction(page, "Corner Grocer");
@@ -56,11 +53,9 @@ test("one click outside an open transaction leaves it, unless it has changes", a
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     purchase: { payee: "Corner Grocer", amount: 4_210 },
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await openRegister(page, budget.account);
   const startingBalance = transactionRow(page, "Starting Balance");
 
@@ -80,42 +75,29 @@ test("one click outside an open transaction leaves it, unless it has changes", a
   await expect(startingBalance).not.toHaveAttribute("aria-current", "true");
 });
 
-// Wide enough for the Memo column.
-const memoViewport = { width: 1440, height: 1000 };
-
 test("a shared purchase's memo is the partners' to edit, and both see it", async ({
   page,
-  browser,
   budget,
   budgets,
-  baseURL,
 }) => {
   test.setTimeout(180_000);
   const jordan = await connectPartner({
     page,
-    browser,
-    baseURL,
     budgets,
-    partnerName: "Jordan",
+    partnerFirstName: "Jordan",
   });
 
   // Jordan pays for parking that's all yours, with a note on it.
-  await asPartner(
-    browser,
-    baseURL,
-    jordan.email,
-    async (partner) => {
-      await addJordanChecking(partner);
-      await sharePurchase(
-        partner,
-        budget.date,
-        "Platinum Parking",
-        "71",
-        "Garage on 5th",
-      );
-    },
-    memoViewport,
-  );
+  await budgets.asPartner(jordan, async (partner) => {
+    await addJordanChecking(partner);
+    await sharePurchase(
+      partner,
+      budget.date,
+      "Platinum Parking",
+      "71",
+      "Garage on 5th",
+    );
+  });
 
   // You see Jordan's note in their ledger, and add to it.
   await page.goto(shellPath);
@@ -143,16 +125,10 @@ test("a shared purchase's memo is the partners' to edit, and both see it", async
   ).toBeVisible();
   await expect(entry).toContainText("Garage on 5th, two hours");
 
-  await asPartner(
-    browser,
-    baseURL,
-    jordan.email,
-    async (partner) => {
-      await openRegister(partner, "Jordan checking");
-      await expect(transactionRow(partner, "Platinum Parking")).toContainText(
-        "Garage on 5th, two hours",
-      );
-    },
-    memoViewport,
-  );
+  await budgets.asPartner(jordan, async (partner) => {
+    await openRegister(partner, "Jordan checking");
+    await expect(transactionRow(partner, "Platinum Parking")).toContainText(
+      "Garage on 5th, two hours",
+    );
+  });
 });

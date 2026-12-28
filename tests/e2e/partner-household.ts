@@ -1,12 +1,16 @@
-import { clerk, setupClerkTestingToken } from "@clerk/testing/playwright";
-import { randomUUID } from "node:crypto";
+import { setupClerkTestingToken } from "@clerk/testing/playwright";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Browser, Locator, Page } from "@playwright/test";
 import { z } from "zod";
 import { openRegister, saved } from "./shell-controls";
 import { outboxPath } from "./environment";
-import { expect, shellPath } from "./shell-fixture";
+import {
+  expect,
+  newTestPassword,
+  shellPath,
+  type Budgets,
+} from "./shell-fixture";
 
 const messageSchema = z.object({ to: z.array(z.string()), text: z.string() });
 
@@ -59,13 +63,22 @@ export async function signUp(partner: Page) {
       response.request().method() === "POST" &&
       new URL(response.url()).pathname.endsWith("/prepare_verification"),
   );
-  await partner
-    .getByLabel("Password", { exact: true })
-    .fill(`Caishen!${randomUUID()}`);
+  await partner.getByLabel("Password", { exact: true }).fill(newTestPassword());
   await partner.getByRole("button", { name: "Continue", exact: true }).click();
   expect((await codeSent).ok()).toBe(true);
   // Clerk's test addresses take a fixed code.
   await partner.getByLabel("Enter verification code").fill("424242");
+}
+
+export async function draftInvitation(page: Page, email: string) {
+  await page.goto(`${shellPath}/settings/people`);
+  // The field can appear before Clerk has loaded the sender's name.
+  const write = page.getByRole("button", { name: "Write invitation" });
+  await expect(write).toBeEnabled();
+  await page.getByLabel("Their email", { exact: true }).fill(email);
+  await write.click();
+  await page.getByRole("button", { name: "Turn over to sign" }).click();
+  await page.getByRole("button", { name: "Sign with my name instead" }).click();
 }
 
 export async function sendInvitation(
@@ -73,11 +86,7 @@ export async function sendInvitation(
   email: string,
   baseURL: string | undefined,
 ) {
-  await page.goto(`${shellPath}/settings/people`);
-  await page.getByLabel("Their email", { exact: true }).fill(email);
-  await page.getByRole("button", { name: "Write invitation" }).click();
-  await page.getByRole("button", { name: "Turn over to sign" }).click();
-  await page.getByRole("button", { name: "Sign with my name instead" }).click();
+  await draftInvitation(page, email);
   await page.getByRole("button", { name: "Send invitation" }).click();
   await expect(page.getByText(`Invited ${email}`)).toBeVisible();
   return invitationLink(email, baseURL);
@@ -87,11 +96,9 @@ export async function withPartnerPage(
   browser: Browser,
   baseURL: string | undefined,
   journey: (partner: Page) => Promise<void>,
-  viewport?: { width: number; height: number },
 ) {
   const context = await browser.newContext({
     baseURL,
-    viewport,
     reducedMotion: "reduce",
     timezoneId: "America/Los_Angeles",
     locale: "en-US",
@@ -151,73 +158,30 @@ export async function createPartnerBudget(
   await partner.getByRole("button", { name: "Skip for now" }).click();
 }
 
-// Leaves the sender on the reloaded People settings page.
+// Send through Settings so a regression that clears the invitation form
+// still fails these journeys. Only the invitation spec needs to repeat
+// the whole sign-up, card signing and welcome flow in a second browser.
 export async function connectPartner({
   page,
-  browser,
-  baseURL,
   budgets,
-  partnerName,
+  partnerFirstName,
 }: {
   page: Page;
-  browser: Browser;
-  baseURL: string | undefined;
-  budgets: {
-    newcomer: () => Promise<string>;
-    claim: (email: string) => Promise<string>;
-    syncProfile: (userId: string) => Promise<void>;
-  };
-  partnerName: string;
+  budgets: Pick<Budgets, "newcomer" | "acceptInvitation">;
+  partnerFirstName: string;
 }) {
   const email = await budgets.newcomer();
-  const link = await sendInvitation(page, email, baseURL);
-  await withPartnerPage(browser, baseURL, async (partner) => {
-    await partner.goto(link.href);
-    await signUp(partner);
-    await expect(partner).toHaveURL(link.href);
-    const userId = await budgets.claim(email);
-    await signInvitation(partner, "new");
-    const setup = partner.getByRole("heading", {
-      name: /Let’s set up your budget\.$/,
-    });
-    await expect(setup).toBeVisible({ timeout: 30_000 });
-    // Reopened, the setup is settled, so what's typed stays typed.
-    await partner.reload();
-    await expect(setup).toBeVisible();
-    await createPartnerBudget(
-      partner,
-      partnerName,
-      `${partnerName} budget`,
-      userId,
-      budgets.syncProfile,
-    );
-    await expect(partner.getByText(/^Connected with /)).toBeVisible();
-  });
+  const { pathname } = await sendInvitation(
+    page,
+    email,
+    new URL(page.url()).origin,
+  );
+
+  const token = pathname.split("/").at(-1)!;
+  const userId = await budgets.acceptInvitation(email, token, partnerFirstName);
   await page.reload();
   await expect(page.getByText(/^Connected with /)).toBeVisible();
-  return { email };
-}
-
-export async function asPartner(
-  browser: Browser,
-  baseURL: string | undefined,
-  email: string,
-  journey: (partner: Page) => Promise<void>,
-  viewport?: { width: number; height: number },
-) {
-  await withPartnerPage(
-    browser,
-    baseURL,
-    async (partner) => {
-      await partner.goto(shellPath);
-      await clerk.signIn({ page: partner, emailAddress: email });
-      await expect(
-        partner.getByRole("heading", { name: "Plan", exact: true }),
-      ).toBeVisible();
-      await journey(partner);
-    },
-    viewport,
-  );
+  return { userId, email };
 }
 
 export async function addJordanChecking(partner: Page) {

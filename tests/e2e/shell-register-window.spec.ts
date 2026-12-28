@@ -1,4 +1,4 @@
-import { expect, test, shellPath } from "./shell-fixture";
+import { expect, test } from "./shell-fixture";
 import { transactionRow, transactions } from "./shell-controls";
 
 // Past 200 rows a register keeps only the rows near the viewport in the page.
@@ -17,9 +17,7 @@ test("a long register keeps only the rows near the viewport in the page, and scr
 }) => {
   // The fixture saves each purchase as its own command.
   test.setTimeout(300_000);
-  const budget = await budgets.create({ purchases: shops });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
+  const budget = await budgets.open(page, { purchases: shops });
   await page.goto(`/app/accounts?month=${budget.month}`);
   const panel = page.locator("#app-content");
 
@@ -37,6 +35,10 @@ test("a long register keeps only the rows near the viewport in the page, and scr
 
   await panel.evaluate((element) => element.scrollTo({ top: 0 }));
   await newest.click();
+  // An arrow toward the selected row must still move focus.
+  await transactionRow(page, "Shop 219").focus();
+  await page.keyboard.press("ArrowUp");
+  await expect(newest).toBeFocused();
   for (let step = 0; step < 40; step++) await page.keyboard.press("ArrowDown");
   const walked = transactionRow(page, "Shop 180");
   await expect(walked).toHaveAttribute("aria-current", "true");

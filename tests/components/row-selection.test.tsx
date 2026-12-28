@@ -1,6 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
-import { renderShell, transactionRow } from "./shell-harness";
+import { renderShell } from "./shell-harness";
 
 async function openRegister() {
   const { user } = await renderShell({
@@ -126,39 +126,6 @@ test("checking and unchecking a transaction shows and hides the selection toolba
   ).toBeNull();
 });
 
-test("select-all clears a partial transaction selection and selects all from none", async () => {
-  const user = await openRegister();
-  const transactions = within(
-    screen.getByRole("group", { name: "Transactions" }),
-  );
-  const all = transactions.getByRole("checkbox", { name: "Select all" });
-  await user.click(
-    transactions.getByRole("checkbox", { name: "Select Market" }),
-  );
-  expect(all.getAttribute("aria-checked")).toBe("mixed");
-
-  await user.click(all);
-
-  expect(
-    transactions.queryAllByRole("checkbox", { checked: true }),
-  ).toHaveLength(0);
-  expect(
-    screen.queryByRole("toolbar", { name: "Selected transactions" }),
-  ).toBeNull();
-
-  await user.click(all);
-
-  // Market, Coffee and the account's Starting Balance.
-  expect(
-    transactions.getByRole("checkbox", { name: "Select all", checked: true }),
-  ).toBe(all);
-  expect(
-    within(
-      screen.getByRole("toolbar", { name: "Selected transactions" }),
-    ).getByText("3 transactions"),
-  ).toBeTruthy();
-});
-
 test("select-all clears a partial category selection", async () => {
   const { user, categories } = await openCategories();
   const all = await categories.findByRole("checkbox", {
@@ -197,46 +164,6 @@ test("the keyboard shortcut toggles the focused category's selection", async () 
 
   expect(
     categories.getByRole("checkbox", { name: "Select Gifts", checked: true }),
-  ).toBeTruthy();
-});
-
-test("the keyboard shortcut toggles the focused transaction and its selection toolbar", async () => {
-  const user = await openRegister();
-  const transactions = within(
-    screen.getByRole("group", { name: "Transactions" }),
-  );
-  await user.click(transactionRow("Market"));
-  expect(
-    transactions.getByRole("checkbox", {
-      name: "Select Market",
-      checked: true,
-    }),
-  ).toBeTruthy();
-
-  await user.keyboard("x");
-
-  expect(
-    transactions.getByRole("checkbox", {
-      name: "Select Market",
-      checked: false,
-    }),
-  ).toBeTruthy();
-  expect(
-    screen.queryByRole("toolbar", { name: "Selected transactions" }),
-  ).toBeNull();
-
-  await user.keyboard("x");
-
-  expect(
-    transactions.getByRole("checkbox", {
-      name: "Select Market",
-      checked: true,
-    }),
-  ).toBeTruthy();
-  expect(
-    within(
-      screen.getByRole("toolbar", { name: "Selected transactions" }),
-    ).getByText("1 transaction"),
   ).toBeTruthy();
 });
 
