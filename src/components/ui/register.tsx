@@ -4,6 +4,7 @@ import {
   defaultRangeExtractor,
   measureElement,
   useVirtualizer,
+  type VirtualItem,
 } from "@tanstack/react-virtual";
 import { ChevronDownIcon } from "lucide-react";
 import {
@@ -191,7 +192,8 @@ export function Register<Row extends { id: string }>({
     // The rows start lower as the pending group opens or an editor docks.
   }, [scrollMargin, rows, sections, editingId]);
   const windowRows = useVirtualizer({
-    enabled: windowed,
+    // Keep the panel measured so widening a search has a window on the
+    // first render, without briefly unmounting every row.
     count: windowed ? ordinary.length : 0,
     getScrollElement: () => root.current?.closest("main") ?? null,
     getItemKey: (index) => ordinary[index]?.id ?? index,
@@ -333,25 +335,33 @@ export function Register<Row extends { id: string }>({
   };
   // Spacers hold the place of the rows outside the window, before, between,
   // and after the ones in the page.
-  const renderWindow = () => {
-    const items = windowRows.getVirtualItems();
+  const renderRows = () => {
     const spacer = (key: string, height: number) =>
       height > 0 && <div key={key} aria-hidden style={{ height }} />;
     let end = scrollMargin;
+    // Keep the same keyed children when a search crosses the window threshold.
+    const renderItem = (row: Row, item?: VirtualItem) => {
+      const gap = item && spacer(`gap-${item.key}`, item.start - end);
+      if (item) end = item.end;
+      return (
+        <Fragment key={row.id}>
+          {gap}
+          {renderRow(row, item?.index)}
+        </Fragment>
+      );
+    };
     return (
       <>
-        <div ref={rowsStart} className={styles.windowStart} aria-hidden />
-        {items.map((item) => {
-          const gap = spacer(`gap-${item.key}`, item.start - end);
-          end = item.end;
-          return (
-            <Fragment key={item.key}>
-              {gap}
-              {renderRow(ordinary[item.index]!, item.index)}
-            </Fragment>
-          );
-        })}
-        {spacer("end", scrollMargin + windowRows.getTotalSize() - end)}
+        {windowed && (
+          <div ref={rowsStart} className={styles.windowStart} aria-hidden />
+        )}
+        {windowed
+          ? windowRows
+              .getVirtualItems()
+              .map((item) => renderItem(ordinary[item.index]!, item))
+          : ordinary.map((row) => renderItem(row))}
+        {windowed &&
+          spacer("end", scrollMargin + windowRows.getTotalSize() - end)}
       </>
     );
   };
@@ -496,7 +506,7 @@ export function Register<Row extends { id: string }>({
               .map((row) => renderRow(row))}
           </div>
         ))}
-      {windowed ? renderWindow() : ordinary.map((row) => renderRow(row))}
+      {renderRows()}
       {actionBar}
     </div>
   );
