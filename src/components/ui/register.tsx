@@ -90,7 +90,7 @@ type RegisterProps<Row extends { id: string }> = Attributes & {
 // Past this many rows, like YNAB's register, only the rows near the viewport
 // are in the page. Spacers stand in for the rest, so the scrollbar still spans
 // the whole history.
-const WINDOWED_AFTER = 200;
+const WINDOWED_AFTER = 40;
 // --size-row-lg, taken for a row until it is measured.
 const ROW_HEIGHT = 44;
 
