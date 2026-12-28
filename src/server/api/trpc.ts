@@ -3,6 +3,7 @@ import { TRPCError, initTRPC } from "@trpc/server";
 import superjson from "superjson";
 
 import { formatTRPCError } from "~/server/api/error-formatter";
+import { outputTransformer } from "~/server/api/pull-output";
 import { ObservedRevision } from "~/server/api/revision-header";
 import { db } from "~/server/db";
 import { readHouseholdRevision } from "~/server/storage/rows";
@@ -29,7 +30,7 @@ export const createTRPCContext = async (opts: {
 export { ObservedRevision };
 
 const t = initTRPC.context<typeof createTRPCContext>().create({
-  transformer: superjson,
+  transformer: { input: superjson, output: outputTransformer },
   errorFormatter: formatTRPCError,
 });
 
