@@ -241,6 +241,11 @@ export class Changes {
     return budget.expectedIncome;
   }
 
+  /** The first row with this id, including removed transactions. */
+  transactionPosition(budget: Budget, id: string): number {
+    return this.position(budget.transactions, id, (item) => item.id);
+  }
+
   /** A transaction with its shares and history. */
   transaction(budget: Budget, transaction: Transaction): Transaction {
     this.touchTransaction(budget, transaction.id, transaction);
@@ -254,7 +259,7 @@ export class Changes {
   ): void {
     const key = `${budget.userId} ${id}`;
     if (!this.edited.has(key)) {
-      const index = this.position(budget.transactions, id, (item) => item.id);
+      const index = this.transactionPosition(budget, id);
       this.own(`transaction ${key}`, budget.transactions[index], passed, {
         collection: "transaction",
         userId: budget.userId,
@@ -283,11 +288,7 @@ export class Changes {
   /** Saves a transaction in place of the one with its id, or adds it. */
   putTransaction(budget: Budget, transaction: Transaction): void {
     this.touchTransaction(budget, transaction.id);
-    const index = this.position(
-      budget.transactions,
-      transaction.id,
-      (item) => item.id,
-    );
+    const index = this.transactionPosition(budget, transaction.id);
     if (index < 0) budget.transactions.push(transaction);
     else budget.transactions[index] = transaction;
   }
@@ -299,7 +300,7 @@ export class Changes {
     return [...this.edited.values()]
       .filter((edit) => edit.budget === budget)
       .map(({ id, before }) => {
-        const index = this.position(budget.transactions, id, (item) => item.id);
+        const index = this.transactionPosition(budget, id);
         return { before, after: budget.transactions[index] };
       });
   }

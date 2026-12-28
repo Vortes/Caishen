@@ -1284,10 +1284,23 @@ function moveCategoryHistory(
 const getCategory = (budget: Budget, id: string): Category =>
   budget.categories.find((category) => category.id === id) ??
   fail("Category access denied");
-const getTransaction = (budget: Budget, id: string): Transaction =>
-  budget.transactions.find(
-    (transaction) => transaction.id === id && !transaction.removed,
-  ) ?? fail("Transaction access denied");
+
+function getTransaction(
+  budget: Budget,
+  id: string,
+  changes?: Changes,
+): Transaction {
+  // A removed first match can hide a later active transaction.
+  if (changes) {
+    const first = budget.transactions[changes.transactionPosition(budget, id)];
+    if (first && !first.removed) return first;
+  }
+  return (
+    budget.transactions.find(
+      (transaction) => transaction.id === id && !transaction.removed,
+    ) ?? fail("Transaction access denied")
+  );
+}
 
 export function createBook(userId: string, name: string, month: string): Book {
   identifier.parse(userId);
@@ -3550,10 +3563,17 @@ function executeAccountingState<T extends AccountingState>(
     const working =
       attempt > 2 || own.some((ref) => ref.collection === "all")
         ? { book: wholeCopy(original), ownership: undefined }
-        : workingCopy(original, own);
+        : workingCopy(original);
     const { book, ownership } = working;
     const budget = ownBudget(book, actorId);
     const changes = new Changes(book, ownership);
+    if (ownership)
+      takeNamedRecords(
+        book,
+        ownership.owned,
+        own,
+        isTransactionBatch(command) ? changes : undefined,
+      );
     try {
       applyCommand(book, budget, command, source, changes);
       synchronizePartnerEntries(book, changes, {
@@ -3659,7 +3679,6 @@ function wholeCopy<T extends AccountingState>(original: T): T {
 // needs to write them. See Ownership in changes.ts.
 function workingCopy<T extends AccountingState>(
   original: T,
-  own: SharedRecordRef[],
 ): { book: T; ownership: Ownership } {
   const owned = new Set<object>();
   const copyBudget = (budget: Budget): Budget =>
@@ -3698,25 +3717,42 @@ function workingCopy<T extends AccountingState>(
     ]),
   ) as T;
   foldBudgets(book, owned);
-  const take = <R extends object>(
+  return { book, ownership: { owned, missing: [] } };
+}
+
+// Multi-selection commands can reuse the change tracker's position index
+// for both copying and lookup. A single selection keeps the direct scan.
+function isTransactionBatch(command: ParsedCommand): boolean {
+  return "transactionIds" in command && command.transactionIds.length > 1;
+}
+
+function takeNamedRecords(
+  book: AccountingState,
+  owned: Set<object>,
+  own: SharedRecordRef[],
+  changes?: Changes,
+): void {
+  const take = <R extends { id: string }>(
     records: R[] | undefined,
-    matches: (record: R) => boolean,
+    id: string,
+    index = records?.findIndex((item) => item.id === id) ?? -1,
   ) => {
-    const index = records?.findIndex(matches) ?? -1;
-    if (index < 0 || owned.has(records![index]!)) return;
-    owned.add((records![index] = structuredClone(records![index]!)));
+    if (!records || index < 0 || owned.has(records[index]!)) return;
+    owned.add((records[index] = structuredClone(records[index]!)));
   };
   for (const ref of own)
-    if (ref.collection === "transaction")
-      take(
-        findBudget(book, ref.userId)?.transactions,
-        (item) => item.id === ref.id,
-      );
-    else if (ref.collection === "partnerEntry")
-      take(book.partnerEntries, (item) => item.id === ref.id);
+    if (ref.collection === "transaction") {
+      const budget = findBudget(book, ref.userId);
+      if (budget)
+        take(
+          budget.transactions,
+          ref.id,
+          changes?.transactionPosition(budget, ref.id),
+        );
+    } else if (ref.collection === "partnerEntry")
+      take(book.partnerEntries, ref.id);
     else if (ref.collection === "partnerSettlement")
-      take(book.partnerSettlements, (item) => item.id === ref.id);
-  return { book, ownership: { owned, missing: [] } };
+      take(book.partnerSettlements, ref.id);
 }
 
 // One partner's split of their side of an entry across categories. Like a
@@ -4001,6 +4037,7 @@ function applyCommand(
   changes: Changes,
 ): void {
   const actorId = budget.userId;
+  const batchChanges = isTransactionBatch(command) ? changes : undefined;
   switch (command.type) {
     case "partner.categorize": {
       // A former partner's entries are frozen, but the side is the viewer's
@@ -5054,7 +5091,7 @@ function applyCommand(
     case "transaction.reject": {
       const rejected = new Map<string, Transaction>();
       for (const id of command.transactionIds) {
-        const transaction = getTransaction(budget, id);
+        const transaction = getTransaction(budget, id, batchChanges);
         const { capabilities, shape } = classifyRegisterEntry(
           budget,
           transaction,
@@ -5075,7 +5112,7 @@ function applyCommand(
     }
     case "transaction.approve": {
       for (const id of command.transactionIds) {
-        const transaction = getTransaction(budget, id);
+        const transaction = getTransaction(budget, id, batchChanges);
         const { capabilities, shape } = classifyRegisterEntry(
           budget,
           transaction,
@@ -5106,7 +5143,7 @@ function applyCommand(
       const categorized = new Set<string>();
       for (const transactionId of transactionIds) {
         if (categorized.has(transactionId)) continue;
-        const transaction = getTransaction(budget, transactionId);
+        const transaction = getTransaction(budget, transactionId, batchChanges);
         const { capabilities, shape } = classifyRegisterEntry(
           budget,
           transaction,
