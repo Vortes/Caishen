@@ -24,14 +24,45 @@ import { openHousehold, type Database } from "./household";
 import { budgetMaintenance, reportUnreadable, zodIssues } from "./stored-data";
 import { emailPreferenceToken } from "./email-preferences";
 import { sweepSpentInvitations } from "./partner-invites";
+import { readHouseholdRevision } from "~/server/storage/rows";
+
+type DisabledPartners = Map<
+  string,
+  { workspaceId: string; revision: number; resetRevision: number }
+>;
 
 async function readBudget(
   db: Database,
   userId: string,
+  disabledPartners?: DisabledPartners,
 ): Promise<Budget | null> {
+  // Partners can be many pages apart, long after their rows were evicted.
+  // Check membership and the revision at this member's turn, not page load.
+  const disabled = disabledPartners?.get(userId);
+  if (disabled) {
+    const current = await readHouseholdRevision(db, userId).catch(() => null);
+    if (
+      current?.workspaceId === disabled.workspaceId &&
+      current.revision === disabled.revision &&
+      current.resetRevision === disabled.resetRevision
+    )
+      return null;
+  }
   const opened = await openHousehold(db, userId);
   if (!opened) return null;
   if (opened.ledger.status !== "ready") throw budgetMaintenance();
+  // Only a whole, validated household can vouch for the partner's settings.
+  // A personal ledger can hide a partner who needs a maintenance alert.
+  if (disabledPartners && !opened.ledger.personal) {
+    const { workspaceId, revision, resetRevision } = opened.household;
+    for (const partner of Object.values(opened.ledger.state.budgets))
+      if (partner.userId !== userId && partner.settings.emailEnabled === false)
+        disabledPartners.set(partner.userId, {
+          workspaceId,
+          revision,
+          resetRevision,
+        });
+  }
   return opened.ledger.budget;
 }
 
@@ -346,6 +377,7 @@ export async function runDailyJob(
     process.env.APP_BASE_URL
   );
   try {
+    const disabledPartners: DisabledPartners = new Map();
     let cursor: string | undefined;
     for (;;) {
       const members = await db.workspaceMember.findMany({
@@ -358,7 +390,11 @@ export async function runDailyJob(
       for (const member of members) {
         const userId = member.clerkUserId;
         try {
-          const budget = await dependencies.readBudget(db, userId);
+          const budget = await dependencies.readBudget(
+            db,
+            userId,
+            disabledPartners,
+          );
           if (!budget) continue;
           if (!emailReady || !budget.settings.emailEnabled) continue;
           const targets = dailyReviewSchedule(
