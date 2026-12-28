@@ -16,13 +16,14 @@ import {
   transactionRow,
 } from "./shell-harness";
 
-function sharedBook() {
+function sharedBook(pharmacyDate = "2026-10-11") {
+  const startMonth = pharmacyDate.slice(0, 7);
   const book = withPeople(
     addMember(
-      createBook("owner", "Alan", "2026-10"),
+      createBook("owner", "Alan", startMonth),
       "partner",
       "Anna",
-      "2026-10",
+      startMonth,
     ),
   );
   const withCategory = execute(book, "owner", {
@@ -43,7 +44,7 @@ function sharedBook() {
     accountId: "checking",
     name: "Checking",
     kind: "cash",
-    date: "2026-10-01",
+    date: `${startMonth}-01`,
     openingBalance: 100_000,
   });
   // Anna's purchases, shared half with Alan.
@@ -71,7 +72,7 @@ function sharedBook() {
       shared("groceries", "Groceries", "2026-10-12", 6_000),
     ),
     "partner",
-    shared("pharmacy", "Pharmacy", "2026-10-11", 2_000),
+    shared("pharmacy", "Pharmacy", pharmacyDate, 2_000),
   );
 }
 
@@ -213,8 +214,8 @@ test("an open entry keeps what's typed when another entry is clicked", async () 
   ).toHaveProperty("value", "12");
 });
 
-test("an entry you paid opens its transaction from the action bar", async () => {
-  let book = execute(sharedBook(), "owner", {
+function withDinner(initial: ReturnType<typeof sharedBook>, share: number) {
+  const book = execute(initial, "owner", {
     type: "account.add",
     id: "add-checking",
     accountId: "checking",
@@ -222,7 +223,7 @@ test("an entry you paid opens its transaction from the action bar", async () => 
     kind: "cash",
     openingBalance: 100_000,
   });
-  book = execute(book, "owner", {
+  return execute(book, "owner", {
     type: "transaction.upsert",
     id: "dinner",
     transactionId: "dinner",
@@ -234,9 +235,13 @@ test("an entry you paid opens its transaction from the action bar", async () => 
     recordedAt: "2026-10-14T12:00:00Z",
     counterpartyShare: {
       accountId: linkedPersonId(book, "owner"),
-      amount: 4_000,
+      amount: share,
     },
   });
+}
+
+test("an entry you paid opens its transaction from the action bar", async () => {
+  const book = withDinner(sharedBook(), 4_000);
   const shell = await showLedger(book);
   await shell.user.click(entryRow("Dinner"));
   await shell.user.click(
@@ -244,6 +249,74 @@ test("an entry you paid opens its transaction from the action bar", async () => 
   );
   expect(screen.getByRole("heading", { name: "Checking" })).toBeTruthy();
   expect(transactionRow("Dinner").getAttribute("aria-current")).toBe("true");
+});
+
+test("partner transactions can be ordered and narrowed by month alongside the other filters", async () => {
+  const { user } = await showLedger(sharedBook("2026-09-30"));
+  const choose = async (name: string) => {
+    await user.click(screen.getByRole("button", { name: /months|Oct 2026/i }));
+    await user.click(screen.getByRole("menuitemradio", { name }));
+  };
+  const payees = () =>
+    ledger()
+      .getAllByText(/^(Groceries|Pharmacy)$/)
+      .map((item) => item.textContent);
+  expect(payees()).toEqual(["Groceries", "Pharmacy"]);
+  await choose("Oldest first");
+  expect(payees()).toEqual(["Pharmacy", "Groceries"]);
+
+  await user.click(entryRow("Groceries"));
+  await choose("October 2026");
+  expect(
+    screen.queryByRole("toolbar", { name: "Selected transactions" }),
+  ).toBeNull();
+  expect(payees()).toEqual(["Groceries"]);
+  await user.click(screen.getByRole("button", { name: "Owed to you" }));
+  expect(screen.getByText("No matching entries in October 2026.")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Owed by you" }));
+  expect(payees()).toEqual(["Groceries"]);
+  await choose("All months");
+  expect(payees()).toEqual(["Pharmacy", "Groceries"]);
+});
+
+test("one monthly amount offsets both partners’ shares and excludes payments and other months", async () => {
+  // September: $10 owed. October: $30 of groceries less Anna’s $12
+  // dinner share. A $5 payment changes the overall balance to $23.
+  const book = execute(withDinner(sharedBook("2026-09-30"), 1_200), "owner", {
+    type: "partner.settle",
+    id: "pay-anna",
+    settlementId: "payment",
+    method: "Venmo",
+    legs: [
+      {
+        userId: "owner",
+        accountId: "checking",
+        date: "2026-10-16",
+        amount: -500,
+        payee: "Anna",
+      },
+      {
+        userId: "partner",
+        accountId: "checking",
+        date: "2026-10-16",
+        amount: 500,
+        payee: "Alan",
+      },
+    ],
+  });
+  const { user } = await showLedger(book);
+  await user.click(screen.getByRole("button", { name: /All months/ }));
+  await user.click(screen.getByRole("menuitemradio", { name: "October 2026" }));
+  expect(screen.getByText("You owe Anna for October")).toBeTruthy();
+  expect(screen.getByRole("definition").textContent).toBe("$18.00");
+  expect(ledger().queryByText("Venmo to Anna")).toBeNull();
+  expect(ledger().queryByText("Balance")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Owed by you" }));
+  expect(screen.getByRole("definition").textContent).toBe("$18.00");
+  await user.click(screen.getByRole("button", { name: /Oct 2026/ }));
+  await user.click(screen.getByRole("menuitemradio", { name: "All months" }));
+  expect(screen.getByText("You owe Anna")).toBeTruthy();
+  expect(screen.getByText("$23.00")).toBeTruthy();
 });
 
 test("a filter chosen for one person doesn't narrow the next person's ledger", async () => {

@@ -56,7 +56,7 @@ import type { Way } from "~/components/ui/action-bar";
 import {
   PersonFilters,
   PersonRegister,
-  type PersonSide,
+  type LedgerFilters,
 } from "./person-register";
 import type { Highlight } from "./reflect/chart-utils";
 import { SpendingList, SpendingListSkeleton } from "./reflect/spending-list";
@@ -245,16 +245,14 @@ export function AppShell({
   const deferredQuery = useDeferredValue(query);
   const registerPath = budgetAddress.pathname;
   useEffect(() => setQuery(routeQuery), [registerPath, routeQuery]);
-  // Which way a person's register is narrowed, owed to you or by you, kept
-  // with the person it was chosen for.
+  // Keep the ledger filters with the person they were chosen for.
   const [narrowed, setNarrowed] = useState<{
     accountId: string;
-    side: PersonSide;
+    filters: LedgerFilters;
   } | null>(null);
-  const personSide =
-    account && isPartnerLedger(account) && narrowed?.accountId === account.id
-      ? narrowed.side
-      : null;
+  const partnerLedger = account && isPartnerLedger(account);
+  const ledgerFilters =
+    partnerLedger && narrowed?.accountId === account.id ? narrowed.filters : {};
   // Transient selections and filters belong to the address they were opened on.
   const selectionSearch = new URLSearchParams(budgetAddress.searchParams);
   selectionSearch.delete("month");
@@ -874,6 +872,7 @@ export function AppShell({
                         key={account?.id ?? "all"}
                         accounts={account ? [account] : accounts}
                         account={account}
+                        ledgerMonth={ledgerFilters.month}
                         reconciling={reconciling}
                       />
                     )}
@@ -899,15 +898,22 @@ export function AppShell({
                           }}
                         />
                       )}
-                      {account && isPartnerLedger(account) && (
+                      {partnerLedger && (
                         <PersonFilters
-                          value={personSide}
+                          account={account}
+                          value={ledgerFilters}
                           onChange={(next) => {
-                            setNarrowed(
-                              next && { accountId: account.id, side: next },
-                            );
-                            setSelectedId(null);
-                            setChecked([]);
+                            setNarrowed({
+                              accountId: account.id,
+                              filters: next,
+                            });
+                            if (
+                              next.month !== ledgerFilters.month ||
+                              next.side !== ledgerFilters.side
+                            ) {
+                              setSelectedId(null);
+                              setChecked([]);
+                            }
                           }}
                         />
                       )}
@@ -949,7 +955,10 @@ export function AppShell({
                           </Button>
                         </AddTransactionTooltip>
                       )}
-                      <div className={styles.toolbarActions}>
+                      <div
+                        className={styles.toolbarActions}
+                        data-partner={partnerLedger ? true : undefined}
+                      >
                         {screen.type === "register" && (
                           <SearchField
                             value={query}
@@ -959,7 +968,11 @@ export function AppShell({
                               setSelectedId(null);
                               setChecked([]);
                             }}
-                            placeholder={`Search ${account?.name ?? "all accounts"}`}
+                            placeholder={
+                              phone && partnerLedger
+                                ? "Search"
+                                : `Search ${account?.name ?? "all accounts"}`
+                            }
                           />
                         )}
                         {!register && (
@@ -1010,7 +1023,7 @@ export function AppShell({
                                 key={account.id}
                                 account={account}
                                 query={deferredQuery}
-                                side={personSide}
+                                filters={ledgerFilters}
                                 onJump={jump}
                                 selectedId={selectedId}
                                 onSelect={selectOnly}

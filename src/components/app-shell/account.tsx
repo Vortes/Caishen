@@ -21,10 +21,12 @@ import styles from "./shell.module.css";
 export function AccountSummary({
   accounts,
   account,
+  ledgerMonth,
   reconciling,
 }: {
   accounts: Account[];
   account?: Account;
+  ledgerMonth?: string;
   reconciling: Reconciling;
 }) {
   const { today } = useShellData();
@@ -33,7 +35,7 @@ export function AccountSummary({
   // No bank clears a person's entries: their balance is just what one of
   // you owes the other.
   if (account && isCounterparty(account))
-    return <PersonSummary account={account} />;
+    return <PersonSummary account={account} month={ledgerMonth} />;
   return (
     <div className={styles.accountSummary}>
       <BalanceList

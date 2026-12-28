@@ -2,12 +2,31 @@
 
 import grid from "~/components/ui/register.module.css";
 
-import { CheckIcon, CopyIcon, SearchIcon, UsersIcon } from "lucide-react";
+import {
+  ArrowDownWideNarrowIcon,
+  ArrowUpNarrowWideIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  SearchIcon,
+  UsersIcon,
+} from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { newId, today } from "~/components/budget/format";
+import {
+  monthName,
+  newId,
+  shortMonth,
+  today,
+} from "~/components/budget/format";
 import type { View } from "~/components/budget/types";
 import { readAmount, sameAmount } from "~/components/budget/amount";
 import { AmountInput } from "~/components/ui/amount-input";
+import {
+  Menu,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+} from "~/components/ui/menu";
 import { Button } from "~/components/ui/button";
 import { ActionBar, type Way } from "~/components/ui/action-bar";
 import { Field, FormError } from "~/components/ui/field";
@@ -49,32 +68,56 @@ type Row = View["partnerLedger"][number];
 // Which way a shared cost runs: what they owe you for, or what you owe them
 // for. Settlements and repayments pay these down, so they show only with
 // everything.
-export type PersonSide = "owed" | "owing";
+type PersonSide = "owed" | "owing";
+
+function sharedCost(row: Row) {
+  return row.kind === "purchase" || row.kind === "refund";
+}
 
 function sideOf(row: Row): PersonSide | null {
-  if (row.kind !== "purchase" && row.kind !== "refund") return null;
+  if (!sharedCost(row)) return null;
   return row.change > 0 ? "owed" : row.change < 0 ? "owing" : null;
 }
 
-// A ledger that runs both ways split by who owes whom, as filters over the
-// one register.
+export type LedgerFilters = {
+  side?: PersonSide;
+  month?: string;
+  oldestFirst?: boolean;
+};
+
+// Payments have a bank date, but no link to the month they cover. Only
+// All months includes them. A month shows what the shared costs came to.
+function partnerRows(view: View, account: Account, month?: string) {
+  const rows = account.closed
+    ? (view.formerPartnerLedgers[account.id] ?? [])
+    : view.partnerLedger;
+  return month
+    ? rows.filter((row) => sharedCost(row) && row.date.startsWith(month))
+    : rows;
+}
+
 export function PersonFilters({
+  account,
   value,
   onChange,
 }: {
-  value: PersonSide | null;
-  onChange: (side: PersonSide | null) => void;
+  account: Account;
+  value: LedgerFilters;
+  onChange: (filters: LedgerFilters) => void;
 }) {
   const sides: [PersonSide, string][] = [
     ["owed", "Owed to you"],
     ["owing", "Owed by you"],
   ];
+  const SortIcon = value.oldestFirst
+    ? ArrowUpNarrowWideIcon
+    : ArrowDownWideNarrowIcon;
   return (
     <>
       <Button
         size="sm"
-        aria-pressed={value === null}
-        onClick={() => onChange(null)}
+        aria-pressed={!value.side}
+        onClick={() => onChange({ ...value, side: undefined })}
       >
         All
       </Button>
@@ -82,14 +125,65 @@ export function PersonFilters({
         <Button
           key={side}
           size="sm"
-          aria-pressed={value === side}
-          onClick={() => onChange(value === side ? null : side)}
+          aria-pressed={value.side === side}
+          onClick={() =>
+            onChange({ ...value, side: value.side === side ? undefined : side })
+          }
         >
           {label}
         </Button>
       ))}
+      <Menu
+        label="Transaction month and order"
+        trigger={
+          <Button size="sm">
+            <SortIcon aria-hidden />
+            <span className={local.monthLabel}>
+              {value.month ? shortMonth(value.month) : "All months"}
+            </span>
+            <span className="sr-only">
+              {value.oldestFirst ? "Oldest first" : "Newest first"}
+            </span>
+            <ChevronDownIcon aria-hidden />
+          </Button>
+        }
+      >
+        <MenuRadioGroup
+          value={value.oldestFirst ? "oldest" : "newest"}
+          onValueChange={(order) =>
+            onChange({ ...value, oldestFirst: order === "oldest" })
+          }
+        >
+          <MenuRadioItem value="newest" title="Newest first" />
+          <MenuRadioItem value="oldest" title="Oldest first" />
+        </MenuRadioGroup>
+        <MenuSeparator />
+        <MenuRadioGroup
+          value={value.month ?? "all"}
+          onValueChange={(month) =>
+            onChange({ ...value, month: month === "all" ? undefined : month })
+          }
+        >
+          <MenuRadioItem value="all" title="All months" />
+          <LedgerMonths account={account} />
+        </MenuRadioGroup>
+      </Menu>
     </>
   );
+}
+
+// Only build the choices when the menu opens. The full ledger already
+// runs newest first, independently of the current search and filters.
+function LedgerMonths({ account }: { account: Account }) {
+  const { view } = useTransactionEntry();
+  const months = new Set(
+    partnerRows(view, account)
+      .filter(sharedCost)
+      .map((row) => row.date.slice(0, 7)),
+  );
+  return [...months].map((month) => (
+    <MenuRadioItem key={month} value={month} title={monthName(month)} />
+  ));
 }
 
 // A person's account: what's owed either way, live, and the envelope beside
@@ -97,9 +191,40 @@ export function PersonFilters({
 // through both budgets' bank imports; anyone else pays you back by hand or
 // in an import of yours. A former partner's reads as it stood when it
 // closed.
-export function PersonSummary({ account }: { account: Account }) {
+export function PersonSummary({
+  account,
+  month,
+}: {
+  account: Account;
+  month?: string;
+}) {
   const { categories } = useShellData();
   const { view } = useTransactionEntry();
+  if (month) {
+    const net = partnerRows(view, account, month).reduce(
+      (total, row) => total + row.change,
+      0,
+    );
+    const hasPayments = partnerRows(view, account).some(
+      (row) => !sharedCost(row) && row.date >= month,
+    );
+    return (
+      <div className={styles.accountSummary}>
+        <dl className={styles.balances}>
+          <div data-total>
+            <dt>
+              <span>
+                {owedSentence(account.name, net)} for{" "}
+                {monthName(month).split(" ")[0]}
+              </span>
+              {hasPayments && " · Before payments"}
+            </dt>
+            <dd className={local.owed}>{money(Math.abs(net))}</dd>
+          </div>
+        </dl>
+      </div>
+    );
+  }
   const envelope = categories.find(
     (category) => category.pairs?.accountId === account.id,
   );
@@ -446,7 +571,7 @@ function personLedger(view: View, account: Account): Row[] {
 export function PersonRegister({
   account,
   query,
-  side,
+  filters,
   selectedId,
   onSelect,
   checked,
@@ -455,7 +580,7 @@ export function PersonRegister({
 }: {
   account: Account;
   query: string;
-  side: PersonSide | null;
+  filters: LedgerFilters;
   // Opens a transaction in its own account's register.
   onJump: (transaction: {
     id: string;
@@ -479,17 +604,18 @@ export function PersonRegister({
   const linked = isLinkedPerson(account);
   const { partner } = useShellData();
   const image = linked ? partner?.imageUrl : null;
-  const ledger = closed
-    ? (view.formerPartnerLedgers[account.id] ?? [])
-    : linked
-      ? view.partnerLedger
+  const { side, month, oldestFirst } = filters;
+  const ledger =
+    closed || linked
+      ? partnerRows(view, account, month)
       : personLedger(view, account);
+  const showBalance = !month && !side;
   const name = (id: string | undefined) =>
     view.categories.find((item) => item.id === id)?.name;
   const search = query.trim().toLowerCase();
   const payee = (row: Row) => settlementPayee(row, view, account.name);
-  const sided = side ? ledger.filter((row) => sideOf(row) === side) : ledger;
-  const rows = sided.filter(
+  const filtered = side ? ledger.filter((row) => sideOf(row) === side) : ledger;
+  const rows = filtered.filter(
     (row) =>
       !search ||
       [
@@ -503,6 +629,7 @@ export function PersonRegister({
         .toLowerCase()
         .includes(search),
   );
+  if (oldestFirst) rows.reverse();
   const checkable = (row: Row) => categorizable(row, you, closed);
   const checkedIds = new Set(checked);
   const selected = rows.filter(
@@ -562,9 +689,7 @@ export function PersonRegister({
           ) : (
             <span className={local.fronted} aria-hidden />
           )}
-          <span className={`${styles.truncate} ${local.payeeName}`}>
-            {payee(row)}
-          </span>
+          <span className={styles.truncate}>{payee(row)}</span>
         </>
       ),
       category: row.needsCategory ? (
@@ -590,39 +715,41 @@ export function PersonRegister({
       ),
       // Each cell carries its own tone, so it reads the same in the row
       // and in the editor.
-      balance: side ? null : (
+      balance: showBalance ? (
         <span className={styles.muted}>{money(row.balance)}</span>
-      ),
+      ) : null,
     };
     return cells;
   };
+  const amountTracks = showBalance ? "7rem 7rem" : "7rem";
   const register = (
     <Register
       aria-label={`${account.name} ledger`}
-      // A running balance only adds up over every entry, so one side of
-      // the ledger shows its amounts alone.
+      // A running balance only adds up across the whole ledger.
       columns={[
         { key: "date", label: "Date", optional: true },
         { key: "payee", label: "Payee" },
-        { key: "your-category", label: "Your category" },
+        { key: "category", label: "Your category" },
         { key: "memo", label: "Memo", roomy: true },
         { key: "amount", label: "Amount", numeric: true },
-        ...(side ? [] : [{ key: "balance", label: "Balance", numeric: true }]),
-        { key: "status", label: "" },
+        ...(!showBalance
+          ? []
+          : [
+              {
+                key: "balance",
+                label: "Balance",
+                numeric: true,
+                optional: true,
+              },
+            ]),
+        { key: "status", label: "", optional: true },
       ]}
-      layout={
-        side
-          ? {
-              wide: `5.5rem minmax(0, 1.4fr) ${categoryTrack} minmax(0, 1fr) 7rem 16px`,
-              medium: `5.5rem minmax(0, 1.4fr) ${categoryTrack} 7rem 16px`,
-              narrow: `minmax(0, 1.2fr) ${categoryTrack} 6rem 16px`,
-            }
-          : {
-              wide: `5.5rem minmax(0, 1.4fr) ${categoryTrack} minmax(0, 1fr) 7rem 7rem 16px`,
-              medium: `5.5rem minmax(0, 1.4fr) ${categoryTrack} 7rem 7rem 16px`,
-              narrow: `minmax(0, 1.2fr) ${categoryTrack} 6rem 6rem 16px`,
-            }
-      }
+      layout={{
+        wide: `5.5rem minmax(0, 1.4fr) ${categoryTrack} minmax(0, 1fr) ${amountTracks} 16px`,
+        medium: `5.5rem minmax(0, 1.4fr) ${categoryTrack} ${amountTracks} 16px`,
+        narrow: `minmax(0, 1.2fr) ${categoryTrack} auto`,
+        compact: "minmax(0, 1fr) auto",
+      }}
       rows={rows}
       cells={(row) => {
         const cells = rowCells(row);
@@ -646,6 +773,7 @@ export function PersonRegister({
                 {cells.payee}
               </span>
               <span className={styles.truncate} data-column="category">
+                <span className={local.inlineDate}>{cells.date} · </span>
                 {cells.category}
               </span>
               <span
@@ -663,11 +791,15 @@ export function PersonRegister({
                 {money(row.change, true)}
               </span>
               {cells.balance && (
-                <span className={styles.numeric} data-column="balance">
+                <span
+                  className={styles.numeric}
+                  data-column="balance"
+                  data-optional
+                >
                   {cells.balance}
                 </span>
               )}
-              <span />
+              <span data-optional />
             </>
           ),
         };
@@ -724,12 +856,21 @@ export function PersonRegister({
         )
       }
       noMatch={
-        sided.length ? (
+        filtered.length ? (
           <Empty
             title={`No entries match “${query.trim()}”.`}
             icon={SearchIcon}
           >
             Search looks at payees, memos, categories, and amounts.
+          </Empty>
+        ) : month ? (
+          <Empty
+            title={`No matching entries in ${monthName(month)}.`}
+            icon={SearchIcon}
+          >
+            {side
+              ? "Choose All to see both sides, or try another month."
+              : "Choose All months to see the full ledger."}
           </Empty>
         ) : ledger.length ? (
           <Empty
