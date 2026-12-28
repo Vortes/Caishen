@@ -531,6 +531,11 @@
 
 /* ---------- Account ---------- */
 
+/* Let search share the second line with the partner month menu. */
+.toolbar[data-wrap] .toolbarActions[data-partner] {
+  flex-basis: 9rem;
+}
+
 /* The balance equation sits above the toolbar, aligned with its left edge. */
 .accountSummary {
   flex: none;

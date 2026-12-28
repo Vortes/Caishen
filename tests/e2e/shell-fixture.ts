@@ -31,6 +31,7 @@ import { showMonth } from "./shell-controls";
 export { expect, shellPath };
 
 type BudgetOptions = {
+  startMonth?: string;
   name?: string;
   category?: string;
   // More categories in the default group, with nothing assigned.
@@ -221,7 +222,7 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
       };
       let { revision } = await api.budget.onboard.mutate({
         name: budget.name,
-        month,
+        month: options.startMonth ?? month,
         timezone: "America/Los_Angeles",
       });
       // A mismatched server/database must fail before seeding financial data.
@@ -235,7 +236,7 @@ export const test = base.extend<{ budgets: Budgets; budget: TestBudget }>({
           accountId: "checking",
           name: budget.account,
           kind: "cash",
-          date: budget.date,
+          date: options.startMonth ? `${options.startMonth}-01` : budget.date,
           openingBalance: options.cash ?? 100_000,
         },
         {

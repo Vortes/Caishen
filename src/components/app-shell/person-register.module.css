@@ -3,16 +3,25 @@
   padding-top: 6px;
 }
 
-/* Who paid gives way before the payee's name does: the name keeps its
-   width until it alone is wider than the column. */
-.payeeName {
-  flex-shrink: 0;
-  max-width: 100%;
+.monthLabel {
+  min-width: 9ch;
+  font-variant-numeric: tabular-nums;
 }
+
 .fronted {
   flex: none;
   display: inline-flex;
   width: var(--size-badge);
+}
+
+.inlineDate {
+  display: none;
+}
+@container (max-width: 760px) {
+  .inlineDate {
+    display: inline;
+    color: var(--text-tertiary);
+  }
 }
 
 .owed {
