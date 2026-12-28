@@ -1,8 +1,11 @@
 import { createTRPCClient } from "@trpc/client";
 import { TRPCError } from "@trpc/server";
+import SuperJSON from "superjson";
 import { ZodError } from "zod";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
+import { startBudget } from "~/components/sync/startup";
 import {
+  browserOverviewInput,
   clientBuild,
   serverOperation,
   trpcTransport,
@@ -12,6 +15,7 @@ import { MINIMUM_CLIENT_FORMAT } from "~/domain/client-format";
 import type { AppRouter } from "~/server/api/root";
 import { appLinks, serverRevisions } from "~/trpc/links";
 import { componentFetch, type Handlers } from "../component-server";
+import { readyOverview } from "../ready-overview";
 import { FakeServer, household } from "./fake-server";
 
 function connect(handlers: Handlers = {}, fetch?: typeof globalThis.fetch) {
@@ -22,11 +26,15 @@ function connect(handlers: Handlers = {}, fetch?: typeof globalThis.fetch) {
       fetch: fetch ?? componentFetch(server, "alex", handlers),
     }),
   });
+  return { server, client, transport: trpcTransport(client) };
+}
+
+function observeRevisions() {
   const revisions: (number | undefined)[] = [];
-  const stop = serverRevisions.subscribe((hint) =>
-    revisions.push(hint.revision),
+  onTestFinished(
+    serverRevisions.subscribe((hint) => revisions.push(hint.revision)),
   );
-  return { server, client, transport: trpcTransport(client), revisions, stop };
+  return revisions;
 }
 
 const food = (id: string, amount: number) => ({
@@ -37,8 +45,173 @@ const food = (id: string, amount: number) => ({
   amount,
 });
 
+// A startup response from the signed-in API identifies the viewer even on a refusal.
+function identifiedFetch(
+  server: FakeServer,
+  viewer: string,
+  handlers?: Handlers,
+): typeof fetch {
+  const serve = componentFetch(server, viewer, handlers);
+  return async (address, init) => {
+    const response = await serve(address, init);
+    response.headers.set("x-caishen-viewer", viewer);
+    return response;
+  };
+}
+
+test("a static Plan reuses the first download only for the viewer the server identified", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const server = new FakeServer(household());
+  for (const viewer of ["alex", "jordan", null]) {
+    const startup = startBudget({
+      url,
+      clientBuild,
+      fetch: viewer
+        ? identifiedFetch(server, viewer)
+        : componentFetch(server, "jordan"),
+    });
+    const fetch = vi.fn(componentFetch(server, "alex"));
+    const client = createTRPCClient<AppRouter>({
+      links: appLinks({ url, fetch, startup, userId: "alex" }),
+    });
+    const input = { since: null, clientBuild };
+    const first = await trpcTransport(client).pull(input);
+    expect(first.rows).toEqual(server.pull("alex", input).rows);
+    expect(fetch).toHaveBeenCalledTimes(viewer === "alex" ? 0 : 1);
+  }
+});
+
+test("remembering a viewer never authorizes an unmarked download", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const server = new FakeServer(household());
+  const startup = startBudget({
+    userId: "alex",
+    clientBuild,
+    url,
+    fetch: componentFetch(server, "jordan"),
+  });
+  const client = createTRPCClient<AppRouter>({
+    links: appLinks({
+      url,
+      startup,
+      userId: "alex",
+      fetch: componentFetch(server, "alex"),
+    }),
+  });
+  const input = { since: null, clientBuild };
+  const result = await trpcTransport(client).pull(input);
+  expect(result.rows).toEqual(server.pull("alex", input).rows);
+});
+
+test("a remembered account cannot send a pull when sign-in confirms someone else", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const fetch = vi.fn(componentFetch(new FakeServer(household()), "jordan"));
+  const client = createTRPCClient<AppRouter>({
+    links: appLinks({
+      url,
+      fetch,
+      userId: "alex",
+      ready: () => Promise.reject(new Error("Signed in as another person")),
+    }),
+  });
+  await expect(
+    client.sync.pull.query({ since: 1, clientBuild }),
+  ).rejects.toThrow("Signed in as another person");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test("the first pull uses the download already started for this browser exactly once", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const fetch = vi.fn(identifiedFetch(new FakeServer(household()), "alex"));
+  const startup = startBudget({ userId: "alex", clientBuild, url, fetch });
+  // The app hasn't mounted or requested a pull yet.
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  const client = createTRPCClient<AppRouter>({
+    links: appLinks({ url, fetch, startup, userId: "alex" }),
+  });
+  const transport = trpcTransport(client);
+  const first = await transport.pull({ since: null, clientBuild });
+  expect(first.rows.length).toBeGreaterThan(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await transport.pull({ since: null, clientBuild });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test("switching accounts discards the earlier download even if the first person returns", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const server = new FakeServer(household());
+  const fetch = vi.fn(identifiedFetch(server, "alex"));
+  const startup = startBudget({ userId: "alex", clientBuild, url, fetch });
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  const pull = (userId: string) => {
+    const client = createTRPCClient<AppRouter>({
+      links: appLinks({
+        url,
+        userId,
+        startup,
+        fetch: componentFetch(server, userId),
+      }),
+    });
+    return trpcTransport(client).pull({ since: null, clientBuild });
+  };
+  const other = await pull("jordan");
+  expect(other.rows).toEqual(
+    server.pull("jordan", { since: null, clientBuild }).rows,
+  );
+  server.act("alex", food("new", 1_000));
+  expect((await pull("alex")).revision).toBe(1);
+});
+
+test("the first pull reports an early server refusal without repeating the request", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const fetch = vi.fn(
+    identifiedFetch(new FakeServer(household()), "alex", {
+      "sync.pull": () => {
+        throw new SyncError("noBudget", "Create a budget first.");
+      },
+    }),
+  );
+  const startup = startBudget({ userId: "alex", clientBuild, url, fetch });
+  const client = createTRPCClient<AppRouter>({
+    links: appLinks({ url, fetch, startup, userId: "alex" }),
+  });
+  await expect(
+    trpcTransport(client).pull({ since: null, clientBuild }),
+  ).rejects.toMatchObject({ kind: "noBudget" });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test("the bank overview starts alongside the first pull and reaches the app without another request", async () => {
+  const url = "http://component.invalid/api/trpc";
+  const server = new FakeServer(household());
+  const overview = vi.fn(() => readyOverview());
+  const fetch = vi.fn(
+    identifiedFetch(server, "alex", { "budget.overview": overview }),
+  );
+  const startup = startBudget({
+    userId: "alex",
+    clientBuild,
+    url,
+    fetch,
+    overview: SuperJSON.stringify({ omitOpeningSnapshots: true }),
+  });
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  const client = createTRPCClient<AppRouter>({
+    links: appLinks({ url, fetch, startup, userId: "alex" }),
+  });
+  await expect(
+    client.budget.overview.query(browserOverviewInput),
+  ).resolves.toMatchObject({ status: "ready" });
+  expect(overview).toHaveBeenCalledWith({ omitOpeningSnapshots: true }, server);
+  const first = await trpcTransport(client).pull({ since: null, clientBuild });
+  expect(first.rows.length).toBeGreaterThan(0);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await client.budget.overview.query(browserOverviewInput);
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
 test("the server reads this browser's build and turns away a build older than its minimum format", async () => {
-  const { transport, stop } = connect();
+  const { transport } = connect();
   await expect(
     transport.pull({ since: null, clientBuild }),
   ).resolves.toMatchObject({ revision: 0 });
@@ -51,11 +224,18 @@ test("the server reads this browser's build and turns away a build older than it
     kind: "staleClient",
     message: "Reload Caishen to get the latest version.",
   });
-  stop();
 });
 
 test("executes and pulls over the sync contract, and every answer reports the household revision", async () => {
-  const { server, client, transport, revisions, stop } = connect();
+  const revisions = observeRevisions();
+  const { server, client, transport } = connect({
+    "budget.cancelInvitation": () => {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "This Caishen account is inactive.",
+      });
+    },
+  });
   const pulled = await transport.pull({ since: null, clientBuild });
   expect(pulled).toMatchObject({ revision: 0, reset: false });
   expect(pulled.rows.length).toBeGreaterThan(0);
@@ -74,14 +254,15 @@ test("executes and pulls over the sync contract, and every answer reports the ho
   // brings what it reports, and one that failed is retried on its own
   // schedule, not again at once.
   server.act("jordan", food("j1", 500));
-  await client.budget.cancelInvitation.mutate().catch(() => undefined);
+  await expect(client.budget.cancelInvitation.mutate()).rejects.toThrow(
+    "This Caishen account is inactive.",
+  );
   await transport.pull({ since: 2, clientBuild });
   expect(revisions).toEqual([1, 2]);
-  stop();
 });
 
 test("server refusals arrive with their kind and the revision they were decided at", async () => {
-  const { server, transport, stop } = connect();
+  const { server, transport } = connect();
   const refused = await transport
     .execute({
       command: { ...food("a1", 100), categoryId: "missing" },
@@ -98,7 +279,6 @@ test("server refusals arrive with their kind and the revision they were decided 
     .catch((error: unknown) => error);
   expect(conflict).toBeInstanceOf(SyncError);
   expect(conflict).toMatchObject({ kind: "conflict", revision: 1 });
-  stop();
 });
 
 test("any other failure is an unknown outcome, so the command is retried", async () => {
@@ -112,7 +292,6 @@ test("any other failure is an unknown outcome, so the command is retried", async
     .catch((error: unknown) => error);
   expect(crashed).toBeInstanceOf(Error);
   expect(crashed).not.toBeInstanceOf(SyncError);
-  failing.stop();
 
   const offline = connect({}, () =>
     Promise.reject(new TypeError("Failed to fetch")),
@@ -122,7 +301,6 @@ test("any other failure is an unknown outcome, so the command is retried", async
     .catch((error: unknown) => error);
   expect(lost).toBeInstanceOf(Error);
   expect(lost).not.toBeInstanceOf(SyncError);
-  offline.stop();
 });
 
 test("a server-only operation the server turned down is refused, not retried", async () => {
@@ -148,7 +326,7 @@ test("a server-only operation the server turned down is refused, not retried", a
   };
   const outcomes: Record<string, unknown> = {};
   for (const [name, fail] of Object.entries(errors)) {
-    const { client, stop } = connect({ "budget.resolveImport": fail });
+    const { client } = connect({ "budget.resolveImport": fail });
     outcomes[name] = await serverOperation(() =>
       client.budget.resolveImport.mutate({
         connectionId: "bank",
@@ -158,7 +336,6 @@ test("a server-only operation the server turned down is refused, not retried", a
     ).catch((error: unknown) =>
       error instanceof SyncError ? error.kind : "unknown",
     );
-    stop();
   }
   expect(outcomes).toEqual({
     notFound: "rejected",
@@ -220,7 +397,7 @@ test("a request the server can never accept is refused, and a lost sign-in stops
   for (const call of ["execute", "pull"] as const) {
     const outcomes: Record<string, string> = {};
     for (const [name, fail] of Object.entries(errors)) {
-      const { transport, stop } = connect({
+      const { transport } = connect({
         [call === "execute" ? "budget.execute" : "sync.pull"]: fail,
       });
       outcomes[name] = await (
@@ -232,7 +409,6 @@ test("a request the server can never accept is refused, and a lost sign-in stops
             })
           : transport.pull({ since: null, clientBuild })
       ).then(() => "answered", outcome);
-      stop();
     }
     expect(outcomes, call).toEqual({
       invalid:
@@ -250,22 +426,27 @@ test("a request the server can never accept is refused, and a lost sign-in stops
 });
 
 test("someone without a budget is told so, not left retrying", async () => {
-  const { server, transport, stop } = connect();
+  const { server, transport } = connect();
   server.withoutBudget.add("alex");
   const refused = await transport
     .pull({ since: null, clientBuild })
     .catch((error: unknown) => error);
   expect(refused).toBeInstanceOf(SyncError);
   expect(refused).toMatchObject({ kind: "noBudget" });
-  stop();
 });
 
 test("sync calls go alone so each answer carries the revision; other calls are batched and still report it", async () => {
   const server = new FakeServer(household());
   const requests: string[] = [];
   const served = componentFetch(server, "alex", {
-    "budget.cancelInvitation": () => null,
-    "budget.sync": () => ({ synced: true }),
+    "budget.cancelInvitation": () => undefined,
+    "budget.sync": () => ({
+      imported: 0,
+      updated: 0,
+      revision: server.revision,
+      changeSet: null,
+      rebased: false,
+    }),
   });
   const client = createTRPCClient<AppRouter>({
     links: appLinks({
@@ -281,10 +462,7 @@ test("sync calls go alone so each answer carries the revision; other calls are b
       },
     }),
   });
-  const revisions: (number | undefined)[] = [];
-  const stop = serverRevisions.subscribe((hint) =>
-    revisions.push(hint.revision),
-  );
+  const revisions = observeRevisions();
   const transport = trpcTransport(client);
 
   await Promise.all([
@@ -306,7 +484,6 @@ test("sync calls go alone so each answer carries the revision; other calls are b
   ]);
   expect(requests).toEqual(["budget.cancelInvitation,budget.sync (batch)"]);
   expect(revisions).toEqual([1, 2, 2]);
-  stop();
 });
 
 // A Clerk session token lives about a minute and the browser renews it in
@@ -326,7 +503,6 @@ function signedOutUntil(attempts: { count: number }, accepts: number) {
   return () => {
     attempts.count += 1;
     if (attempts.count < accepts) throw new TRPCError({ code: "UNAUTHORIZED" });
-    return undefined;
   };
 }
 
@@ -334,7 +510,6 @@ test("an expired session token is renewed and the call sent once more before syn
   const outcome = (error: unknown) =>
     error instanceof SyncError ? error.kind : "unknown";
   for (const call of ["execute", "pull"] as const) {
-    const path = call === "execute" ? "budget.execute" : "sync.pull";
     const send = (transport: ReturnType<typeof trpcTransport>) =>
       call === "execute"
         ? transport.execute({
@@ -348,20 +523,16 @@ test("an expired session token is renewed and the call sent once more before syn
       accepts: number,
     ) => {
       const attempts = { count: 0 };
-      const server = new FakeServer(household());
-      const unauthorized = signedOutUntil(attempts, accepts);
-      const client = createTRPCClient<AppRouter>({
-        links: appLinks({
-          url: "http://component.invalid/api/trpc",
-          fetch: componentFetch(server, "alex", {
-            [path]: (input, fake) => {
-              unauthorized();
-              return call === "execute"
-                ? fake.execute("alex", input as never)
-                : fake.pull("alex", input as never);
-            },
-          }),
-        }),
+      const authorize = signedOutUntil(attempts, accepts);
+      const { client } = connect({
+        "budget.execute": (input, server) => {
+          authorize();
+          return server.execute("alex", input);
+        },
+        "sync.pull": (input, server) => {
+          authorize();
+          return server.pull("alex", input);
+        },
       });
       const session = expiringSession(renewed);
       const result = await send(trpcTransport(client, session.refresh)).then(
@@ -397,18 +568,12 @@ test("an expired session token is renewed and the call sent once more before syn
 });
 
 test("an account that may no longer use Caishen is not renewed", async () => {
-  const { server } = connect();
-  const session = expiringSession(true);
-  const client = createTRPCClient<AppRouter>({
-    links: appLinks({
-      url: "http://component.invalid/api/trpc",
-      fetch: componentFetch(server, "alex", {
-        "sync.pull": () => {
-          throw new TRPCError({ code: "FORBIDDEN", message: "Inactive." });
-        },
-      }),
-    }),
+  const { client } = connect({
+    "sync.pull": () => {
+      throw new TRPCError({ code: "FORBIDDEN", message: "Inactive." });
+    },
   });
+  const session = expiringSession(true);
   const refused = await trpcTransport(client, session.refresh)
     .pull({ since: null, clientBuild })
     .catch((error: unknown) => error);
@@ -418,11 +583,15 @@ test("an account that may no longer use Caishen is not renewed", async () => {
 
 test("a server-only operation sent with an expired session token is renewed and sent once more", async () => {
   const attempts = { count: 0 };
-  const { client, stop } = connect({
-    "budget.resolveImport": signedOutUntil(attempts, 2),
+  const authorize = signedOutUntil(attempts, 2);
+  const { client } = connect({
+    "budget.resolveImport": () => {
+      authorize();
+      return { resolved: true, revision: 7, changeSet: null, rebased: false };
+    },
   });
   const session = expiringSession(true);
-  await serverOperation(
+  const result = await serverOperation(
     () =>
       client.budget.resolveImport.mutate({
         connectionId: "bank",
@@ -431,7 +600,12 @@ test("a server-only operation sent with an expired session token is renewed and 
       }),
     session.refresh,
   );
+  expect(result).toEqual({
+    resolved: true,
+    revision: 7,
+    changeSet: null,
+    rebased: false,
+  });
   expect(attempts.count).toBe(2);
   expect(session.refreshes).toBe(1);
-  stop();
 });

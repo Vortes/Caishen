@@ -2,7 +2,6 @@
 
 export type HistoryDirection = "undo" | "redo";
 
-/** Cmd+Z, Cmd+Shift+Z, and Ctrl+Y; null for any other key. */
 export function shortcutDirection(
   event: KeyboardEvent,
 ): HistoryDirection | null {

@@ -1,3 +1,4 @@
+import { isBankConnectionDisconnected } from "~/lib/bank-connection-lifecycle";
 import type { State } from "~/components/budget/types";
 
 type Connection = State["connections"][number];
@@ -19,7 +20,7 @@ export function connectionAttention(connection: Connection): {
   action: "reconnect" | "link-again" | "choose";
   detail: string;
 } | null {
-  if (connection.disconnectedAt) return null;
+  if (isBankConnectionDisconnected(connection)) return null;
   const bank = bankName(connection);
   switch (connection.status) {
     case "login_required":
@@ -64,4 +65,6 @@ export function connectionAttention(connection: Connection): {
 // Whether the connection has something for the user to fix. The Banks panel
 // and the sidebar's account rows both warn from this.
 export const needsAttention = (connection: Connection) =>
-  Boolean(connection.error) || connectionAttention(connection) !== null;
+  connection.error
+    ? !isBankConnectionDisconnected(connection)
+    : connectionAttention(connection) !== null;

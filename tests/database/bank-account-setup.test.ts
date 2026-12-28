@@ -5,21 +5,18 @@ import test, { type TestContext } from "node:test";
 
 import { PrismaClient } from "../../src/generated/prisma";
 import { createBook, isCounterparty } from "../../src/domain/engine";
-import { createDatabaseCaller as createCaller } from "./fixtures";
-import { ObservedRevision } from "../../src/server/api/trpc";
 import {
   applyTransactionSync,
   normalizePlaidTransaction,
 } from "../../src/server/integrations/transactions";
-import {
-  bankMappingsSchema,
-  bankSetupDate,
-} from "../../src/server/services/bank-account-setup";
+import { bankMappingsSchema } from "../../src/server/services/bank-account-setup";
 import { jsonValue } from "../../src/server/services/safety";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
 import {
   createBankConnection,
+  createDatabaseCaller as createCaller,
   createHousehold,
+  deleteWorkspaces,
   setConnectionImports,
 } from "./fixtures";
 import { withPeople } from "../../src/domain/people";
@@ -30,16 +27,13 @@ async function fixture(t: TestContext) {
   const users = [`setup-alice-${randomUUID()}`, `setup-bob-${randomUUID()}`];
   const [aliceId, bobId] = users as [string, string];
   const connectionId = `setup-connection-${randomUUID()}`;
-  const api = (userId: string) =>
-    createCaller({
-      revision: new ObservedRevision(),
-      db,
-      userId,
-      headers: new Headers(),
-    });
-  const alice = api(aliceId);
-  const bob = api(bobId);
-  const today = bankSetupDate("America/Los_Angeles");
+  const alice = createCaller({ db, userId: aliceId });
+  const bob = createCaller({ db, userId: bobId });
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: new Date("2026-10-18T05:00:00Z"),
+  });
+  const today = "2026-10-17";
   const month = today.slice(0, 7);
   const state = () => alice.budget.state({ month });
   const providerAccount = (
@@ -121,12 +115,7 @@ async function fixture(t: TestContext) {
     await db.bankConnection.deleteMany({
       where: { clerkUserId: { in: users } },
     });
-    const memberships = await db.workspaceMember.findMany({
-      where: { clerkUserId: { in: users } },
-    });
-    await db.workspace.deleteMany({
-      where: { id: { in: memberships.map((member) => member.workspaceId) } },
-    });
+    await deleteWorkspaces(db, users);
     await db.user.deleteMany({ where: { clerkUserId: { in: users } } });
     await db.$disconnect();
   });
@@ -177,11 +166,13 @@ void test("bank setup refuses another owner, incomplete or stale activity, confl
   });
   await assert.rejects(alice.budget.setupBankAccounts(request), {
     code: "PRECONDITION_FAILED",
+    message: /preparing account activity/,
   });
   imports.transactionStatus = "HISTORICAL_UPDATE_COMPLETE";
   await setConnectionImports(db, aliceId, connectionId, imports);
   await assert.rejects(alice.budget.setupBankAccounts(request), {
     code: "PRECONDITION_FAILED",
+    message: /matching balance and transaction history/,
   });
   imports.synchronizedAccountIds = ["checking", "card", "investment"];
   await setConnectionImports(db, aliceId, connectionId, imports);
@@ -193,6 +184,7 @@ void test("bank setup refuses another owner, incomplete or stale activity, confl
   });
   await assert.rejects(alice.budget.setupBankAccounts(request), {
     code: "PRECONDITION_FAILED",
+    message: /latest activity/,
   });
   await db.bankConnection.update({
     where: { id: connectionId },
@@ -368,6 +360,12 @@ void test("bank setup records Starting Balance adjustments on the link day and l
     },
   });
   const corrected = await state();
+  assert.equal(
+    corrected.view!.budget.transactions.find(
+      (transaction) => transaction.id === starting.id && !transaction.removed,
+    )?.amount,
+    120150,
+  );
   assert.deepEqual(
     bankMappingsSchema.parse(corrected.connections[0]!.accountMappings),
     mappings,
@@ -380,6 +378,34 @@ void test("bank setup records Starting Balance adjustments on the link day and l
     corrected.imports.some((record) => record.payee === "Pending today"),
     true,
   );
+});
+
+void test("the browser can omit opening snapshots without changing the bank inbox or the full overview", async (t) => {
+  const { alice, request, ready, state, today } = await fixture(t);
+  await ready();
+  const { accountIds } = await alice.budget.setupBankAccounts(request);
+  const browser = await alice.budget.overview({ omitOpeningSnapshots: true });
+  const full = await alice.budget.overview();
+  const connection = full.connections[0]!;
+  const mappings = bankMappingsSchema.parse(connection.accountMappings);
+  assert.equal(mappings.checking!.openingSnapshot!.postedImportIds.length, 1);
+  assert.deepEqual((await state()).connections, full.connections);
+  assert.deepEqual(
+    browser.imports.map((item) => item.payee),
+    ["Pending today"],
+  );
+  assert.deepEqual(browser, {
+    ...full,
+    connections: [
+      {
+        ...connection,
+        accountMappings: {
+          checking: { accountId: accountIds[0], startDate: today },
+          card: { accountId: accountIds[1], startDate: today },
+        },
+      },
+    ],
+  });
 });
 
 void test("changes to opening history require review without counting the old purchase twice", async (t) => {
@@ -466,12 +492,13 @@ void test("linking an existing account preserves its name and balance and reject
   } = await fixture(t);
   await ready();
   await alice.budget.setupBankAccounts(request);
+  const saved = await state();
   const mappings = bankMappingsSchema.parse(
-    (await state()).connections[0]!.accountMappings,
+    saved.connections[0]!.accountMappings,
   );
   await alice.budget.execute({
     clientId: "test",
-    baseRevision: (await state()).revision,
+    baseRevision: saved.revision,
     command: {
       type: "account.add",
       id: randomUUID(),
@@ -526,7 +553,7 @@ void test("linking an existing account preserves its name and balance and reject
         },
       ],
     }),
-    { code: "BAD_REQUEST" },
+    { code: "BAD_REQUEST", message: /already linked to a bank/ },
   );
   await assert.rejects(
     alice.budget.setupBankAccounts({
@@ -538,7 +565,7 @@ void test("linking an existing account preserves its name and balance and reject
         },
       ],
     }),
-    { code: "BAD_REQUEST" },
+    { code: "BAD_REQUEST", message: /same cash or credit type/ },
   );
   await assert.rejects(
     alice.budget.setupBankAccounts({

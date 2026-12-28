@@ -9,11 +9,28 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  checks:
+    name: ${{ matrix.suite }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: Lint and formatting
+            command: npm run lint && npm run format:check
+          - suite: Type check
+            command: npm run typecheck
+          - suite: Unit tests
+            command: npm run test:unit
+          - suite: Component tests 1/2
+            command: npm run test:components -- --shard=1/2
+          - suite: Component tests 2/2
+            command: npm run test:components -- --shard=2/2
+          - suite: Database tests
+            command: npm run test:db
     concurrency:
-      group: ci-check-${{ github.ref }}
+      group: ci-check-${{ github.ref }}-${{ matrix.suite }}
       cancel-in-progress: true
     env:
       SKIP_ENV_VALIDATION: "1"
@@ -27,45 +44,33 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx prisma generate
-      - name: Lint and type check
-        run: npm run check
-      - name: Check formatting
-        run: npm run format:check
-      - name: Unit and component tests
-        run: npm test
-      - name: Database tests
-        run: npm run test:db
+      - name: ${{ matrix.suite }}
+        run: ${{ matrix.command }}
 
-  e2e:
-    name: e2e (${{ matrix.suite }})
+  # Keep the original status name and fail it if any suite failed or was skipped.
+  check:
+    needs: checks
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.checks.result }}" = success
+
+  e2e-build:
     # The specs sign in through Clerk's development instance. A pull request
     # from a fork isn't given its secret key, so it runs without them.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      # Each runner takes a share of the specs at once. One failure doesn't
-      # stop the others: a run cut short leaves its test users behind in Clerk.
-      fail-fast: false
-      matrix:
-        include:
-          - suite: shell 1/3
-            args: --shard=1/3
-          - suite: shell 2/3
-            args: --shard=2/3
-          - suite: shell 3/3
-            args: --shard=3/3
-          - suite: bank
-            args: --config=playwright.bank-link.config.ts
-    # For the same reason, a run in progress finishes before the next starts.
+    timeout-minutes: 15
     concurrency:
-      group: ci-e2e-${{ github.ref }}-${{ matrix.suite }}
-      cancel-in-progress: false
-    env:
-      SKIP_ENV_VALIDATION: "1"
-      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
-      CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
+      group: ci-e2e-build-${{ github.ref }}
+      cancel-in-progress: true
+    outputs:
+      slot: ${{ steps.queue.outputs.slot }}
     steps:
+      # Alternate builds between two queues per suite, including on main.
+      # A rerun keeps its original run number and slot.
+      - id: queue
+        run: echo "slot=$((GITHUB_RUN_NUMBER % 2))" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -75,19 +80,87 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx prisma generate
-      - name: Install Chrome
-        run: npx playwright install --with-deps chrome
+      - name: Build the app once for all E2E runners
+        env:
+          NEXT_DIST_DIR: .next/cache/e2e-build
+          SKIP_ENV_VALIDATION: "1"
+          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
+        run: |
+          npm run build -- --no-lint
+          tar --exclude="$NEXT_DIST_DIR/cache" -cf "$RUNNER_TEMP/e2e-build.tar" "$NEXT_DIST_DIR"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-build
+          path: ${{ runner.temp }}/e2e-build.tar
+          if-no-files-found: error
+          compression-level: 1
+          overwrite: true
+          retention-days: 7
+
+  e2e:
+    name: e2e (${{ matrix.suite }})
+    needs: e2e-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      # Each runner takes a share of the specs at once. One failure doesn't
+      # stop the others: a run cut short leaves its test users behind in Clerk.
+      fail-fast: false
+      matrix:
+        # Only the full sign-up still renders the 3D invitation in software.
+        suite:
+          - shell 1/3
+          - shell 2/3
+          - shell 3/3
+          - invitation
+          - bank
+    # Five suites x two slots x one Playwright worker = at most ten workers
+    # across PRs and main. Keep every queued run and let cleanup finish.
+    concurrency:
+      group: ci-e2e-${{ matrix.suite }}-${{ needs.e2e-build.outputs.slot || '0' }}
+      queue: max
+    env:
+      SKIP_ENV_VALIDATION: "1"
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY }}
+      CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: e2e-build
+          path: ${{ runner.temp }}
+      - name: Restore the app built in this run
+        run: tar -xf "$RUNNER_TEMP/e2e-build.tar"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx prisma generate
+      # Check the Linux binary Playwright's Chrome channel uses. Starting a
+      # throwaway browser here held a shared slot for up to 16 extra seconds.
+      - name: Ensure Chrome is available
+        run: /opt/google/chrome/chrome --version || npx playwright install --with-deps chrome
       - name: E2E tests
         env:
+          CAISHEN_E2E_PREBUILT: "1"
           SUITE: ${{ matrix.suite }}
-          ARGS: ${{ matrix.args }}
         run: |
-          # Encrypts the fixture bank's tokens for this run only.
-          if [ "$SUITE" = bank ]; then
-            BANK_TOKEN_ENCRYPTION_KEY="$(openssl rand -hex 32)"
-            export BANK_TOKEN_ENCRYPTION_KEY
-          fi
-          npm run test:e2e -- "$ARGS"
+          invitation='shell-partner-invitation\.spec\.ts'
+          case "$SUITE" in
+            shell*) args=(--grep-invert="$invitation" --fully-parallel --shard="${SUITE##* }") ;;
+            invitation) args=(--grep="$invitation") ;;
+            bank)
+              args=(--config=playwright.bank-link.config.ts)
+              # Encrypts the fixture bank's tokens for this run only.
+              BANK_TOKEN_ENCRYPTION_KEY="$(openssl rand -hex 32)"
+              export BANK_TOKEN_ENCRYPTION_KEY
+              ;;
+            *) exit 1 ;;
+          esac
+          npm run test:e2e -- --workers=1 "${args[@]}"
       - name: Keep screenshots of failures
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

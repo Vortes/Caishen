@@ -31,13 +31,10 @@ export type TableSpec = {
   table: TableName;
   /** The database table (Prisma model) name. */
   model: string;
-  /**
-   * The columns whose values, in order, make the row id. "key" means the id
-   * is stored as is in a `key` column.
-   */
-  key: readonly string[] | "key";
+  /** The columns whose values, in order, make the row id. */
+  key: readonly string[];
   /** The column naming the partner whose browser alone holds the row. */
-  visibleTo?: "userId" | "viewerId";
+  visibleTo?: "userId";
   columns: readonly Column[];
 };
 
@@ -69,6 +66,41 @@ const json = (name: string, optional?: true): Column => ({
 const texts = (name: string): Column => ({ name, type: "texts" });
 const userId = text("userId");
 const sort = int("sort");
+
+const partnerEntryColumns: readonly Column[] = [
+  text("id"),
+  text("payerId"),
+  {
+    name: "sourceTransactionId",
+    field: "transactionId",
+    within: "source",
+    type: "text",
+  },
+  {
+    name: "sourceLineId",
+    field: "lineId",
+    within: "source",
+    type: "text",
+  },
+  {
+    name: "sourceHasPurposeCategory",
+    field: "hasPurposeCategory",
+    within: "source",
+    type: "bool",
+  },
+  {
+    name: "sourceOnSplitPurchase",
+    field: "onSplitPurchase",
+    within: "source",
+    type: "bool",
+  },
+  text("date"),
+  text("payee"),
+  text("memo", true),
+  text("status"),
+  cents("amount"),
+  cents("share"),
+];
 
 const specs: Record<TableName, Omit<TableSpec, "table">> = {
   member: {
@@ -328,38 +360,7 @@ const specs: Record<TableName, Omit<TableSpec, "table">> = {
     model: "PartnerEntry",
     key: ["id"],
     columns: [
-      text("id"),
-      text("payerId"),
-      {
-        name: "sourceTransactionId",
-        field: "transactionId",
-        within: "source",
-        type: "text",
-      },
-      {
-        name: "sourceLineId",
-        field: "lineId",
-        within: "source",
-        type: "text",
-      },
-      {
-        name: "sourceHasPurposeCategory",
-        field: "hasPurposeCategory",
-        within: "source",
-        type: "bool",
-      },
-      {
-        name: "sourceOnSplitPurchase",
-        field: "onSplitPurchase",
-        within: "source",
-        type: "bool",
-      },
-      text("date"),
-      text("payee"),
-      text("memo", true),
-      text("status"),
-      cents("amount"),
-      cents("share"),
+      ...partnerEntryColumns,
       bool("removed", true),
       json("history"),
       sort,
@@ -417,54 +418,20 @@ const specs: Record<TableName, Omit<TableSpec, "table">> = {
     columns: [
       userId,
       text("accountId"),
-      text("id"),
-      text("payerId"),
-      {
-        name: "sourceTransactionId",
-        field: "transactionId",
-        within: "source",
-        type: "text",
-      },
-      {
-        name: "sourceLineId",
-        field: "lineId",
-        within: "source",
-        type: "text",
-      },
-      {
-        name: "sourceHasPurposeCategory",
-        field: "hasPurposeCategory",
-        within: "source",
-        type: "bool",
-      },
-      {
-        name: "sourceOnSplitPurchase",
-        field: "onSplitPurchase",
-        within: "source",
-        type: "bool",
-      },
-      text("date"),
-      text("payee"),
-      text("memo", true),
-      text("status"),
-      cents("amount"),
-      cents("share"),
+      ...partnerEntryColumns,
       json("history"),
       sort,
     ],
   },
 };
 
-/** Every table's storage, parents before children. */
-export const tableSpecs: readonly TableSpec[] = tableNames.map((table) => ({
-  table,
-  ...specs[table],
-}));
-
 export const tableSpec = (table: TableName): TableSpec => ({
   table,
   ...specs[table],
 });
+
+/** Every table's storage, parents before children. */
+export const tableSpecs: readonly TableSpec[] = tableNames.map(tableSpec);
 
 export const postgresTypes: Record<ColumnType, string> = {
   text: "text",
@@ -477,11 +444,9 @@ export const postgresTypes: Record<ColumnType, string> = {
 
 /** The columns that identify a row within its household. */
 export function keyColumns(spec: TableSpec): Column[] {
-  return spec.key === "key"
-    ? [text("key")]
-    : spec.key.map((name) =>
-        spec.columns.find((column) => column.name === name)!,
-      );
+  return spec.key.map((name) =>
+    spec.columns.find((column) => column.name === name)!,
+  );
 }
 
 export class StoredRowError extends Error {
@@ -533,7 +498,6 @@ export function rowIdOf(
 
 /** A row's key columns, read from its id. */
 export function keyOf(spec: TableSpec, id: string): Record<string, unknown> {
-  if (spec.key === "key") return { key: id };
   const parts = rowKeyParts(id);
   const columns = keyColumns(spec);
   if (parts.length !== columns.length)
@@ -613,8 +577,7 @@ export function toColumns(
       throw new StoredRowError(spec, row.id, `${fieldOf(column)} is missing`);
     columns[column.name] = checkValue(spec, row.id, column, value);
   }
-  if (spec.key === "key") columns.key = row.id;
-  else if (rowIdOf(spec, columns) !== row.id)
+  if (rowIdOf(spec, columns) !== row.id)
     throw new StoredRowError(spec, row.id, "the id doesn't match its data");
   return columns;
 }
@@ -624,7 +587,7 @@ export function fromColumns(
   spec: TableSpec,
   stored: Record<string, unknown>,
 ): WireRow {
-  const id = spec.key === "key" ? String(stored.key) : rowIdOf(spec, stored);
+  const id = rowIdOf(spec, stored);
   const revision = stored.revision;
   if (!Number.isSafeInteger(revision) || typeof stored.deleted !== "boolean")
     throw new StoredRowError(spec, id, "the row's revision can't be read");

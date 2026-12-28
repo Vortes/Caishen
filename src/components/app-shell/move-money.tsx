@@ -1,13 +1,11 @@
 "use client";
 
+import { createContext, useContext, useState, type ReactElement } from "react";
 import {
-  createContext,
-  useContext,
-  useEffect,
-  useState,
-  type ReactElement,
-} from "react";
-import { readAmount, sameAmount } from "~/components/budget/amount";
+  readAmount,
+  sameAmount,
+  type AmountReading,
+} from "~/components/budget/amount";
 import { newId } from "~/components/budget/format";
 import type { Command } from "~/domain/engine";
 import { money, type Category } from "./model";
@@ -16,6 +14,7 @@ import { Button } from "~/components/ui/button";
 import { Field, FormError, FormFooter } from "~/components/ui/field";
 import { Popover } from "~/components/ui/popover";
 import { SearchList } from "~/components/ui/search-list";
+import { useHoldOpen } from "./use-hold-open";
 import { useShellData } from "./shell-data";
 import shell from "./shell.module.css";
 import styles from "./move-money.module.css";
@@ -46,17 +45,17 @@ export function useMoveMoney() {
 // Assign can be either side.
 export function MoveMoneyPopover({
   category,
-  align = "center",
+  align,
   children,
 }: {
   category: Category;
-  align?: "start" | "center" | "end";
+  align: "start" | "center" | "end";
   children: ReactElement;
 }) {
   const [open, setOpen] = useState(false);
   const cover = category.available < 0;
   const { holdOpen } = useMoveMoney();
-  useEffect(() => (open ? holdOpen() : undefined), [open, holdOpen]);
+  useHoldOpen(open, holdOpen);
   return (
     <Popover
       label={
@@ -81,7 +80,52 @@ export type Option = {
   name: string;
   group: string;
   available: number;
+  readyToAssign?: boolean;
 };
+
+export function moveOptions(
+  categories: Category[],
+  readyToAssign: number,
+): Option[] {
+  return [
+    {
+      id: READY_TO_ASSIGN,
+      name: "Ready to Assign",
+      group: "Inflow",
+      available: readyToAssign,
+      readyToAssign: true,
+    },
+    ...categories,
+  ];
+}
+
+export function moveAmount(text: string): AmountReading {
+  const reading = readAmount(text);
+  if (reading.ok && reading.cents <= 0)
+    return { ok: false, message: "Enter an amount above zero." };
+  return reading;
+}
+
+export function moveCommand(
+  from: Option,
+  to: Option,
+  month: string,
+  cents: number,
+): Command {
+  const id = newId();
+  if (from.readyToAssign)
+    return { type: "assign", id, categoryId: to.id, month, amount: cents };
+  if (to.readyToAssign)
+    return { type: "assign", id, categoryId: from.id, month, amount: -cents };
+  return {
+    type: "cover",
+    id,
+    fromCategoryId: from.id,
+    toCategoryId: to.id,
+    month,
+    amount: cents,
+  };
+}
 
 function MoveForm({
   category,
@@ -103,46 +147,30 @@ function MoveForm({
     field: "amount" | "other" | "form";
     message: string;
   } | null>(null);
-  const reading = readAmount(amount);
+  const reading = moveAmount(amount);
   const cents = reading.ok ? reading.cents : NaN;
 
   // Covering draws only from somewhere with money; moving can go anywhere.
-  const options: Option[] = [
-    {
-      id: READY_TO_ASSIGN,
-      name: "Ready to Assign",
-      group: "Inflow",
-      available: readyToAssign,
-    },
-    ...categories
-      .filter((item) => item.id !== category.id)
-      .map(({ id, name, group, available }) => ({
-        id,
-        name,
-        group,
-        available,
-      })),
-  ].filter((option) => !cover || option.available > 0);
+  const options = moveOptions(
+    categories.filter((item) => item.id !== category.id),
+    readyToAssign,
+  ).filter((option) => !cover || option.available > 0);
   const short = (option: Option) =>
     cover && cents > 0 && option.available < cents;
 
-  const submit = (to = other) => {
+  const submit = () => {
     if (!reading.ok) {
       setError({ field: "amount", message: reading.message });
-      return;
-    }
-    if (!(cents > 0)) {
-      setError({ field: "amount", message: "Enter an amount above zero." });
       return;
     }
     if (!cover && cents > category.available) {
       setError({
         field: "amount",
-        message: `${category.name} only has ${money(Math.max(0, category.available))} available.`,
+        message: `${category.name} only has ${money(category.available)} available.`,
       });
       return;
     }
-    const chosen = options.find((option) => option.id === to);
+    const chosen = options.find((option) => option.id === other);
     if (!chosen) {
       setError({
         field: "other",
@@ -159,33 +187,10 @@ function MoveForm({
       });
       return;
     }
-    // Ready to Assign on either side
-    // is an assignment, negative when money leaves the category; two
-    // categories are a cover from one to the other.
-    const id = newId();
-    const command: Command =
-      chosen.id === READY_TO_ASSIGN
-        ? {
-            type: "assign",
-            id,
-            categoryId: category.id,
-            month: month.key,
-            amount: cover ? cents : -cents,
-          }
-        : {
-            type: "cover",
-            id,
-            fromCategoryId: cover ? chosen.id : category.id,
-            toCategoryId: cover ? category.id : chosen.id,
-            month: month.key,
-            amount: cents,
-          };
-    const [fromName, toName] = cover
-      ? [chosen.name, category.name]
-      : [category.name, chosen.name];
+    const [from, to] = cover ? [chosen, category] : [category, chosen];
     const blocked = move(
-      command,
-      `Moved ${money(cents)} from ${fromName} to ${toName}`,
+      moveCommand(from, to, month.key, cents),
+      `Moved ${money(cents)} from ${from.name} to ${to.name}`,
     );
     if (blocked) setError({ field: "form", message: blocked });
     else onDone();

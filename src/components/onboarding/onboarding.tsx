@@ -1,12 +1,11 @@
 "use client";
 
-import { useAuth, useUser, useClerk } from "@clerk/nextjs";
+import { useAuth, useUser } from "@clerk/nextjs";
 import { useCallback, useEffect, useState } from "react";
 import { LandmarkIcon, PlusIcon } from "lucide-react";
 import {
   currentMonth,
   newId,
-  text,
   today,
   formatMoney,
 } from "~/components/budget/format";
@@ -19,12 +18,15 @@ import { Select } from "~/components/ui/select";
 import { TextInput } from "~/components/ui/text-input";
 import { api } from "~/trpc/react";
 import type { Command } from "~/domain/engine";
+import { directEntryAccounts } from "~/domain/register-entry";
+import { directBankOptions } from "~/components/banks/bank-account-setup";
+import { clearOnboarding, onboardingKeys } from "./storage";
 import {
   BankConnectionsProvider,
   BankDialog,
   useBankConnections,
 } from "~/components/app-shell/banks";
-import { deleteStoredBudgets } from "~/components/sync/indexed-db";
+import { useBudgetSignOut } from "~/components/sync/use-budget-sign-out";
 import { SHELL_PATH } from "~/components/workspace/routes";
 import { PartnerSettings } from "~/components/settings/people";
 import { ShellDataProvider } from "~/components/app-shell/shell-data";
@@ -32,7 +34,7 @@ import { toShellData } from "~/components/app-shell/model";
 import {
   GuidedOnboarding,
   type BudgetBasics,
-  type SetupStage,
+  setupSteps,
 } from "~/components/entry/guided-onboarding";
 import { EntryPage } from "~/components/entry/entry-page";
 import {
@@ -43,30 +45,26 @@ import { firstName } from "~/domain/invitation";
 import batch from "~/components/entry/entry.module.css";
 import styles from "~/components/entry/onboarding.module.css";
 
-const holdOpen = () => () => undefined;
-
-const stageKeyFor = (userId: string | null | undefined) =>
-  `caishen:onboarding:${userId ?? ""}`;
-
 /**
  * The invitation link this tab's unfinished setup came from, kept beside
  * the setup draft so reopening the link carries on with the setup. A closed
  * tab loses it, and the link opens the invitation again.
  */
 export function savedInvitation(userId: string) {
-  return window.sessionStorage.getItem(`${stageKeyFor(userId)}:invitation`);
+  return window.sessionStorage.getItem(onboardingKeys(userId).invitation);
 }
 
 // The invitation a newcomer signed, accepted in the step that creates their
 // budget.
-export type OnboardingInvitation = { token: string; id: string; from: string };
+type OnboardingInvitation = { token: string; id: string; from: string };
 
 export function Onboarding({
   invitation,
 }: { invitation?: OnboardingInvitation } = {}) {
   const { userId } = useAuth();
   const { user } = useUser();
-  const clerk = useClerk();
+  const [signOutError, setSignOutError] = useState<string>();
+  const signOut = useBudgetSignOut(setSignOutError);
   const [month, setMonth] = useState(currentMonth);
   const utils = api.useUtils();
   const state = api.budget.state.useQuery(
@@ -86,22 +84,14 @@ export function Onboarding({
     await refresh();
   };
   const banks = useBankConnections({
-    state: state.data ?? {
-      connections: [],
-      view: null,
-      services: [],
-    },
-    notify: (message) => setNotice(message),
-    holdOpen,
-    runOnServer: async (_id, send) => {
-      const current = await utils.client.budget.state.query({ month });
-      await send(current.revision);
-      await refresh();
-    },
+    ...directBankOptions(utils, month, state.data),
+    notify: setNotice,
   });
-  const stageKey = stageKeyFor(userId);
-  const draftKey = `${stageKey}:categories`;
-  const invitationKey = `${stageKey}:invitation`;
+  const {
+    stage: stageKey,
+    invitation: invitationKey,
+    categories: draftKey,
+  } = onboardingKeys(userId);
   useEffect(() => {
     if (invitation && userId)
       window.sessionStorage.setItem(invitationKey, invitation.token);
@@ -120,9 +110,7 @@ export function Onboarding({
   };
   const savedStage = () => {
     const value = window.sessionStorage.getItem(stageKey);
-    return ["categories", "accounts", "ready"].includes(value ?? "")
-      ? (value as SetupStage)
-      : undefined;
+    return setupSteps.find(({ key }) => key !== "basics" && key === value)?.key;
   };
   if (state.isPending)
     return (
@@ -152,35 +140,29 @@ export function Onboarding({
       </EntryPage>
     );
   const view = state.data.view;
-  const cashAccounts = (view?.accounts ?? []).filter((account) =>
-    ["cash", "credit", "tracking"].includes(account.kind),
-  );
+  const cashAccounts = directEntryAccounts(view?.accounts ?? []);
   const createBudget = async (input: BudgetBasics) => {
     const [firstName = "", ...rest] = input.yourName.split(/\s+/);
     if (user && input.yourName !== (user.fullName ?? ""))
       await user.update({ firstName, lastName: rest.join(" ") });
     const start = currentMonth(input.timezone);
-    const current = await utils.client.budget.state.query({ month: start });
-    // Accepting joins the sender's household, so it needs the budget made
-    // with it; the server makes it unless an earlier try already did.
-    if (invitation) {
+    // Accepting joins the sender's household even if an earlier try made the budget.
+    if (
+      invitation ||
+      !(await utils.client.budget.state.query({ month: start })).view
+    )
       await create.mutateAsync({
         name: input.name,
         timezone: input.timezone,
         emailEnabled: input.emailEnabled,
         month: start,
-        invitation: invitation.id,
+        ...(invitation && { invitation: invitation.id }),
       });
+    if (invitation) {
       window.sessionStorage.removeItem(invitationKey);
       // The link is spent; a reload carries on with the setup.
       window.history.replaceState(null, "", "/welcome");
-    } else if (!current.view)
-      await create.mutateAsync({
-        name: input.name,
-        timezone: input.timezone,
-        emailEnabled: input.emailEnabled,
-        month: start,
-      });
+    }
     window.sessionStorage.setItem(stageKey, "categories");
     setMonth(start);
     await refresh();
@@ -190,11 +172,8 @@ export function Onboarding({
       <GuidedOnboarding
         email={user?.primaryEmailAddress?.emailAddress}
         initialName={user?.fullName ?? ""}
-        onSignOut={() =>
-          void deleteStoredBudgets().finally(() =>
-            clerk.signOut({ redirectUrl: "/" }),
-          )
-        }
+        onSignOut={signOut}
+        signOutError={signOutError}
         initialDraft={savedDraft()}
         onDraftChange={(draft) =>
           window.sessionStorage.setItem(draftKey, JSON.stringify(draft))
@@ -222,9 +201,7 @@ export function Onboarding({
         }}
         readyToAssign={view?.readyToAssign ?? 0}
         onComplete={() => {
-          window.sessionStorage.removeItem(stageKey);
-          window.sessionStorage.removeItem(invitationKey);
-          window.sessionStorage.removeItem(draftKey);
+          clearOnboarding(userId);
           window.location.assign(`${SHELL_PATH}?assign=1`);
         }}
         accounts={
@@ -251,7 +228,7 @@ export function Onboarding({
   );
 }
 
-export function AccountsCard({
+function AccountsCard({
   banks,
   accounts,
   notice,
@@ -271,7 +248,7 @@ export function AccountsCard({
         <LandmarkIcon size={15} className={styles.connectIcon} aria-hidden />
         <div className={styles.bankHead}>
           <h2 className={styles.cardHeading}>Connect your bank</h2>
-          <p className={batch.fieldHint}>
+          <p>
             {banks.available
               ? "Caishen never sees your bank password."
               : "Bank connections aren’t set up yet. Add an account by hand."}
@@ -286,7 +263,7 @@ export function AccountsCard({
         </Button>
       </div>
       {(banks.connections.length > 0 || accounts.length > 0) && (
-        <ul className={styles.accountList} data-spaced>
+        <ul className={styles.accountList}>
           {banks.connections.map((connection) => (
             <li key={connection.id} className={styles.accountRow}>
               <span className={styles.accountName}>
@@ -350,47 +327,42 @@ function ManualAccount({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [operationId] = useState(newId);
-  const save = useCallback(
-    async (form: HTMLFormElement) => {
-      const fields = new FormData(form);
-      const reading = readAmount(balance);
-      if (!reading.ok) {
-        setBalanceError(reading.message);
-        setError(null);
-        return;
-      }
-      setBusy(true);
+  const save = useCallback(async () => {
+    const reading = readAmount(balance);
+    if (!reading.ok) {
+      setBalanceError(reading.message);
       setError(null);
-      try {
-        const kind = fields.get("kind") === "credit" ? "credit" : "cash";
-        await onSave({
-          type: "account.add",
-          id: operationId,
-          accountId: operationId,
-          name: text(fields, "name"),
-          kind,
-          openingBalance:
-            kind === "credit" ? -Math.abs(reading.cents) : reading.cents,
-          date: today(timezone),
-        });
-      } catch (caught) {
-        setError(
-          caught instanceof Error
-            ? caught.message
-            : "Couldn’t add this account. Try again.",
-        );
-      } finally {
-        setBusy(false);
-      }
-    },
-    [balance, onSave, operationId, timezone],
-  );
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const credit = kind === "credit";
+      await onSave({
+        type: "account.add",
+        id: operationId,
+        accountId: operationId,
+        name: name.trim(),
+        kind: credit ? "credit" : "cash",
+        openingBalance: credit ? -Math.abs(reading.cents) : reading.cents,
+        date: today(timezone),
+      });
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Couldn’t add this account. Try again.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }, [balance, kind, name, onSave, operationId, timezone]);
   return (
     <form
       className={styles.manual}
       onSubmit={(event) => {
         event.preventDefault();
-        void save(event.currentTarget);
+        void save();
       }}
     >
       <div className={styles.manualFields}>
@@ -426,9 +398,7 @@ function ManualAccount({
           />
         </Field>
       </div>
-      <p className={batch.fieldHint}>
-        For a credit card, enter the amount you owe.
-      </p>
+      <p>For a credit card, enter the amount you owe.</p>
       {error && (
         <p className={batch.error} role="alert">
           {error}

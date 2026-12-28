@@ -11,6 +11,7 @@ import type { PartnerEntry } from "./partner-ledger";
 import type { PartnerRequest, PartnerSettlement } from "./partner-settlements";
 import {
   accountRow,
+  assignmentKey,
   assignmentRow,
   categoryRows,
   diffRows,
@@ -28,6 +29,27 @@ import {
   type WireRow,
 } from "./rows";
 import { isPersonalLedger, type AccountingState } from "./shared-ledger";
+
+/**
+ * The command copies the long collections but shares their records with
+ * the original ledger until it needs to write them. `owned` holds the records
+ * copied for this run. Assignments are always fetched by key, so the tracker
+ * copies them on first access. For a shared record a command may already
+ * hold, it names it in `missing` and throws SharedRecord. The command runs
+ * again with that record copied before it starts. A record is never
+ * written while the earlier ledger still holds it, whatever references the
+ * command kept.
+ */
+export type Ownership = { owned: Set<object>; missing: SharedRecordRef[] };
+
+export type SharedRecordRef =
+  | { collection: "transaction"; userId: string; id: string }
+  | { collection: "partnerEntry" | "partnerSettlement"; id: string }
+  // A record the tracker can't name: the whole ledger is copied instead.
+  | { collection: "all" };
+
+/** Thrown when a command reaches for a record it shares; see Ownership. */
+export class SharedRecord extends Error {}
 
 /**
  * Records what a command changes (ADR 0006). The engine obtains every entity
@@ -51,7 +73,32 @@ export class Changes {
     { budget: Budget; id: string; before?: Transaction }
   >();
 
-  constructor(private readonly state: AccountingState) {}
+  constructor(
+    private readonly state: AccountingState,
+    // Absent when the command owns every record: the ledger was copied whole.
+    private readonly ownership?: Ownership,
+  ) {}
+
+  // Checked the first time a part is touched, before the command writes it.
+  private own(
+    key: string,
+    held: object | undefined,
+    passed: object | undefined,
+    ref: SharedRecordRef,
+  ): void {
+    const ownership = this.ownership;
+    if (!ownership || this.parts.has(key)) return;
+    if (held && !ownership.owned.has(held)) {
+      ownership.missing.push(ref);
+      throw new SharedRecord();
+    }
+    // A record other than the one stored under its id: copy everything
+    // unless the command made it itself.
+    if (held && passed && passed !== held && !ownership.owned.has(passed)) {
+      ownership.missing.push({ collection: "all" });
+      throw new SharedRecord();
+    }
+  }
 
   private touch(key: string, rows: () => WireRow[]): void {
     if (this.parts.has(key)) return;
@@ -150,24 +197,33 @@ export class Changes {
     categoryId: string,
     month: string,
   ): Assignment | undefined {
-    const key = `${month}:${categoryId}`;
-    const find = () =>
-      this.position(
-        budget.assignments,
-        key,
-        (assignment) => `${assignment.month}:${assignment.categoryId}`,
-      );
+    const key = assignmentKey({ month, categoryId });
+    const find = () => this.position(budget.assignments, key, assignmentKey);
+    const index = find();
+    const held = budget.assignments[index];
+    if (held && this.ownership && !this.ownership.owned.has(held)) {
+      const copy = structuredClone(held);
+      this.ownership.owned.add(copy);
+      budget.assignments[index] = copy;
+    }
     this.touch(`assignment ${budget.userId} ${key}`, () => {
       const index = find();
       return index < 0
         ? []
         : [assignmentRow(budget.userId, budget.assignments[index]!, index)];
     });
-    return budget.assignments[find()];
+    return budget.assignments[index];
   }
 
   addAssignment(budget: Budget, assignment: Assignment): void {
     this.assignment(budget, assignment.categoryId, assignment.month);
+    // An append leaves every earlier position intact. Keep the index for
+    // the next category in the batch, preserving the first match.
+    const positions = this.positions.get(budget.assignments);
+    const key = assignmentKey(assignment);
+    if (positions && !positions.has(key))
+      positions.set(key, budget.assignments.length);
+    this.ownership?.owned.add(assignment);
     budget.assignments.push(assignment);
   }
 
@@ -187,14 +243,23 @@ export class Changes {
 
   /** A transaction with its shares and history. */
   transaction(budget: Budget, transaction: Transaction): Transaction {
-    this.touchTransaction(budget, transaction.id);
+    this.touchTransaction(budget, transaction.id, transaction);
     return transaction;
   }
 
-  private touchTransaction(budget: Budget, id: string): void {
+  private touchTransaction(
+    budget: Budget,
+    id: string,
+    passed?: Transaction,
+  ): void {
     const key = `${budget.userId} ${id}`;
     if (!this.edited.has(key)) {
       const index = this.position(budget.transactions, id, (item) => item.id);
+      this.own(`transaction ${key}`, budget.transactions[index], passed, {
+        collection: "transaction",
+        userId: budget.userId,
+        id,
+      });
       this.edited.set(key, {
         budget,
         id,
@@ -260,6 +325,12 @@ export class Changes {
 
   /** A partner ledger entry, which both partners' browsers hold. */
   partnerEntry(entry: PartnerEntry): PartnerEntry {
+    this.own(
+      `partner entry ${entry.id}`,
+      this.state.partnerEntries?.find((item) => item.id === entry.id),
+      entry,
+      { collection: "partnerEntry", id: entry.id },
+    );
     this.item(
       `partner entry ${entry.id}`,
       () => this.state.partnerEntries ?? [],
@@ -276,6 +347,12 @@ export class Changes {
 
   /** A settlement between the partners, which both browsers hold. */
   partnerSettlement(settlement: PartnerSettlement): PartnerSettlement {
+    this.own(
+      `partner settlement ${settlement.id}`,
+      this.state.partnerSettlements?.find((item) => item.id === settlement.id),
+      settlement,
+      { collection: "partnerSettlement", id: settlement.id },
+    );
     this.item(
       `partner settlement ${settlement.id}`,
       () => this.state.partnerSettlements ?? [],

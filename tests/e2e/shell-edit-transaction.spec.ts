@@ -1,4 +1,4 @@
-import { expect, test, shellPath } from "./shell-fixture";
+import { expect, test } from "./shell-fixture";
 import {
   reloadBudget,
   accountBalance,
@@ -13,11 +13,9 @@ test("editing a purchase corrects the same saved transaction without duplication
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     purchase: { payee: "Original market", amount: 2_500 },
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await openRegister(page, budget.account);
   const original = transactionRow(page, "Original market");
   await expect(original).toHaveAttribute(

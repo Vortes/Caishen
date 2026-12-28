@@ -16,20 +16,19 @@ void test("scheduler rejects absent configuration and invalid credentials", () =
   process.env.CRON_SECRET = "s".repeat(40);
   assert.throws(() => requireCronAuthorization(null));
   assert.throws(() => requireCronAuthorization("Bearer wrong"));
+  assert.throws(() => requireCronAuthorization("Bearer " + "x".repeat(40)));
   assert.doesNotThrow(() =>
     requireCronAuthorization("Bearer " + "s".repeat(40)),
   );
   delete process.env.CRON_SECRET;
 });
 void test("audit command hashes distinguish changed payloads", () => {
-  assert.equal(
-    commandHash({ id: "same", amount: 1 }),
-    commandHash({ id: "same", amount: 1 }),
-  );
-  assert.notEqual(
-    commandHash({ id: "same", amount: 1 }),
-    commandHash({ id: "same", amount: 2 }),
-  );
+  const saved =
+    "e5a0081bd20e12b6de8aa840866c2d1ae42d7e1e6a50fd7867c3376e50693683";
+  const original = { id: "same", amount: 1 };
+  assert.equal(commandHash(original), saved);
+  assert.notEqual(commandHash({ ...original, amount: 2 }), saved);
+  assert.equal(commandHash(original), saved);
 });
 
 void test("database failures never expose Prisma invocations or budget data", () => {

@@ -18,11 +18,15 @@ export function isDevelopmentSeedBank(connection: {
   id: string;
   encryptedToken: string;
 }) {
+  const workspaceId = /^(dev-seed-v1-[a-f0-9]{24}):bank:/.exec(
+    connection.id,
+  )?.[1];
   return (
     process.env.NODE_ENV !== "production" &&
     process.env.VERCEL_ENV !== "production" &&
-    /^dev-seed-v1-[a-f0-9]{24}:bank:[0-5]$/.test(connection.id) &&
-    connection.encryptedToken === developmentSeedBankCredential
+    connection.encryptedToken === developmentSeedBankCredential &&
+    !!workspaceId &&
+    developmentSeedConnectionIds(workspaceId).includes(connection.id)
   );
 }
 
@@ -32,8 +36,13 @@ const institutions = [
   { name: "American Express", accounts: ["amex"] },
 ] as const;
 
+const connectionIdFor = (workspaceId: string, index: number) =>
+  `${workspaceId}:bank:${index}`;
+
 export const developmentSeedConnectionIds = (workspaceId: string) =>
-  Array.from({ length: 6 }, (_, index) => `${workspaceId}:bank:${index}`);
+  Array.from({ length: 2 * institutions.length }, (_, index) =>
+    connectionIdFor(workspaceId, index),
+  );
 
 function storedImport(
   connectionId: string,
@@ -55,12 +64,16 @@ export function buildDevelopmentSeedBanks(
   seed: DevelopmentSeed,
   workspaceId: string,
 ) {
+  if (seed.scenario === "simple") return [];
   const at = new Date(`${seed.asOf}T20:00:00.000Z`);
   return Object.values(seed.book.budgets).flatMap((budget) => {
     const person = budget.userId === seed.userId ? 0 : 1;
     const view = projectBook(seed.book, budget.userId, seed.month);
     return institutions.map((institution, index) => {
-      const connectionId = `${workspaceId}:bank:${person * 3 + index}`;
+      const connectionId = connectionIdFor(
+        workspaceId,
+        person * institutions.length + index,
+      );
       const imports: ImportRowState = {
         records: [],
         resolved: {},

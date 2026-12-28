@@ -2,7 +2,11 @@
 
 import { useReverification, useUser } from "@clerk/nextjs";
 import { isClerkAPIResponseError } from "@clerk/nextjs/errors";
-import type { EmailAddressResource, UserResource } from "@clerk/nextjs/types";
+import type {
+  EmailAddressResource,
+  ExternalAccountResource,
+  UserResource,
+} from "@clerk/nextjs/types";
 import { useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
@@ -14,6 +18,7 @@ import {
 } from "~/components/ui/settings";
 import { TextInput } from "~/components/ui/text-input";
 import { deleteStoredBudgets } from "~/components/sync/indexed-db";
+import { clearOnboarding } from "~/components/onboarding/storage";
 import { useShellData } from "~/components/app-shell/shell-data";
 import batch from "./entry.module.css";
 import styles from "./settings.module.css";
@@ -66,6 +71,14 @@ function EmailRow({ user }: { user: UserResource }) {
   const makePrimary = useReverification((primaryEmailAddressId: string) =>
     user.update({ primaryEmailAddressId }),
   );
+  const close = () => {
+    setOpen(false);
+    setAddress(null);
+    setCode("");
+    setError(null);
+    setDraftError(null);
+    setCodeError(null);
+  };
   const send = async () => {
     setBusy(true);
     setError(null);
@@ -82,19 +95,16 @@ function EmailRow({ user }: { user: UserResource }) {
       setBusy(false);
     }
   };
-  const verify = async () => {
-    if (!address) return;
+  const verify = async (pending: EmailAddressResource) => {
     setBusy(true);
     setError(null);
     try {
-      const verified = await address.attemptVerification({ code });
+      const verified = await pending.attemptVerification({ code });
       if (verified.verification.status !== "verified")
         throw new Error("That code wasn’t accepted. Check it and try again.");
       await makePrimary(verified.id);
       await user.reload();
-      setOpen(false);
-      setAddress(null);
-      setCode("");
+      close();
       setDraft("");
     } catch (caught) {
       setError(message(caught));
@@ -116,7 +126,7 @@ function EmailRow({ user }: { user: UserResource }) {
               if (address) {
                 const problem = code.trim() ? null : "Enter the code.";
                 setCodeError(problem);
-                if (!problem) void verify();
+                if (!problem) void verify(address);
               } else {
                 const problem = draft.trim()
                   ? null
@@ -169,16 +179,7 @@ function EmailRow({ user }: { user: UserResource }) {
             )}
             {error && <FormError>{error}</FormError>}
             <div className={batch.actions} data-end>
-              <Button
-                disabled={busy}
-                onClick={() => {
-                  setOpen(false);
-                  setAddress(null);
-                  setError(null);
-                  setDraftError(null);
-                  setCodeError(null);
-                }}
-              >
+              <Button disabled={busy} onClick={close}>
                 Cancel
               </Button>
               <Button variant="primary" type="submit" disabled={busy}>
@@ -211,6 +212,7 @@ function PasswordRow({ user }: { user: UserResource }) {
     setOpen(false);
     setCurrent("");
     setPassword("");
+    setError(null);
     setCurrentError(null);
     setPasswordError(null);
   };
@@ -284,7 +286,6 @@ function PasswordRow({ user }: { user: UserResource }) {
                     value={current}
                     onChange={(value) => {
                       setCurrent(value);
-                      // Once wrong, it's checked as they fix it.
                       if (currentError) setCurrentError(checkCurrent(value));
                     }}
                   />
@@ -343,7 +344,9 @@ function ConnectedAccounts({ user }: { user: UserResource }) {
   const google = user.externalAccounts.find(
     (account) => account.provider === "google",
   );
-  const remove = useReverification(() => google!.destroy());
+  const remove = useReverification((account: ExternalAccountResource) =>
+    account.destroy(),
+  );
   const connect = useReverification(() =>
     user.createExternalAccount({
       strategy: "oauth_google",
@@ -379,7 +382,7 @@ function ConnectedAccounts({ user }: { user: UserResource }) {
           setError(null);
           try {
             if (google) {
-              await remove();
+              await remove(google);
               await user.reload();
             } else {
               const account = await connect();
@@ -408,6 +411,7 @@ function DeleteAccount({ user }: { user: UserResource }) {
   const [error, setError] = useState<string | null>(null);
   const remove = useReverification(() => user.delete());
   const email = user.primaryEmailAddress?.emailAddress;
+  const emailMatches = typed.trim().toLowerCase() === email?.toLowerCase();
   return (
     <SettingsSection aria-label="Delete account">
       <SettingRow
@@ -419,20 +423,33 @@ function DeleteAccount({ user }: { user: UserResource }) {
               className={styles.inlineForm}
               onSubmit={async (event) => {
                 event.preventDefault();
-                if (typed.trim().toLowerCase() !== email?.toLowerCase()) return;
+                if (!emailMatches) return;
                 setBusy(true);
                 setError(null);
                 try {
                   await remove();
-                  await deleteStoredBudgets({ userId: user.id });
-                  window.sessionStorage.removeItem(
-                    `caishen:onboarding:${user.id}`,
-                  );
-                  window.location.assign("/");
                 } catch (caught) {
                   setError(message(caught));
                   setBusy(false);
+                  return;
                 }
+                try {
+                  clearOnboarding(user.id);
+                } catch (error) {
+                  console.error(
+                    "Account deleted, but onboarding data couldn’t be cleared",
+                    error,
+                  );
+                }
+                try {
+                  await deleteStoredBudgets({ userId: user.id });
+                } catch (error) {
+                  console.error(
+                    "Account deleted, but local budgets couldn’t be cleared",
+                    error,
+                  );
+                }
+                window.location.assign("/");
               }}
             >
               <ul className={styles.consequences}>
@@ -459,6 +476,7 @@ function DeleteAccount({ user }: { user: UserResource }) {
                   onClick={() => {
                     setOpen(false);
                     setTyped("");
+                    setError(null);
                   }}
                 >
                   Cancel
@@ -466,9 +484,7 @@ function DeleteAccount({ user }: { user: UserResource }) {
                 <Button
                   variant="danger"
                   type="submit"
-                  disabled={
-                    busy || typed.trim().toLowerCase() !== email?.toLowerCase()
-                  }
+                  disabled={busy || !emailMatches}
                 >
                   {busy ? "Deleting…" : "Delete account permanently"}
                 </Button>

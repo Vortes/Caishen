@@ -4,7 +4,6 @@ import { UsersIcon } from "lucide-react";
 import { useState, type ReactElement, type ReactNode } from "react";
 import { readAmount, sameAmount } from "~/components/budget/amount";
 import { AmountInput } from "~/components/ui/amount-input";
-import { PopoverSteps } from "./popover-steps";
 import { Popover } from "~/components/ui/popover";
 import {
   SearchListChoiceEditor,
@@ -18,16 +17,6 @@ import { money } from "./model";
 import { usePeople } from "./people";
 import styles from "./share.module.css";
 
-// Who a line's cost is for: nobody else, or one person, for half of it,
-// all of it, or an amount. Every person is picked the same way.
-
-// Who a share can be with, and the name each share goes by.
-export function useShareParties() {
-  const { view, people, partner, nameOf, addPerson } = usePeople();
-  const who = (share: CounterpartyShare) => nameOf(share.accountId);
-  return { view, people, partner, who, addPerson };
-}
-
 // Which of the three ways a share stands at, if there is one.
 function basisOf(
   share: CounterpartyShare | null | undefined,
@@ -38,24 +27,12 @@ function basisOf(
     : null;
 }
 
-export { keepShare } from "~/components/transactions/transaction-share";
-
-export function ShareLabel({
-  share,
-  name,
-}: {
-  share?: CounterpartyShare | null;
-  // Who it's with, when that isn't the share's own person: several
-  // people's shares on one split.
-  name?: string;
-}) {
-  const { who } = useShareParties();
-  if (!share?.amount) return null;
+export function ShareLabel({ amount, name }: { amount: number; name: string }) {
   return (
     <>
       <UsersIcon size={12} aria-hidden className={styles.shareIcon} />
-      <span className={styles.shareWho}>{name ?? who(share)}</span>
-      <span className={styles.shareAmount}>{money(share.amount)}</span>
+      <span className={styles.shareWho}>{name}</span>
+      <span className={styles.shareAmount}>{money(amount)}</span>
     </>
   );
 }
@@ -128,10 +105,6 @@ const CHOICE_NAME: Record<ShareBasis, string> = {
   fixed: "a custom amount",
 };
 
-// People down by name, searched by typing, and on the highlighted one the
-// ways to share: half, all, or a custom amount typed in place. A typed name
-// nobody has is a New row, and the person is added only once a share
-// applies. Not shared, under the people, clears a share there is.
 export function ShareChoices({
   confirmation,
   amounts,
@@ -156,7 +129,7 @@ export function ShareChoices({
     basis: ShareBasis,
   ) => string | null;
 }) {
-  const { people, partner, addPerson } = useShareParties();
+  const { people, partner, addPerson } = usePeople();
   const amount = Math.min(...amounts);
   const multiple = amounts.length > 1;
   const half = halfOf(amount);
@@ -196,8 +169,7 @@ export function ShareChoices({
   const holds = (row: SearchListRow) =>
     row.kind === "option" && row.option.value === holder;
 
-  if (confirmation)
-    return <PopoverSteps step="confirmation">{confirmation}</PopoverSteps>;
+  if (confirmation) return <div>{confirmation}</div>;
   return (
     // The keys typed here stay out of the register around the popover.
     <div
@@ -264,12 +236,12 @@ export function ShareChoices({
 
 // A share typed in a field, in cents, or why it can't be one. A line with
 // no amount yet takes the share as its amount, so nothing caps it.
-function readShare(text: string, most: number) {
+export function readShare(text: string, most?: number) {
   const reading = readAmount(text);
   if (!reading.ok) return reading;
   if (reading.cents < 0)
     return { ok: false as const, message: "Enter an amount, like 24.50." };
-  if (most > 0 && reading.cents > most)
+  if (most !== undefined && reading.cents > most)
     return {
       ok: false as const,
       message: `A share can be at most ${money(most)}.`,
@@ -300,7 +272,7 @@ function CustomShare({
       submitLabel={`Share with ${name}`}
       error={error || undefined}
       onSubmit={() => {
-        const reading = readShare(text, amount);
+        const reading = readShare(text, amount > 0 ? amount : undefined);
         setError(reading.ok ? (onApply(reading.cents) ?? "") : reading.message);
       }}
     >

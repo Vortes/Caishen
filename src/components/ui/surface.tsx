@@ -21,7 +21,14 @@ export const SURFACE_COLLISION_PADDING = 12;
 const PortalContainer = createContext<HTMLElement | null>(null);
 
 type InputMethod = "keyboard" | "pointer";
-const InputMethodContext = createContext<{ current: InputMethod } | null>(null);
+type InputOrigin = { motion: InputMethod; focus: InputMethod };
+const InputMethodContext = createContext<{ current: InputOrigin } | null>(null);
+
+export function useInputMethod() {
+  const input = useContext(InputMethodContext);
+  if (!input) throw new Error("Surfaces need a SurfaceProvider.");
+  return input;
+}
 
 // The one provider at a screen's root: where surfaces portal to, and the
 // input method that decides whether they animate.
@@ -32,13 +39,16 @@ export function SurfaceProvider({
   container: HTMLElement | null;
   children: ReactNode;
 }) {
-  const input = useRef<InputMethod>("keyboard");
+  const input = useRef<InputOrigin>({ motion: "keyboard", focus: "keyboard" });
   useEffect(() => {
-    const pointer = () => {
-      input.current = "pointer";
+    const pointer = (event: PointerEvent) => {
+      input.current.motion = "pointer";
+      // Moving the pointer alone doesn't change how focus arrived.
+      if (event.type === "pointerdown") input.current.focus = "pointer";
     };
     const keyboard = () => {
-      input.current = "keyboard";
+      input.current.motion = "keyboard";
+      input.current.focus = "keyboard";
     };
     document.addEventListener("pointerdown", pointer, true);
     document.addEventListener("pointermove", pointer, true);
@@ -86,18 +96,17 @@ export function useSurfaceMotion(
   open: boolean,
   frequency: SurfaceMotion = "frequent",
 ) {
-  const input = useContext(InputMethodContext);
-  if (!input) throw new Error("Surfaces need a SurfaceProvider.");
+  const input = useInputMethod();
   const [opening, setOpening] = useState(() => ({
     open,
-    instant: input.current === "keyboard",
+    instant: input.current.motion === "keyboard",
   }));
   // Capture the opening input, so typing inside a form does not cancel its
   // entrance or change its exit. A reopening during exit captures it again.
   if (opening.open !== open) {
     setOpening({
       open,
-      instant: open ? input.current === "keyboard" : opening.instant,
+      instant: open ? input.current.motion === "keyboard" : opening.instant,
     });
   }
   return {

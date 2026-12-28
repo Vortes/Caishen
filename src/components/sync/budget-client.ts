@@ -1,4 +1,5 @@
 import type { Command } from "~/domain/engine";
+import type { BudgetStartup } from "./startup";
 import { BudgetStore, type RunOptions, type RunResult } from "./budget-store";
 import { Outbox } from "./outbox";
 import { openPersistence } from "./indexed-db";
@@ -11,15 +12,14 @@ import type { ExecuteResult, SyncTransport } from "./transport";
 // One tab's budget sync: the store, the outbox that sends its commands, the
 // controller that pulls rows, and the storage that keeps confirmed rows.
 
-export type BudgetClientOptions = {
+type BudgetClientOptions = {
   userId: string;
   transport: SyncTransport;
   /** The running app's build, which the server checks on every pull. */
   clientBuild: string;
+  startup?: BudgetStartup;
   persistence?: Persistence | Promise<Persistence>;
-  signal?: RevisionSignal;
   clientId?: string;
-  now?: () => Date;
   newId?: () => string;
 };
 
@@ -48,7 +48,7 @@ export type BudgetClient = {
 
 export function createBudgetClient(options: BudgetClientOptions): BudgetClient {
   const store = new BudgetStore(options);
-  const signal = options.signal ?? new RevisionSignal();
+  const signal = new RevisionSignal();
   const persistence = Promise.resolve(
     options.persistence ?? new MemoryPersistence(),
   );
@@ -91,9 +91,19 @@ export function createBudgetClient(options: BudgetClientOptions): BudgetClient {
   });
 
   const ready = (async () => {
-    const stored = await persistence
-      .then((storage) => storage.load())
-      .catch(() => null);
+    const startup = options.startup;
+    const matching = startup?.userId === options.userId ? startup : undefined;
+    const early = matching?.stored;
+    const current = matching?.current;
+    if (startup) {
+      delete startup.stored;
+      delete startup.current;
+    }
+    const stored =
+      current ??
+      (await (early ?? persistence.then((storage) => storage.load())).catch(
+        () => null,
+      ));
     if (stored) store.hydrate(stored.revision, stored.rows);
     await controller.request();
     void sender.flush();
@@ -121,7 +131,7 @@ export function createBudgetClient(options: BudgetClientOptions): BudgetClient {
       const result = store.redo(onSettled);
       return result && started(result);
     },
-    refresh: () => controller.retryNow(),
+    refresh: () => controller.request(),
     retrySaving: () => sender.retryNow(),
     idle: async () => {
       await ready;
@@ -150,21 +160,19 @@ export function createBudgetClient(options: BudgetClientOptions): BudgetClient {
  * whenever the page regains focus or the network.
  */
 export function openBudgetClient(
-  options: Omit<BudgetClientOptions, "persistence" | "signal">,
+  options: Omit<BudgetClientOptions, "persistence">,
 ): BudgetClient {
-  const signal = new RevisionSignal();
   const client = createBudgetClient({
     ...options,
-    signal,
-    persistence: openPersistence(options.userId, options.clientBuild),
+    persistence: openPersistence(options.userId),
   });
   const disconnect = [
-    watchFocusAndOnline(signal),
+    watchFocusAndOnline(client.signal),
     typeof BroadcastChannel === "undefined"
       ? () => undefined
       : connectTabs(
           client.store,
-          signal,
+          client.signal,
           new BroadcastChannel(tabChannelName(options.userId)),
         ),
   ];

@@ -1,8 +1,11 @@
-import { describe, expect, test, vi } from "vitest";
-import { createBudgetClient } from "~/components/sync/budget-client";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
+import {
+  createBudgetClient,
+  openBudgetClient,
+} from "~/components/sync/budget-client";
 import type { BudgetStore, Notice } from "~/components/sync/budget-store";
 import { applyChangeSet, rowsIn, toRowSet } from "~/domain/change-sets";
-import { executeWithChanges, projectBook, type Command } from "~/domain/engine";
+import { executeWithChanges, projectBook } from "~/domain/engine";
 import {
   bookToRows,
   rowsToPersonalLedger,
@@ -13,9 +16,14 @@ import { buildCommandCorpus } from "../../domain/fixtures/command-corpus";
 import { SyncError } from "~/components/sync/transport";
 import { clientBuild } from "~/components/sync/trpc-transport";
 import { CLIENT_FORMAT } from "~/domain/client-format";
-import { FakeConnection, FakeServer, household } from "./fake-server";
-
-const month = "2026-10";
+import {
+  assign,
+  FakeConnection,
+  FakeServer,
+  household,
+  month,
+  serverMonth,
+} from "./fake-server";
 
 function setup() {
   const server = new FakeServer(household());
@@ -33,14 +41,6 @@ function setup() {
   return { server, connection, client, store: client.store, notices };
 }
 
-const assign = (id: string, categoryId: string, amount: number): Command => ({
-  type: "assign",
-  id,
-  categoryId,
-  month,
-  amount,
-});
-
 // The microtask that publishes the store's changes.
 const published = () => Promise.resolve();
 
@@ -49,13 +49,32 @@ function assigned(store: BudgetStore, categoryId: string) {
     .assigned;
 }
 
-/** What the server holds, as Alex's browser should show it. */
-function serverMonth(server: FakeServer) {
-  const ledger = rowsToPersonalLedger(rowsIn(server.rows), "alex");
-  return projectBook(ledger, "alex", month, month);
-}
-
 describe("BudgetStore", () => {
+  test("refreshing an unchanged budget keeps the pending plan without publishing it again", async () => {
+    const { client, store, connection } = setup();
+    await client.ready;
+    connection.holding = true;
+    client.run(assign("a1", "food", 1_000), { summary: "Assigned" });
+    await published();
+    const shown = store.getSnapshot();
+    const plan = store.month(month);
+    const publishes = vi.fn();
+    store.subscribe(publishes);
+
+    store.applyPull({
+      revision: 0,
+      rows: [],
+      reset: false,
+      confirmedOperationIds: [],
+    });
+    await published();
+    expect(publishes).not.toHaveBeenCalled();
+    expect(store.getSnapshot()).toBe(shown);
+    expect(store.month(month)).toBe(plan);
+    connection.releaseAll();
+    await client.idle();
+  });
+
   test("shows a command at once and keeps the same budget when the server confirms it", async () => {
     const { client, store, server, connection } = setup();
     await client.ready;
@@ -222,17 +241,53 @@ describe("BudgetStore", () => {
         "alex",
         assign(`other-${index}`, category, 1_000 * (index + 1)),
       );
-    const ledgers: unknown[] = [];
-    store.subscribe(() => ledgers.push(store.getSnapshot().ledger));
-    const before = store.getSnapshot().ledger;
+    const published = vi.fn(() => store.getSnapshot());
+    store.subscribe(published);
     client.signal.emit();
     await client.idle();
-    const changed = ledgers.filter((ledger, index) =>
-      index === 0 ? ledger !== before : ledger !== ledgers[index - 1],
-    );
-    expect(changed).toHaveLength(1);
-    expect(store.getSnapshot()).toMatchObject({ revision: 3 });
+    expect(published).toHaveBeenCalledTimes(1);
+    expect(published).toHaveReturnedWith(store.getSnapshot());
+    expect(store.getSnapshot()).toMatchObject({ status: "ready", revision: 3 });
     expect(store.month(month)).toEqual(serverMonth(server));
+  });
+
+  test("skips catch-up only when every cursor page confirms the revision", async () => {
+    async function pullsFrom(version: "old" | "mixed" | "current") {
+      const server = new FakeServer(household());
+      server.pageSize = 4;
+      const connection = new FakeConnection(server, "alex");
+      const client = createBudgetClient({
+        userId: "alex",
+        clientBuild,
+        transport: {
+          execute: connection.execute,
+          async pull(input) {
+            const page = await connection.pull(input);
+            // During a rollout only the first continuation hits an old server.
+            if (
+              version === "old" ||
+              (version === "mixed" && server.pulls.length === 2)
+            )
+              delete page.atCurrentRevision;
+            return page;
+          },
+        },
+      });
+      await client.ready;
+      expect(client.store.month(month)).toEqual(serverMonth(server));
+      client.dispose();
+      const requests = server.pulls.map(({ input }) => input);
+      expect(requests.filter((input) => input.cursor).length).toBeGreaterThan(
+        1,
+      );
+      return requests
+        .filter((input) => !input.cursor)
+        .map((input) => input.since);
+    }
+
+    expect(await pullsFrom("old")).toEqual([null, 0]);
+    expect(await pullsFrom("mixed")).toEqual([null, 0]);
+    expect(await pullsFrom("current")).toEqual([null]);
   });
 
   test("pulls in pages and starts over when the server resets it", async () => {
@@ -242,12 +297,20 @@ describe("BudgetStore", () => {
     expect(server.pulls.length).toBeGreaterThan(2);
     expect(store.month(month)).toEqual(serverMonth(server));
 
+    const categories = () => store.month(month)!.categories.map(({ id }) => id);
+    expect(categories()).toContain("dining");
     server.act("alex", assign("other", "rent", 1_000));
+    server.act("alex", {
+      type: "category.delete",
+      id: "delete-dining",
+      categoryId: "dining",
+    });
     server.oldestDelta = 1;
     server.pulls.length = 0;
     await client.refresh();
     expect(server.pulls[0]!.input.since).toBe(0);
-    expect(store.getSnapshot().revision).toBe(1);
+    expect(store.getSnapshot().revision).toBe(2);
+    expect(categories()).not.toContain("dining");
     expect(store.month(month)).toEqual(serverMonth(server));
   });
 
@@ -276,6 +339,7 @@ describe("BudgetStore", () => {
     await client.ready;
     await client.idle();
     expect(changed).toBe(true);
+    expect(shown).toContain("ready");
     expect(shown).not.toContain("empty");
     expect(store.getSnapshot()).toMatchObject({ status: "ready", revision: 1 });
     expect(store.getSnapshot().ledger!.budget.name).toBe("Alex renamed");
@@ -315,12 +379,15 @@ describe("BudgetStore", () => {
   });
 });
 
+const timers = () =>
+  vi.useFakeTimers({
+    toFake: ["Date", "setTimeout", "clearTimeout"],
+    now: new Date("2026-10-20T19:00:00Z"),
+  });
+
 describe("Outbox retries", () => {
   test("retries with the same operation id and says saving is paused after three failures", async () => {
-    vi.useFakeTimers({
-      toFake: ["Date", "setTimeout", "clearTimeout"],
-      now: new Date("2026-10-20T19:00:00Z"),
-    });
+    timers();
     const { client, store, server, connection } = setup();
     await vi.advanceTimersByTimeAsync(0);
     await client.ready;
@@ -354,10 +421,7 @@ describe("Outbox retries", () => {
   });
 
   test("a command applied before its answer was lost is confirmed by the next pull", async () => {
-    vi.useFakeTimers({
-      toFake: ["Date", "setTimeout", "clearTimeout"],
-      now: new Date("2026-10-20T19:00:00Z"),
-    });
+    timers();
     const { client, store, server, connection } = setup();
     await vi.advanceTimersByTimeAsync(0);
     await client.ready;
@@ -381,18 +445,48 @@ describe("Outbox retries", () => {
     expect(assigned(store, "food")).toBe(10_000);
   });
 
-  test("a failed refresh is retried and reported after three failures", async () => {
+  test("coming online replaces the scheduled retry even when the new pull is slow", async () => {
     vi.useFakeTimers({
       toFake: ["Date", "setTimeout", "clearTimeout"],
       now: new Date("2026-10-20T19:00:00Z"),
     });
+    const server = new FakeServer(household());
+    const connection = new FakeConnection(server, "alex");
+    connection.failNext("pull", true);
+    const client = openBudgetClient({
+      userId: "alex",
+      transport: connection,
+      clientBuild,
+    });
+    onTestFinished(client.dispose);
+    await client.ready;
+
+    connection.holding = true;
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(server.pulls).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    connection.holding = false;
+    connection.releaseAll();
+    await client.idle();
+    expect(client.store.getSnapshot().status).toBe("ready");
+    expect(server.pulls).toHaveLength(2);
+  });
+
+  test("a failed refresh is retried and reported after three failures", async () => {
+    timers();
     const { client, store, server, connection } = setup();
     await vi.advanceTimersByTimeAsync(0);
     await client.ready;
     server.act("alex", assign("other", "rent", 1_000));
     for (let attempt = 0; attempt < 3; attempt++) connection.failNext("pull");
     client.signal.emit();
-    await vi.advanceTimersByTimeAsync(3_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getSnapshot().refreshFailed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(store.getSnapshot().refreshFailed).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
     expect(store.getSnapshot().refreshFailed).toBe(true);
     await vi.advanceTimersByTimeAsync(4_000);
     expect(store.getSnapshot()).toMatchObject({
@@ -403,12 +497,6 @@ describe("Outbox retries", () => {
 });
 
 describe("Sync that can't go on", () => {
-  const timers = () =>
-    vi.useFakeTimers({
-      toFake: ["Date", "setTimeout", "clearTimeout"],
-      now: new Date("2026-10-20T19:00:00Z"),
-    });
-
   test("a command the server can never accept is dropped and rolled back, not retried", async () => {
     timers();
     const { client, store, server, connection, notices } = setup();
@@ -621,7 +709,6 @@ describe("Undo and redo", () => {
 test("a ledger the browser computes equals the one built from the rows it changed", () => {
   // The store keeps its own result when the server's change set matches, so
   // the two must project the same for every command it can preview.
-  let checked = 0;
   for (const step of buildCommandCorpus().steps) {
     const rows = toRowSet(
       bookToRows(step.before).filter((row) => rowVisibleTo(row, step.actorId)),
@@ -631,7 +718,6 @@ test("a ledger the browser computes equals the one built from the rows it change
       expect(() =>
         executeWithChanges(ledger, step.actorId, step.command),
       ).toThrow("A settlement is recorded in both partners' budgets at once");
-      checked++;
       continue;
     }
     const result = executeWithChanges(ledger, step.actorId, step.command);
@@ -648,7 +734,5 @@ test("a ledger the browser computes equals the one built from the rows it change
         ),
         `${step.command.type} (${step.command.id}) in ${shown}`,
       ).toBe(true);
-    checked++;
   }
-  expect(checked).toBe(buildCommandCorpus().steps.length);
 });

@@ -1,49 +1,40 @@
+import { bankDate } from "./calendar";
 import type { Page } from "@playwright/test";
 import { connectBank } from "./bank-link-fixture";
-import { expect, shellPath, test } from "./shell-fixture";
+import { expect, test } from "./shell-fixture";
 import {
   accountBalance,
   entries,
   notifications,
   openRegister,
   saved,
-  transactions,
+  transactionRow,
 } from "./shell-controls";
 
 const account = "Payment checking";
 const payment = "Payment to Travel card";
-const debit = "ORIG CO NAME:CHASE CREDIT CARD";
-// One of the register's rows with this payee, told apart by its amount.
-const row = (page: Page, payee: string, amount: string) =>
-  transactions(page).filter({ hasText: payee }).filter({ hasText: amount });
+const debit = /^ORIG CO NAME:CHASE CREDIT CARD/;
 const actions = (page: Page) =>
   page.getByRole("toolbar", { name: "Selected transactions" });
 // Checks a payment's row: its checkbox sits beside the row, not in it.
 const select = (page: Page, amount: string) =>
-  row(page, payment, amount)
+  transactionRow(page, payment, amount)
     .locator("xpath=..")
     .getByRole("checkbox", { name: `Select ${payment}`, exact: true })
     .check();
 
 test("a card payment whose checking debit is still pending is one row until the bank posts it, unless it is unmatched", async ({
   page,
-  budgets,
   baseURL,
+  budgets,
 }) => {
   test.setTimeout(180_000);
-  const budget = await budgets.create();
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
-  const date = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Los_Angeles",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+  await budgets.open(page);
+  const date = bankDate();
   const received = { date, name: "AUTOMATIC PAYMENT - THANK", card: true };
   const pending = {
     date,
-    name: `${debit} ENTRY DESCR:AUTOPAY`,
+    name: "ORIG CO NAME:CHASE CREDIT CARD ENTRY DESCR:AUTOPAY",
     pending: true,
   };
   const posted = { date, name: "CHASE CREDIT CARD AUTOPAY" };
@@ -55,18 +46,25 @@ test("a card payment whose checking debit is still pending is one row until the 
       { ...posted, amount: 50 },
       { ...received, amount: -50 },
     ],
+    balances: { checking: 950, card: 950 },
     updates: [
       // The card has two payments its bank's checking still shows pending.
-      [
-        { ...received, amount: -186.4 },
-        { ...received, amount: -75.25 },
-        { ...pending, amount: 186.4, id: "pending-large" },
-        { ...pending, amount: 75.25, id: "pending-small" },
-      ],
-      [
-        { ...posted, amount: 186.4, posts: "pending-large" },
-        { ...posted, amount: 75.25, posts: "pending-small" },
-      ],
+      {
+        balances: { checking: 950, available: 688.35, card: 688.35 },
+        transactions: [
+          { ...received, amount: -186.4 },
+          { ...received, amount: -75.25 },
+          { ...pending, amount: 186.4, id: "pending-large" },
+          { ...pending, amount: 75.25, id: "pending-small" },
+        ],
+      },
+      {
+        balances: { checking: 688.35, card: 688.35 },
+        transactions: [
+          { ...posted, amount: 186.4, posts: "pending-large" },
+          { ...posted, amount: 75.25, posts: "pending-small" },
+        ],
+      },
     ],
   });
   await bank.sync();
@@ -83,12 +81,14 @@ test("a card payment whose checking debit is still pending is one row until the 
   await openRegister(page, account);
   // Each pending debit shows on its payment's row and nowhere else.
   for (const amount of ["$186.40", "$75.25"]) {
-    await expect(row(page, payment, amount)).toHaveCount(1);
+    await expect(transactionRow(page, payment, amount)).toHaveCount(1);
     await expect(
-      row(page, payment, amount).getByLabel("Pending", { exact: true }),
+      transactionRow(page, payment, amount).getByLabel("Pending", {
+        exact: true,
+      }),
     ).toBeAttached();
   }
-  await expect(transactions(page).filter({ hasText: debit })).toHaveCount(0);
+  await expect(transactionRow(page, debit)).toHaveCount(0);
   await expect(entries(page)).toHaveCount(3);
   await expect(accountBalance(page)).toHaveText("$688.35");
 
@@ -102,9 +102,11 @@ test("a card payment whose checking debit is still pending is one row until the 
   await expect(
     notifications(page).getByText("Unmatched 1 transaction", { exact: true }),
   ).toBeVisible();
-  await expect(row(page, debit, "$75.25")).toHaveCount(1);
+  await expect(transactionRow(page, debit, "$75.25")).toHaveCount(1);
   await expect(
-    row(page, payment, "$75.25").getByLabel("Uncleared", { exact: true }),
+    transactionRow(page, payment, "$75.25").getByLabel("Uncleared", {
+      exact: true,
+    }),
   ).toBeAttached();
   await expect(accountBalance(page)).toHaveText("$613.10");
 
@@ -115,13 +117,19 @@ test("a card payment whose checking debit is still pending is one row until the 
   await page.reload();
   await openRegister(page, account);
   await expect(
-    row(page, payment, "$186.40").getByLabel("Cleared", { exact: true }),
+    transactionRow(page, payment, "$186.40").getByLabel("Cleared", {
+      exact: true,
+    }),
   ).toBeAttached();
   await expect(
-    row(page, posted.name, "$75.25").getByLabel("Cleared", { exact: true }),
+    transactionRow(page, posted.name, "$75.25").getByLabel("Cleared", {
+      exact: true,
+    }),
   ).toBeAttached();
   await expect(
-    row(page, payment, "$75.25").getByLabel("Uncleared", { exact: true }),
+    transactionRow(page, payment, "$75.25").getByLabel("Uncleared", {
+      exact: true,
+    }),
   ).toBeAttached();
   await expect(entries(page)).toHaveCount(4);
   await expect(accountBalance(page)).toHaveText("$613.10");

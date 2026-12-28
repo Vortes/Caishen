@@ -1,0 +1,1 @@
+When continuing work, separate what the previous agent attempted from what the tool results prove. Check prerequisites before relying on a later success. For a handoff, preserve the user's scope, the version actually verified and any outstanding approval. Follow project-local procedures for this checkout.

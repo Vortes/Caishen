@@ -37,13 +37,11 @@ export const importRowStateShape = {
 };
 export type ImportRowState = z.infer<z.ZodObject<typeof importRowStateShape>>;
 
-const stateShape = importRowStateShape;
-
 // Readers for the BankImport table's JSON columns.
 export const bankImportColumnSchemas = {
   record: storedImportSchema,
-  resolved: stateShape.resolved.valueSchema,
-  reviews: stateShape.reviews.removeDefault().valueSchema,
+  resolved: importRowStateShape.resolved.valueSchema,
+  reviews: importRowStateShape.reviews.removeDefault().valueSchema,
 };
 
 /** The rows holding one connection's import state. */
@@ -98,11 +96,10 @@ export function importStatesFromRows(
   const states = new Map<string, ImportRowState>();
   for (const data of imports) {
     let state = states.get(data.connectionId);
-    if (!state)
-      states.set(
-        data.connectionId,
-        (state = { records: [], resolved: {}, errors: {}, reviews: {} }),
-      );
+    if (!state) {
+      state = emptyState();
+      states.set(data.connectionId, state);
+    }
     if (data.record !== undefined)
       state.records.push(bankImportColumnSchemas.record.parse(data.record));
     if (data.resolved !== undefined)
@@ -130,12 +127,13 @@ export function readImportStates(
 ): Map<string, ImportRowState | "unreadable"> {
   const byConnection = new Map<string, WireRow[]>();
   for (const row of rows.get("bankImport")?.values() ?? []) {
-    if (row.deleted || rowKeyParts(row.id)[0] !== userId) continue;
-    const connectionId = rowKeyParts(row.id)[1]!;
-    byConnection.set(connectionId, [
-      ...(byConnection.get(connectionId) ?? []),
-      row,
-    ]);
+    if (row.deleted) continue;
+    const parts = rowKeyParts(row.id);
+    if (parts[0] !== userId) continue;
+    const connectionId = parts[1]!;
+    const connectionRows = byConnection.get(connectionId);
+    if (connectionRows) connectionRows.push(row);
+    else byConnection.set(connectionId, [row]);
   }
   const states = new Map<string, ImportRowState | "unreadable">();
   for (const [connectionId, connectionRows] of byConnection)

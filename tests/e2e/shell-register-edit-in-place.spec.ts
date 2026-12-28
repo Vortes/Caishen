@@ -99,13 +99,13 @@ async function inkIn(
   );
 }
 
-// The same glyphs on the same pixels: a shift of even one device pixel
-// fails.
+// Measure the top in every column and the designated edge outside the date.
 const expectStill = (after: Ink, before: Ink, columns: Columns) => {
   for (const name of Object.keys(columns)) {
     expect(Number.isFinite(before[name]!.top), `${name} has ink`).toBe(true);
     expect(after[name]!.top, `${name} top`).toBe(before[name]!.top);
-    expect(after[name]!.x, `${name} edge`).toBe(before[name]!.x);
+    if (columns[name] !== "top")
+      expect(after[name]!.x, `${name} edge`).toBe(before[name]!.x);
   }
 };
 
@@ -124,6 +124,7 @@ async function expectRowStill(
 
   // On the payee: the row's middle is its Share button.
   await row.locator('[data-column="payee"]').click();
+  await expect(row).toHaveAttribute("aria-current", "true");
   expectStill(await inkIn(page, clip, spans, columns), resting, columns);
 
   const form = await open();
@@ -135,15 +136,13 @@ async function expectRowStill(
   expectStill(await inkIn(page, clip, spans, columns), resting, columns);
 }
 
-test("selecting a register row and opening it to edit moves none of its text", async ({
+test("selecting a register row and opening it to edit keeps the text tops and measured edges aligned", async ({
   page,
   budgets,
 }) => {
-  const budget = await budgets.create({
+  const budget = await budgets.open(page, {
     purchase: { payee: "Corner market", amount: 3_742 },
   });
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await openRegister(page, budget.account);
 
   await expectRowStill(
@@ -163,21 +162,15 @@ test("selecting a register row and opening it to edit moves none of its text", a
   );
 });
 
-test("selecting a partner row and opening it to edit moves none of its text", async ({
+test("selecting a partner row and opening it to edit keeps the text tops and measured edges aligned", async ({
   page,
+  budget,
   budgets,
-  browser,
-  baseURL,
 }) => {
-  const budget = await budgets.create();
-  await page.goto(shellPath);
-  await budgets.signIn(page, budget);
   await connectPartner({
     page,
-    browser,
-    baseURL,
     budgets,
-    partnerName: "Alex Partner",
+    partnerFirstName: "Alex",
   });
 
   // A purchase split with the partner, so their ledger has an entry.

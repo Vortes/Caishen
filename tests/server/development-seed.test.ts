@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { neon, child as worktreeChild } from "./neon-fixture";
 import { bookSchema, projectBook } from "../../src/domain/engine";
 import {
   assertDevelopmentSeedEnvironment,
@@ -11,24 +12,19 @@ import {
 } from "../../src/server/dev/seed-scenarios";
 
 const options = { userId: "alex", partnerId: "jordan", asOf: "2026-10-17" };
-function seedFixture() {
-  const seed = buildDevelopmentSeed(options);
-  return {
-    seed,
-    primary: projectBook(seed.book, "alex", seed.month),
-    partner: projectBook(seed.book, "jordan", seed.month),
-  };
-}
+// All the scenario checks read the same household. The repeatability
+// check still builds a second one independently.
+const seed = buildDevelopmentSeed(options);
+const primary = projectBook(seed.book, "alex", seed.month);
+const partner = projectBook(seed.book, "jordan", seed.month);
 
 void test("development seeds repeat exactly and load as a valid budget", () => {
-  const { seed } = seedFixture();
   assert.deepEqual(seed, buildDevelopmentSeed(options));
   assert.deepEqual(bookSchema.parse(seed.book), seed.book);
   assert.equal(seed.firstMonth, "2026-08");
 });
 
 void test("the development budget provides cash and credit accounts with email disabled", () => {
-  const { primary, partner } = seedFixture();
   assert.ok(primary.accounts.some((account) => account.kind === "cash"));
   assert.ok(primary.accounts.some((account) => account.kind === "credit"));
   assert.equal(primary.budget.settings.emailEnabled, false);
@@ -36,7 +32,6 @@ void test("the development budget provides cash and credit accounts with email d
 });
 
 void test("the development budget has expected income for this month and the next", () => {
-  const { seed } = seedFixture();
   for (const userId of ["alex", "jordan"])
     for (const month of [seed.month, "2026-11"])
       assert.ok(
@@ -45,7 +40,6 @@ void test("the development budget has expected income for this month and the nex
 });
 
 void test("the former-partner seed keeps the closed ledger and frees the partner slot", () => {
-  const original = seedFixture().primary;
   const seed = buildDevelopmentSeed({ ...options, scenario: "former-partner" });
   const view = projectBook(seed.book, "alex", seed.month);
   assert.equal(view.members.length, 1);
@@ -60,15 +54,14 @@ void test("the former-partner seed keeps the closed ledger and frees the partner
   assert.equal(former.closed?.by, "alex");
   assert.equal(
     former.balance,
-    original.accounts.find((account) => account.linkedUserId)!.balance,
+    primary.accounts.find((account) => account.linkedUserId)!.balance,
   );
   assert.ok(view.formerPartnerLedgers[former.id]!.length > 0);
-  assert.equal(view.cash, original.cash);
-  assert.equal(view.readyToAssign, original.readyToAssign);
+  assert.equal(view.cash, primary.cash);
+  assert.equal(view.readyToAssign, primary.readyToAssign);
 });
 
 void test("the development budget includes cash and credit overspending", () => {
-  const { primary } = seedFixture();
   assert.ok(
     primary.categories.some(
       (category) => category.available < 0 && category.cashOverspending > 0,
@@ -82,7 +75,6 @@ void test("the development budget includes cash and credit overspending", () => 
 });
 
 void test("the development budget includes a snoozed target", () => {
-  const { seed, primary } = seedFixture();
   assert.ok(
     primary.categories.some((category) =>
       category.target?.snoozedMonths.includes(seed.month),
@@ -91,13 +83,15 @@ void test("the development budget includes a snoozed target", () => {
 });
 
 void test("the development budget includes fixed and variable-rate loans", () => {
-  const { primary } = seedFixture();
-  assert.ok(primary.budget.loans.some((loan) => loan.rates.length === 1));
-  assert.ok(primary.budget.loans.some((loan) => loan.rates.length > 1));
+  const student = primary.budget.loans.find((loan) => loan.id === "student")!;
+  assert.equal(student.variable, true);
+  assert.ok(student.rates.length > 1);
+  const personal = primary.budget.loans.find((loan) => loan.id === "personal")!;
+  assert.equal(personal.variable, false);
+  assert.equal(personal.rates.length, 1);
 });
 
 void test("the development budget retains correction, merge and removal history", () => {
-  const { primary } = seedFixture();
   assert.ok(
     primary.audit.some(
       (entry) => entry.type === "cover" && entry.source === "user",
@@ -117,7 +111,6 @@ void test("the development budget retains correction, merge and removal history"
 });
 
 void test("the development budget has no purchases waiting for category approval", () => {
-  const { primary, partner } = seedFixture();
   for (const view of [primary, partner])
     assert.equal(
       view.budget.transactions.filter(
@@ -128,23 +121,25 @@ void test("the development budget has no purchases waiting for category approval
 });
 
 void test("the development budget includes pending income and agent categorization", () => {
-  const { primary } = seedFixture();
-  assert.ok(
-    primary.budget.transactions.some(
-      (transaction) =>
-        transaction.amount > 0 && transaction.status === "pending",
-    ),
-  );
-  assert.ok(
-    primary.audit.some(
-      (entry) =>
-        entry.type === "transaction.upsert" && entry.source === "agent",
-    ),
-  );
+  const payroll = primary.budget.transactions.find(
+    (item) => item.id === "pending-payroll",
+  )!;
+  assert.equal(payroll.status, "pending");
+  assert.equal(payroll.kind, "income");
+  assert.equal(payroll.amount, 325_000);
+  const purchase = primary.budget.transactions.find(
+    (item) => item.id === "review-groceries",
+  )!;
+  assert.equal(purchase.kind, "purchase");
+  assert.equal(purchase.categoryId, "groceries");
+  const creation = primary.audit.find(
+    (entry) => entry.id === purchase.history[0]!.operationId,
+  )!;
+  assert.equal(creation.type, "transaction.upsert");
+  assert.equal(creation.source, "agent");
 });
 
 void test("the development budget keeps unrelated partner purchases private", () => {
-  const { primary, partner } = seedFixture();
   // Alex's work hotel, shared with Cedar Labs and not with Jordan.
   const hotel = primary.budget.transactions.find(
     (transaction) => transaction.id === "conference-hotel",
@@ -154,11 +149,19 @@ void test("the development budget keeps unrelated partner purchases private", ()
 });
 
 void test("the development budget carries savings forward without carrying cash overspending", () => {
-  const { seed } = seedFixture();
+  const savings = primary.categories.find(
+    (category) => category.id === "emergency",
+  )!.available;
+  assert.ok(savings > 0);
+  const health = primary.categories.find(
+    (category) => category.id === "health",
+  )!;
+  assert.ok(health.available < 0 && health.cashOverspending > 0);
   const nextMonth = projectBook(seed.book, "alex", "2026-11");
-  assert.ok(
+  assert.equal(
     nextMonth.categories.find((category) => category.id === "emergency")!
-      .available > 0,
+      .available,
+    savings,
   );
   assert.equal(
     nextMonth.categories.find((category) => category.id === "health")!
@@ -200,12 +203,6 @@ void test("seed dates work at month/year boundaries and never create future acti
 });
 
 void test("seeding rejects production, lookalike endpoints, and live auth keys", () => {
-  const neon = {
-    NEON_PROJECT_ID: "calm-meadow-12345678",
-    NEON_DEVELOPMENT_BRANCH_ID: "br-still-pond-a1b2c3d4",
-    NEON_DEVELOPMENT_ENDPOINT_ID: "ep-still-pond-a1b2c3d4",
-    NEON_PRODUCTION_BRANCH_ID: "br-tall-pine-a1b2c3d4",
-  };
   const development = {
     ...neon,
     DATABASE_URL:
@@ -224,11 +221,8 @@ void test("seeding rejects production, lookalike endpoints, and live auth keys",
     NEON_BRANCH: "dev-worktree-db",
   };
   const child = {
-    projectId: neon.NEON_PROJECT_ID,
+    ...worktreeChild,
     hosts: ["ep-quiet-lake-a1b2c3d4-pooler.us-east-1.aws.neon.tech"],
-    branchId: "br-child-a1b2c3d4",
-    branchName: "dev-worktree-db",
-    parentId: neon.NEON_DEVELOPMENT_BRANCH_ID,
   };
   assert.doesNotThrow(() =>
     assertDevelopmentSeedEnvironment(worktree, () => child),
@@ -265,8 +259,8 @@ void test("seeding rejects production, lookalike endpoints, and live auth keys",
     developmentSeedIdentity("alex", "jordan").workspaceId,
     developmentSeedIdentity("jordan", "alex").workspaceId,
   );
-  assert.equal(
-    developmentSeedIdentity("alex").partnerId,
-    developmentSeedIdentity("alex").partnerId,
-  );
+  const alex = developmentSeedIdentity("alex");
+  assert.equal(alex.partnerId, "dev-seed-partner-4135aa9dc1b842a653dea846");
+  assert.notEqual(alex.partnerId, developmentSeedIdentity("jordan").partnerId);
+  assert.deepEqual(developmentSeedIdentity("alex"), alex);
 });

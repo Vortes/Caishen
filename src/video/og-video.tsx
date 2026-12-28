@@ -166,7 +166,7 @@ function Plane({ frame }: { frame: number }) {
   );
 }
 
-// When the band reaches a card's center, the card settles.
+// Approximate the eased sweep by column, then stagger the rows in Card.
 function settleFrame(index: number) {
   const cx = (index % COLS) * (CARD.width + CARD.gap) + CARD.width / 2;
   const t = (cx + BAND) / (PLANE.width + 2 * BAND);
@@ -243,24 +243,18 @@ function Card({
   );
 }
 
-function Rows({
-  seed,
-  frame,
-  settleAt,
-}: {
-  seed: string;
-  frame: number;
-  settleAt: number;
-}) {
+type CardContentProps = { seed: string; frame: number; settleAt: number };
+
+const cardColumn = {
+  display: "flex",
+  flexDirection: "column",
+  justifyContent: "space-between",
+  height: "100%",
+} as const;
+
+function Rows({ seed, frame, settleAt }: CardContentProps) {
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        justifyContent: "space-between",
-        height: "100%",
-      }}
-    >
+    <div style={cardColumn}>
       {[0, 1, 2, 3].map((i) => {
         const at = settleAt + i * 3;
         const amount = 4 + random(`${seed}-a${i}`) * 180;
@@ -286,25 +280,10 @@ function Rows({
   );
 }
 
-function Funding({
-  seed,
-  frame,
-  settleAt,
-}: {
-  seed: string;
-  frame: number;
-  settleAt: number;
-}) {
+function Funding({ seed, frame, settleAt }: CardContentProps) {
   const { fps } = useVideoConfig();
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        justifyContent: "space-between",
-        height: "100%",
-      }}
-    >
+    <div style={cardColumn}>
       {[0, 1, 2].map((i) => {
         const at = settleAt + i * 4;
         const fill = spring({
@@ -364,15 +343,7 @@ function Funding({
 }
 
 // A recorded balance and the bank's, closing on each other until they agree.
-function Balance({
-  seed,
-  frame,
-  settleAt,
-}: {
-  seed: string;
-  frame: number;
-  settleAt: number;
-}) {
+function Balance({ seed, frame, settleAt }: CardContentProps) {
   const { fps } = useVideoConfig();
   const meet = spring({
     frame: frame - settleAt,
@@ -382,14 +353,7 @@ function Balance({
   const gap = 46 * (1 - meet);
   const matched = frame >= settleAt + 8;
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        justifyContent: "space-between",
-        height: "100%",
-      }}
-    >
+    <div style={cardColumn}>
       <div
         style={{
           display: "flex",

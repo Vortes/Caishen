@@ -90,24 +90,6 @@ test("a row announces an action that failed", async () => {
   );
 });
 
-test("a row shows what opens under it", () => {
-  render(
-    <SettingsSection heading="Account">
-      <SettingRow
-        label="Password"
-        description="Add a password to sign in without a connected account."
-        below={
-          <form aria-label="Add a password">
-            <Button type="submit">Add password</Button>
-          </form>
-        }
-      />
-    </SettingsSection>,
-  );
-  const form = screen.getByRole("form", { name: "Add a password" });
-  expect(form.textContent).toBe("Add password");
-});
-
 test("a row's label names its text input, and its description describes it", () => {
   render(
     <SettingsSection aria-label="Profile">
@@ -131,12 +113,12 @@ const hours = [
   { value: "8", label: "8 a.m." },
 ];
 
-function SendAt({ onChange = () => undefined }: { onChange?: () => void }) {
+function SendAt() {
   return (
     <SurfaceProvider container={document.body}>
       <SettingsSection heading="Daily review email">
         <SettingRow label="Send at" description="New York time.">
-          <Select value="7" onChange={onChange} options={hours} />
+          <Select value="7" onChange={() => undefined} options={hours} />
         </SettingRow>
       </SettingsSection>
     </SurfaceProvider>

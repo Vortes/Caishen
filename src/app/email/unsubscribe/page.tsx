@@ -1,4 +1,5 @@
 import { EmailUnsubscribe } from "~/components/entry/email-unsubscribe";
+import { TRPCReactProvider } from "~/trpc/react";
 
 export const metadata = {
   title: "Daily email · Caishen",
@@ -8,8 +9,12 @@ export const metadata = {
 export default async function UnsubscribePage({
   searchParams,
 }: {
-  searchParams: Promise<{ token?: string }>;
+  searchParams: Promise<{ token?: string | string[] }>;
 }) {
   const { token } = await searchParams;
-  return <EmailUnsubscribe token={typeof token === "string" ? token : ""} />;
+  return (
+    <TRPCReactProvider>
+      <EmailUnsubscribe token={typeof token === "string" ? token : ""} />
+    </TRPCReactProvider>
+  );
 }

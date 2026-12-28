@@ -29,11 +29,15 @@ test("excluding one linked account leaves the other account at the same bank syn
     account,
     card,
     transactions: [{ date, amount: 14, name: "Bakery", card: true }],
+    balances: { checking: 1000, card: 1000 },
     updates: [
-      [
-        { date, amount: 23, name: "Bookstore" },
-        { date, amount: 19, name: "Florist", card: true },
-      ],
+      {
+        transactions: [
+          { date, amount: 23, name: "Bookstore" },
+          { date, amount: 19, name: "Florist", card: true },
+        ],
+        balances: { checking: 977, card: 1019 },
+      },
     ],
   });
   await bank.sync();

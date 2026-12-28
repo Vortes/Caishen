@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   addMember,
@@ -12,16 +11,17 @@ import {
 } from "../../src/domain/engine";
 import {
   bookToRows,
-  foldAssignments,
   rowsToBook,
   rowVisibleTo,
   type ChangeSet,
   type WireRow,
 } from "../../src/domain/rows";
-import { PrismaClient } from "../../src/generated/prisma";
+import { Prisma, PrismaClient } from "../../src/generated/prisma";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
 import { buildDevelopmentSeed } from "../../src/server/dev/seed-scenarios";
 import { operationHash } from "../../src/server/services/safety";
+import { storedBook } from "../change-set-oracle";
+import { json, key, operation, sorted, storedSample } from "./fixtures";
 import {
   importStateRows,
   importStatesFromRows,
@@ -51,21 +51,6 @@ const jordanId = `test-rows-jordan-${run}`;
 const connectionId = `test-rows-bank-${run}`;
 const workspaceIds: string[] = [];
 
-const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-const key = (row: Pick<WireRow, "table" | "id">) => `${row.table} ${row.id}`;
-const sorted = (rows: WireRow[]) =>
-  [...rows].sort((a, b) => key(a).localeCompare(key(b)));
-
-// What rows hold of a book: everything but the audit, with assignments
-// folded.
-function stored(book: Book): Book {
-  const copy = json(book);
-  for (const budget of Object.values(copy.budgets))
-    budget.assignments = foldAssignments(budget.assignments);
-  copy.audit = [];
-  return json(copy);
-}
-
 // A household holding a book's rows (and any others) at a revision.
 async function household(book: Book, revision: number, more: WireRow[] = []) {
   const id = `test-rows-${randomUUID()}`;
@@ -78,14 +63,6 @@ async function household(book: Book, revision: number, more: WireRow[] = []) {
 const revisionOf = async (id: string) =>
   (await db.workspace.findUniqueOrThrow({ where: { id } })).revision;
 
-const operation = (actorId: string, command: Command) => ({
-  actorId,
-  source: "user" as const,
-  type: command.type,
-  inputHash: operationHash(command),
-  command,
-});
-
 test.before(async () => {
   await db.user.createMany({
     data: [{ clerkUserId: alexId }, { clerkUserId: jordanId }],
@@ -94,7 +71,6 @@ test.before(async () => {
 
 test.after(async () => {
   await db.workspace.deleteMany({ where: { id: { in: workspaceIds } } });
-  await db.bankConnection.deleteMany({ where: { id: connectionId } });
   await db.user.deleteMany({
     where: { clerkUserId: { in: [alexId, jordanId] } },
   });
@@ -225,33 +201,15 @@ void test("the development seed and bank imports are stored whole, and each part
     asOf: "2026-10-21",
   });
   const imports = importStateSchema.parse(
-    JSON.parse(
-      readFileSync(
-        new URL(
-          "../stored-data/samples/BankConnection.imports/synced-with-reviews.json",
-          import.meta.url,
-        ),
-        "utf8",
-      ),
-    ),
+    storedSample("BankConnection.imports/synced-with-reviews"),
   );
-  await db.bankConnection.create({
-    data: {
-      id: connectionId,
-      clerkUserId: alexId,
-      itemId: connectionId,
-      encryptedToken: "unused",
-      imports: {},
-      accountMappings: {},
-    },
-  });
   const workspaceId = await household(seed.book, 5, [
     ...importStateRows("alex", connectionId, imports),
   ]);
 
   const rows = await loadRows(db, workspaceId);
   assert.ok(rows.every((row) => row.revision === 5 && !row.deleted));
-  assert.deepStrictEqual(json(rowsToBook(rows)), stored(seed.book));
+  assert.deepStrictEqual(json(rowsToBook(rows)), json(storedBook(seed.book)));
   const { records, resolved, errors, reviews } = imports;
   assert.deepStrictEqual(importStatesFromRows(rows).get(connectionId), {
     records,
@@ -292,20 +250,22 @@ void test("every command's change set writes through the database with stamped r
     });
     const revision = index + 1;
     assert.equal(written.revision, revision);
-    assert.ok(
-      written.changeSet.after.every((row) => row.revision === revision),
+    assert.equal(written.changeSet.revision, revision);
+    assert.deepStrictEqual(
+      written.changeSet.before,
+      step.changeSet.before.map((row) => ({
+        ...row,
+        revision: expected.get(key(row))?.revision ?? 0,
+      })),
+      step.command.type,
     );
-    written.changeSet.before.forEach((row, at) => {
-      assert.equal(
-        row.revision,
-        expected.get(key(row))?.revision ?? 0,
-        step.command.type,
-      );
-      expected.set(key(row), {
-        revision,
-        deleted: written.changeSet.after[at]!.deleted,
-      });
-    });
+    assert.deepStrictEqual(
+      written.changeSet.after,
+      step.changeSet.after.map((row) => ({ ...row, revision })),
+      step.command.type,
+    );
+    for (const row of step.changeSet.after)
+      expected.set(key(row), { revision, deleted: row.deleted });
     const saved = await findOperation(
       db,
       workspaceId,
@@ -313,13 +273,14 @@ void test("every command's change set writes through the database with stamped r
     );
     assert.equal(saved?.revision, revision);
     assert.deepStrictEqual(saved.changeSet, written.changeSet);
+    assert.deepStrictEqual(saved.command, json(step.command));
   }
   assert.equal(await revisionOf(workspaceId), corpus.steps.length);
 
   const live = await loadRows(db, workspaceId);
   assert.deepStrictEqual(
     json(rowsToBook(live)),
-    stored(corpus.steps.at(-1)!.after),
+    json(storedBook(corpus.steps.at(-1)!.after)),
   );
   const all = await loadRows(db, workspaceId, { includeDeleted: true });
   assert.deepEqual(
@@ -352,8 +313,8 @@ void test("a change set is written whole or not at all, and only at the revision
   const book = corpus.steps.at(-1)!.after;
   const workspaceId = await household(book, 3);
   const rows = await loadRows(db, workspaceId);
-  const change = (command: Command, actorId = "alex") =>
-    executeWithChanges(rowsToBook(rows), actorId, command).changeSet;
+  const change = (command: Command) =>
+    executeWithChanges(rowsToBook(rows), "alex", command).changeSet;
   const assign = (id: string, amount: number): Command => ({
     type: "assign",
     id,
@@ -423,6 +384,10 @@ void test("a change set is written whole or not at all, and only at the revision
       changeSet: { ...again, operationId: "once" },
       operation: operation(alexId, assign("once", 100)),
     }),
+    (error: unknown) =>
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002" &&
+      error.meta?.modelName === "Operation",
   );
   assert.equal(await revisionOf(workspaceId), 4);
   assert.deepStrictEqual(
@@ -434,8 +399,17 @@ void test("a change set is written whole or not at all, and only at the revision
 void test("of two writers at the same revision, one writes and the other learns the new revision", async () => {
   const corpus = buildCommandCorpus();
   const workspaceId = await household(corpus.steps.at(-1)!.after, 0);
-  const book = rowsToBook(await loadRows(db, workspaceId));
-  const commands: Command[] = [
+  const initial = await loadRows(db, workspaceId);
+  const book = rowsToBook(initial);
+  const rent = (rows: WireRow[]) => {
+    const row = rows.find(
+      (row) => row.table === "assignment" && row.id === "alex/rent/2026-01",
+    );
+    assert.ok(row?.table === "assignment" && row.data);
+    return row.data.amount;
+  };
+  const before = rent(initial);
+  const commands = [
     {
       type: "assign",
       id: "writer-a",
@@ -450,7 +424,7 @@ void test("of two writers at the same revision, one writes and the other learns 
       month: "2026-01",
       amount: 200,
     },
-  ];
+  ] satisfies Command[];
   const results = await Promise.allSettled(
     commands.map((command) =>
       writeChangeSet(db, {
@@ -470,23 +444,42 @@ void test("of two writers at the same revision, one writes and the other learns 
   assert.equal(await revisionOf(workspaceId), 1);
 
   // The other writer runs its command again on the new rows.
+  const winner = commands[results.indexOf(written[0]!)]!;
   const loser = commands[results.indexOf(refused[0]!)]!;
   const rows = await loadRows(db, workspaceId);
+  assert.equal(rent(rows), before + winner.amount);
   await writeChangeSet(db, {
     workspaceId,
     baseRevision: 1,
     changeSet: executeWithChanges(rowsToBook(rows), "alex", loser).changeSet,
     operation: operation(alexId, loser),
   });
-  const assignment = (await loadRows(db, workspaceId)).find(
-    (row) => row.table === "assignment" && row.id === "alex/rent/2026-01",
-  );
-  const before = rows.find((row) => row.id === "alex/rent/2026-01");
-  assert.equal(
-    (assignment?.data as { amount: number }).amount,
-    ((before?.data as { amount: number } | undefined)?.amount ?? 0) +
-      (loser.type === "assign" ? loser.amount : 0),
-  );
+  assert.equal(rent(await loadRows(db, workspaceId)), before + 300);
+});
+
+void test("operation storage preserves opaque bank decisions and transfer details", async () => {
+  const workspaceId = await household(createBook(alexId, "Alex", "2026-10"), 0);
+  const samples = [
+    ["bank-accounts-supersede", "provider", "bank.accounts.supersede"],
+    ["transfer", "user", "transaction.upsert"],
+  ] as const;
+  for (const [baseRevision, [sample, source, type]] of samples.entries()) {
+    const command = storedSample(`Operation.command/${sample}`);
+    await writeChangeSet(db, {
+      workspaceId,
+      baseRevision,
+      changeSet: { operationId: sample, revision: 0, before: [], after: [] },
+      operation: {
+        actorId: alexId,
+        type,
+        source,
+        inputHash: operationHash(command),
+        command,
+      },
+    });
+    const saved = await findOperation(db, workspaceId, sample);
+    assert.deepEqual(saved?.command, command);
+  }
 });
 
 void test("operations keep their command and change set until pruned, and their record forever", async () => {

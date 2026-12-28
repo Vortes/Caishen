@@ -1,6 +1,7 @@
 import { cleanup, configure } from "@testing-library/react";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type * as NextNavigation from "next/navigation";
+import type { ReactNode } from "react";
 import { takeOracleFailures } from "../change-set-oracle";
 
 // Finding what a render shows waits longer than Testing Library's 1s
@@ -42,6 +43,8 @@ vi.mock("@clerk/nextjs", () => {
     signOut: () => Promise.resolve(),
   };
   return {
+    // Clerk mounts the interactive form in the browser.
+    SignIn: ({ fallback }: { fallback: ReactNode }) => fallback,
     useAuth: () => ({ isLoaded: true, isSignedIn: true, userId: "owner" }),
     useUser: () => ({ isLoaded: true, isSignedIn: true, user }),
     useClerk: () => clerk,
@@ -68,6 +71,11 @@ vi.mock("next/navigation", async (importOriginal) => {
       ),
   };
 });
+
+const scrollIntoView = Object.getOwnPropertyDescriptor(
+  Element.prototype,
+  "scrollIntoView",
+);
 
 beforeEach(() => {
   window.history.replaceState(null, "", "/app");
@@ -108,9 +116,19 @@ beforeEach(() => {
 afterEach(() => {
   // Interface code can catch a failed command, so the change-set oracle's
   // failures are checked after each test.
-  expect(takeOracleFailures()).toEqual([]);
-  cleanup();
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
+  try {
+    expect(takeOracleFailures()).toEqual([]);
+  } finally {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    if (scrollIntoView)
+      Object.defineProperty(
+        Element.prototype,
+        "scrollIntoView",
+        scrollIntoView,
+      );
+    else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
 });

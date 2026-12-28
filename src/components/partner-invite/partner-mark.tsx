@@ -8,19 +8,14 @@ import styles from "./lab.module.css";
 
 export type Rect = { left: number; top: number; width: number; height: number };
 
-// The mark's box in the nav, as the icons beside it.
-const MARK_SIZE = 14;
-
-// The end of the invitation: the sender's half, left on the table once you've
-// taken yours, shrinks down into the Partner mark, the picture of their
-// half the app will show beside Partner from now on.
+// The sender's half shrinks into the Partner mark before the clouds close.
 export function Filed({
   src,
   from,
   fade,
   reducedMotion,
 }: {
-  src: string | null;
+  src: string;
   from: () => Rect;
   // How far the plate has faded out at a moment.
   fade: (now: number) => number;
@@ -110,46 +105,28 @@ export function Filed({
     >
       <div ref={plate} className={styles.filedPlate}>
         <span className={styles.filedRow}>
-          <PartnerMark ref={mark} src={src} />
+          {/* The picture comes from the rendered 3D card. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            ref={mark}
+            src={src}
+            alt=""
+            width={14}
+            height={14}
+            className={styles.partnerMark}
+          />
           <span ref={label}>Partner</span>
         </span>
         <span ref={hint} className={styles.filedHint}>
           You hold the other half.
         </span>
       </div>
-      {src && !reducedMotion && (
+      {!reducedMotion && (
         // A picture drawn on the page from the 3D half, not a file to
         // optimize.
         // eslint-disable-next-line @next/next/no-img-element
         <img ref={picture} src={src} alt="" className={styles.filedPicture} />
       )}
     </div>
-  );
-}
-
-// The sender's half, pictured from the 3D card, at icon size. It keeps the
-// half's shape, a little narrower than it is tall, in the middle of an
-// icon's square box so labels line up.
-function PartnerMark({
-  src,
-  className,
-  ref,
-}: {
-  src: string | null;
-  className?: string;
-  ref?: React.Ref<HTMLImageElement>;
-}) {
-  return (
-    // A picture drawn on the page from the 3D half, not a file to optimize.
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      ref={ref}
-      src={src ?? undefined}
-      alt=""
-      width={MARK_SIZE}
-      height={MARK_SIZE}
-      className={`${styles.partnerMark} ${className ?? ""}`}
-      style={{ visibility: src ? undefined : "hidden" }}
-    />
   );
 }

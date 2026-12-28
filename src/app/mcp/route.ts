@@ -1,10 +1,10 @@
 import { auth, clerkClient } from "@clerk/nextjs/server";
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { type NextRequest } from "next/server";
 import { z } from "zod";
 import { db } from "~/server/db";
 import { createCaishenMcpServer } from "~/server/mcp/tools";
 import { resourceMetadataUrl } from "~/server/mcp/oauth";
+import { handleMcpRequest } from "~/server/mcp/transport";
 import { recordAssistantRequest } from "~/server/services/connected-assistants";
 import { ensureLocalUser } from "~/server/users";
 
@@ -22,15 +22,16 @@ const initializeSchema = z.object({
 });
 
 function refuse(status: 401 | 403, origin: string, description: string) {
+  const error = status === 401 ? "invalid_token" : "insufficient_scope";
   return Response.json(
     {
-      error: status === 401 ? "invalid_token" : "insufficient_scope",
+      error,
       error_description: description,
     },
     {
       status,
       headers: {
-        "WWW-Authenticate": `Bearer error="${status === 401 ? "invalid_token" : "insufficient_scope"}", error_description="${description}", resource_metadata="${resourceMetadataUrl(origin)}"`,
+        "WWW-Authenticate": `Bearer error="${error}", error_description="${description}", resource_metadata="${resourceMetadataUrl(origin)}"`,
       },
     },
   );
@@ -58,7 +59,7 @@ async function assistantName(request: NextRequest, clientId: string) {
     const document: unknown = await fetch(clientId, {
       signal: AbortSignal.timeout(3000),
     })
-      .then((response) => response.json() as Promise<unknown>)
+      .then((response) => (response.ok ? response.json() : null))
       .catch(() => null);
     const metadata = clientMetadataSchema.safeParse(document);
     if (metadata.success) return metadata.data.client_name;
@@ -96,14 +97,7 @@ async function handler(request: NextRequest) {
       "This assistant was disconnected. Allow it again in Caishen Settings.",
     );
   const server = createCaishenMcpServer({ userId, access, origin });
-  // Stateless: every request carries its token and stands alone, so any
-  // serverless instance can answer it.
-  const transport = new WebStandardStreamableHTTPServerTransport({
-    sessionIdGenerator: undefined,
-    enableJsonResponse: true,
-  });
-  await server.connect(transport);
-  return transport.handleRequest(request);
+  return handleMcpRequest(request, server);
 }
 
 export { handler as GET, handler as POST, handler as DELETE };

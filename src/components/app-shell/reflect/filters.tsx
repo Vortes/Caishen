@@ -7,6 +7,7 @@ import {
   ChevronRightIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { shortMonth } from "~/components/budget/format";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
 import { Field } from "~/components/ui/field";
@@ -15,21 +16,22 @@ import { Popover } from "~/components/ui/popover";
 import { Select } from "~/components/ui/select";
 import { useShellData } from "../shell-data";
 import {
+  itemKey,
   filterableCategories,
   monthsBetween,
-  PARTNER_ACCOUNT,
   presets,
   rangeLabel,
   resolveRange,
   shiftRange,
   UNCATEGORIZED,
+  type ReportId,
   type DateRange,
   type ReflectFilters as Filters,
+  type ResolvedRange,
 } from "./report";
 import styles from "./reflect.module.css";
 
-type Option = { id: string; label: string };
-type Section = { label: string; options: Option[] };
+type Section<Id> = { label: string; options: { id: Id; label: string }[] };
 
 export function ReflectFilters({
   filters,
@@ -38,8 +40,8 @@ export function ReflectFilters({
   filters: Filters;
   onChange: (filters: Filters) => void;
 }) {
-  const { groups, accounts, partner, month } = useShellData();
-  const categorySections: Section[] = [
+  const { groups, accounts, month } = useShellData();
+  const categorySections: Section<ReportId>[] = [
     ...groups.map((group) => ({
       label: group.name,
       options: filterableCategories(group.categories).map((item) => ({
@@ -49,13 +51,13 @@ export function ReflectFilters({
     })),
     {
       label: "Uncategorized",
-      options: [{ id: UNCATEGORIZED, label: "Uncategorized" }],
+      options: [{ id: UNCATEGORIZED, label: "Uncategorized" } as const],
     },
   ].filter((section) => section.options.length);
   // An excluded account's spending isn't in the report; an archived one's
   // still is.
   const reported = accounts.filter((item) => item.inactive !== "excluded");
-  const accountSections: Section[] = [
+  const accountSections: Section<string>[] = [
     {
       label: "Cash",
       options: reported
@@ -68,30 +70,20 @@ export function ReflectFilters({
         .filter((item) => item.kind === "credit")
         .map((item) => ({ id: item.id, label: item.name })),
     },
-    ...(partner
-      ? [
-          {
-            label: "Shared",
-            options: [
-              { id: PARTNER_ACCOUNT, label: `Paid by ${partner.name}` },
-            ],
-          },
-        ]
-      : []),
   ].filter((section) => section.options.length);
-  const { from, to } = resolveRange(filters.range, month.current, month.start);
+  const resolved = resolveRange(filters.range, month);
   return (
     <div className={styles.filters} role="group" aria-label="Report filters">
       <div className={styles.stepper}>
         <StepButton
           label="Earlier"
           icon={ChevronLeftIcon}
-          to={shiftRange(filters.range, -1, month.current, month.start)}
+          to={shiftRange(resolved, -1, month.current, month.start)}
           onStep={(range) => onChange({ ...filters, range })}
         />
         <DatesFilter
-          label={from > to ? "No months" : rangeLabel(from, to)}
-          range={filters.range}
+          resolved={resolved}
+          preset={filters.range.preset}
           current={month.current}
           start={month.start}
           onChange={(range) => onChange({ ...filters, range })}
@@ -99,7 +91,7 @@ export function ReflectFilters({
         <StepButton
           label="Later"
           icon={ChevronRightIcon}
-          to={shiftRange(filters.range, 1, month.current, month.start)}
+          to={shiftRange(resolved, 1, month.current, month.start)}
           onStep={(range) => onChange({ ...filters, range })}
         />
       </div>
@@ -157,8 +149,8 @@ function FilterPopover({
   label: string;
   variant?: "secondary" | "quiet";
   children: ReactNode;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }) {
   return (
     <Popover
@@ -186,7 +178,7 @@ function FilterPopover({
 
 // YNAB's category and account menus: Select all, Select none, and one
 // checkbox per item under its group. Changes apply as you check.
-function ChecklistFilter({
+function ChecklistFilter<Id extends ReportId>({
   name,
   noun,
   sections,
@@ -195,9 +187,9 @@ function ChecklistFilter({
 }: {
   name: string;
   noun: string;
-  sections: Section[];
-  selected: string[] | null;
-  onChange: (selected: string[] | null) => void;
+  sections: Section<Id>[];
+  selected: Id[] | null;
+  onChange: (selected: Id[] | null) => void;
 }) {
   const [open, setOpen] = useState(false);
   const all = sections.flatMap((section) =>
@@ -205,7 +197,7 @@ function ChecklistFilter({
   );
   const chosen = new Set(selected ?? all);
   const count = all.filter((id) => chosen.has(id)).length;
-  const set = (ids: string[], value: boolean) => {
+  const set = (ids: Id[], value: boolean) => {
     const next = new Set(chosen);
     for (const id of ids) {
       if (value) next.add(id);
@@ -247,7 +239,7 @@ function ChecklistFilter({
             section.options.length === 1 &&
             section.options[0]!.label === section.label;
           return (
-            <fieldset key={section.label} className={styles.checkGroup}>
+            <fieldset key={itemKey(ids[0]!)} className={styles.checkGroup}>
               <Check
                 label={section.label}
                 strong
@@ -258,7 +250,7 @@ function ChecklistFilter({
               {!single &&
                 section.options.map((item) => (
                   <Check
-                    key={item.id}
+                    key={itemKey(item.id)}
                     label={item.label}
                     checked={chosen.has(item.id)}
                     onChange={(value) => set([item.id], value)}
@@ -301,33 +293,26 @@ function Check({
   );
 }
 
-const monthOption = (month: string) =>
-  new Date(`${month}-15T12:00:00`).toLocaleDateString("en-US", {
-    month: "short",
-    year: "numeric",
-  });
-
 // Presets as rows, then a custom From and To range behind a hairline.
 function DatesFilter({
-  label,
-  range,
+  resolved,
+  preset: selected,
   current,
   start,
   onChange,
 }: {
-  label: string;
-  range: DateRange;
+  resolved: ResolvedRange;
+  preset: DateRange["preset"];
   current: string;
   start: string;
   onChange: (range: DateRange) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const resolved = resolveRange(range, current, start);
   const [from, setFrom] = useState(resolved.from);
   const [to, setTo] = useState(resolved.to);
   const monthOptions = monthsBetween(start, current).map((month) => ({
     value: month,
-    label: monthOption(month),
+    label: shortMonth(month),
   }));
   const choose = (next: DateRange) => {
     onChange(next);
@@ -336,13 +321,19 @@ function DatesFilter({
   return (
     <FilterPopover
       name="Dates"
-      label={label}
+      label={
+        resolved.months.length
+          ? rangeLabel(resolved.from, resolved.to)
+          : "No months"
+      }
       variant="quiet"
       open={open}
       onOpenChange={(value) => {
         if (value) {
-          setFrom(resolved.from > current ? start : resolved.from);
-          setTo(resolved.to > current ? current : resolved.to);
+          const first = resolved.from > current ? start : resolved.from;
+          const last = resolved.to > current ? current : resolved.to;
+          setFrom(first);
+          setTo(last < first ? first : last);
         }
         setOpen(value);
       }}
@@ -353,11 +344,11 @@ function DatesFilter({
             <button
               type="button"
               className={styles.preset}
-              aria-pressed={range.preset === preset.id}
+              aria-pressed={selected === preset.id}
               onClick={() => choose({ preset: preset.id })}
             >
               <span>{preset.label}</span>
-              {range.preset === preset.id && (
+              {selected === preset.id && (
                 <CheckIcon size={14} strokeWidth={2.5} aria-hidden />
               )}
             </button>
@@ -373,7 +364,7 @@ function DatesFilter({
       >
         <span className={styles.customTitle}>
           Custom
-          {range.preset === "custom" && (
+          {selected === "custom" && (
             <CheckIcon size={14} strokeWidth={2.5} aria-hidden />
           )}
         </span>

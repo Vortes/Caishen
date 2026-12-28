@@ -5,10 +5,23 @@ import type { BankAccount } from "~/server/integrations/plaid";
 import { lockBankConnections } from "./bank-account-rows";
 
 /**
- * Persist the latest reported accounts; omission cannot undo a revocation.
- * A paused account's balances are the ones it had when it was paused, so
- * they keep the time they were reported.
+ * Lock the owner’s connection before the conditional sync update. Use these
+ * writers only after the cursor and updatedAt checks pass in this transaction.
+ * PostgreSQL holds the parent lock through both writes.
  */
+export async function lockBankConnectionForSync(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  connectionId: string,
+) {
+  const [locked] = await lockBankConnections(tx, userId, [connectionId]);
+  if (!locked) return null;
+  return {
+    writeProviderAccounts: saveLockedAccounts.bind(null, tx, locked.id),
+    writeBankLinks: saveLockedLinks.bind(null, tx, userId, locked.id),
+  };
+}
+
 export async function writeProviderAccounts(
   tx: Prisma.TransactionClient,
   userId: string,
@@ -19,16 +32,52 @@ export async function writeProviderAccounts(
   paused: ReadonlySet<string> = new Set(),
 ) {
   await lockBankConnections(tx, userId, [connectionId]);
-  const previous = await tx.bankAccount.findMany({ where: { connectionId } });
-  const reported = new Set(accounts.map((account) => account.accountId));
-  await tx.bankAccount.updateMany({
-    where: {
-      connectionId,
-      status: "shared",
-      providerAccountId: { notIn: [...reported] },
+  await saveLockedAccounts(
+    tx,
+    connectionId,
+    accounts,
+    readyIds,
+    identities,
+    paused,
+  );
+}
+
+/** Persist the latest reported accounts; omission cannot undo a revocation. */
+async function saveLockedAccounts(
+  tx: Prisma.TransactionClient,
+  connectionId: string,
+  accounts: BankAccount[],
+  readyIds: string[],
+  identities: { from: string; to: string }[],
+  paused: ReadonlySet<string>,
+) {
+  const previous = await tx.bankAccount.findMany({
+    where: { connectionId },
+    select: {
+      providerAccountId: true,
+      status: true,
+      persistentAccountId: true,
+      currentBalance: true,
+      availableBalance: true,
+      balancesAsOf: true,
+      historyComplete: true,
     },
-    data: { status: "unavailable", historyComplete: false },
   });
+  const reported = new Set(accounts.map((account) => account.accountId));
+  if (
+    previous.some(
+      (row) => row.status === "shared" && !reported.has(row.providerAccountId),
+    )
+  ) {
+    await tx.bankAccount.updateMany({
+      where: {
+        connectionId,
+        status: "shared",
+        providerAccountId: { notIn: [...reported] },
+      },
+      data: { status: "unavailable", historyComplete: false },
+    });
+  }
   for (const account of accounts) {
     const old = previous.find(
       (row) => row.providerAccountId === account.accountId,
@@ -67,6 +116,7 @@ export async function writeProviderAccounts(
       },
       create: { connectionId, providerAccountId: accountId, ...data },
       update: data,
+      select: { id: true },
     });
   }
   for (const identity of identities) {
@@ -78,6 +128,7 @@ export async function writeProviderAccounts(
           providerAccountId: identity.to,
         },
       },
+      select: { id: true },
     });
     await tx.bankAccount.updateMany({
       where: {
@@ -94,7 +145,6 @@ export async function writeProviderAccounts(
   }
 }
 
-/** Replace live feeds while keeping ended links as evidence for old imports. */
 export async function writeBankLinks(
   tx: Prisma.TransactionClient,
   userId: string,
@@ -103,9 +153,25 @@ export async function writeBankLinks(
   mappings: Record<string, BankMapping>,
 ) {
   await lockBankConnections(tx, userId, [connectionId]);
+  await saveLockedLinks(tx, userId, connectionId, workspaceId, mappings);
+}
+
+/** Replace live feeds while keeping ended links as evidence for old imports. */
+async function saveLockedLinks(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  connectionId: string,
+  workspaceId: string,
+  mappings: Record<string, BankMapping>,
+) {
   const rows = await tx.bankAccount.findMany({
     where: { connectionId },
-    include: { link: true },
+    select: {
+      id: true,
+      providerAccountId: true,
+      status: true,
+      link: { select: { accountId: true, unlinkedAt: true } },
+    },
   });
   const ended = rows.filter(
     (row) =>
@@ -113,13 +179,15 @@ export async function writeBankLinks(
       !row.link.unlinkedAt &&
       mappings[row.providerAccountId]?.accountId !== row.link.accountId,
   );
-  await tx.bankAccountLink.updateMany({
-    where: {
-      bankAccountId: { in: ended.map((row) => row.id) },
-      unlinkedAt: null,
-    },
-    data: { unlinkedAt: new Date() },
-  });
+  if (ended.length) {
+    await tx.bankAccountLink.updateMany({
+      where: {
+        bankAccountId: { in: ended.map((row) => row.id) },
+        unlinkedAt: null,
+      },
+      data: { unlinkedAt: new Date() },
+    });
+  }
   for (const [providerId, mapping] of Object.entries(mappings)) {
     const row = rows.find((row) => row.providerAccountId === providerId);
     if (!row || row.status === "retired")
@@ -138,6 +206,7 @@ export async function writeBankLinks(
       where: { bankAccountId: row.id },
       create: { bankAccountId: row.id, ...data },
       update: data,
+      select: { id: true },
     });
   }
   for (const row of ended) {
@@ -155,6 +224,7 @@ export async function writeBankLinks(
           historyComplete: false,
           supersededById: successor.id,
         },
+        select: { id: true },
       });
   }
 }

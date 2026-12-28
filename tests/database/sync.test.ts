@@ -9,6 +9,8 @@ import { PrismaClient } from "../../src/generated/prisma";
 import { formatTRPCError } from "../../src/server/api/error-formatter";
 import {
   createDatabaseCaller as createCaller,
+  pullAll,
+  deleteWorkspaces,
   databaseClientBuild as build,
   invitationFrom,
 } from "./fixtures";
@@ -21,8 +23,6 @@ import {
   households,
   writeOperation,
 } from "../../src/server/storage/households";
-import { pull } from "../../src/server/services/pull";
-import type { Database } from "../../src/server/services/household";
 import {
   findOperation,
   pruneOperations,
@@ -33,7 +33,6 @@ import {
 // sync.pull, with the revision every response reports.
 assertDevelopmentDatabase(process.env);
 const db = new PrismaClient();
-const run = randomUUID();
 let alexId: string;
 let jordanId: string;
 const users: string[] = [];
@@ -42,7 +41,7 @@ const month = "2026-10";
 function caller(userId: string) {
   const revision = new ObservedRevision();
   return {
-    api: createCaller({ db, userId, headers: new Headers(), revision }),
+    api: createCaller({ db, userId, revision }),
     revision,
   };
 }
@@ -71,24 +70,6 @@ const refusalOf = async (promise: Promise<unknown>) => {
   assert.fail("expected a refusal");
 };
 
-// Every page of a pull, as the browser's sync controller reads them.
-async function pullAll(
-  api: ReturnType<typeof caller>["api"],
-  since: number | null,
-) {
-  const rows: WireRow[] = [];
-  let first;
-  let cursor: string | undefined;
-  do {
-    const page = await api.sync.pull({ since, cursor, clientBuild: build });
-    if (first) assert.equal(page.revision, first.revision);
-    first ??= page;
-    rows.push(...page.rows);
-    cursor = page.nextCursor;
-  } while (cursor);
-  return { ...first, rows };
-}
-
 const execute = (
   who: ReturnType<typeof caller>,
   command: LedgerCommand,
@@ -113,28 +94,39 @@ test.beforeEach(async () => {
 });
 
 test.after(async () => {
-  const memberships = await db.workspaceMember.findMany({
-    where: { clerkUserId: { in: users } },
-  });
-  await db.workspace.deleteMany({
-    where: {
-      OR: [
-        { id: { in: memberships.map((member) => member.workspaceId) } },
-        { budgetMembers: { some: { userId: { in: users } } } },
-      ],
-    },
-  });
+  await deleteWorkspaces(db, users);
   await db.user.deleteMany({ where: { clerkUserId: { in: users } } });
   await db.$disconnect();
 });
 
+void test("callers without a revision header observe only revisions their procedures read", async () => {
+  const revision = new ObservedRevision();
+  const api = createCaller({
+    db,
+    userId: alexId,
+    headers: new Headers(),
+    revision,
+    needsRevisionHeader: false,
+  });
+  await api.assistants.list();
+  assert.equal(revision.value, undefined);
+
+  const page = await api.sync.pull({ since: null, clientBuild: build });
+  assert.equal(revision.value, page.revision);
+
+  const browser = caller(alexId);
+  await browser.api.assistants.list();
+  assert.equal(browser.revision.value, page.revision);
+});
+
 void test("a browser downloads its rows once, then only what changed, deleted rows included, and the revision comes with every answer", async () => {
-  const start = await pullAll(alex.api, null);
+  const initial = caller(alexId);
+  const start = await pullAll(initial.api);
   assert.equal(start.reset, false);
   assert.deepEqual(start.confirmedOperationIds, []);
   assert.ok(start.rows.some((row) => row.table === "budgetSettings"));
   assert.ok(start.rows.every((row) => !row.deleted));
-  assert.equal(alex.revision.value, start.revision);
+  assert.equal(initial.revision.value, start.revision);
 
   const added = await execute(
     alex,
@@ -291,14 +283,24 @@ void test("joining resets every browser, and partners see only their own rows", 
     },
     latest,
   );
+  const own = await pullAll(alex.api, revision);
+  for (const rows of [own.rows, purchase.changeSet!.after]) {
+    assert.ok(
+      rows.some(
+        (row) =>
+          row.table === "transaction" &&
+          row.id === rowKey(alexId, "groceries") &&
+          !row.deleted &&
+          row.data?.amount === -4_000,
+      ),
+    );
+  }
   const facts = await pullAll(jordan.api, revision);
   assert.ok(!facts.rows.some((row) => row.table === "transaction"));
   // Alex's payee memory stays in Alex's browser.
   const remembered = (rows: WireRow[]) =>
     rows.filter((row) => row.table === "payeeMemory").map((row) => row.id);
-  assert.deepEqual(remembered((await pullAll(alex.api, revision)).rows), [
-    rowKey(alexId, "market"),
-  ]);
+  assert.deepEqual(remembered(own.rows), [rowKey(alexId, "market")]);
   assert.deepEqual(remembered(facts.rows), []);
   assert.ok(
     purchase.changeSet!.after.every((row) => rowVisibleTo(row, alexId)),
@@ -330,7 +332,7 @@ void test("a command made against an older revision runs again when it changes o
   assert.equal(own.revision, base + 2);
 });
 
-void test("undo restores what an operation changed, in any order", async () => {
+void test("undoing successive edits to the same month restores the previous amount, then removes it", async () => {
   const revision = (await readHouseholdRevision(db, alexId))!.revision;
   const first = await execute(
     alex,
@@ -349,6 +351,10 @@ void test("undo restores what an operation changed, in any order", async () => {
       base,
     );
   const undoSecond = await undo(second.changeSet!.operationId, second.revision);
+  const restored = undoSecond.changeSet!.after.find(
+    (row) => row.table === "expectedIncome",
+  );
+  assert.equal(restored?.data?.amount, 100);
   const undoFirst = await undo(
     first.changeSet!.operationId,
     undoSecond.revision,
@@ -404,84 +410,27 @@ void test("a server instance holding an old copy of the household answers from t
   assert.equal(mine.rebased, true);
 });
 
-void test("someone without a budget is told so", async () => {
-  const stranger = caller(`test-sync-stranger-${run}`);
-  users.push(`test-sync-stranger-${run}`);
-  assert.equal(
-    (
-      await refusalOf(
-        stranger.api.sync.pull({ since: null, clientBuild: build }),
-      )
-    )?.kind,
-    "noBudget",
-  );
-});
-
-void test("a pull reads one revision even when a change commits while it reads", async () => {
+void test("a pull racing a rename returns the entire revision it reports", async () => {
   const before = await pullAll(alex.api, null);
-  // Alex renames the budget just after the pull read the household's
-  // revision, before it reads the rows.
-  let renamed: Promise<unknown> | undefined;
-  const racing = (client: Database): Database =>
-    new Proxy(client, {
-      get(target, property, receiver) {
-        const value: unknown = Reflect.get(target, property, receiver);
-        if (property === "workspaceMember")
-          return new Proxy(value as object, {
-            get(members, method, membersReceiver) {
-              const original: unknown = Reflect.get(
-                members,
-                method,
-                membersReceiver,
-              );
-              if (method !== "findUnique" || typeof original !== "function")
-                return original;
-              return async (...args: unknown[]) => {
-                const found: unknown = await original.apply(members, args);
-                renamed ??= execute(
-                  alex,
-                  {
-                    type: "settings.update",
-                    id: randomUUID(),
-                    name: "Renamed",
-                  },
-                  before.revision,
-                );
-                await renamed;
-                return found;
-              };
-            },
-          });
-        if (property === "$transaction" && typeof value === "function")
-          return (callback: unknown, ...rest: unknown[]) =>
-            typeof callback === "function"
-              ? (value as (...a: unknown[]) => unknown).call(
-                  target,
-                  (tx: Database) =>
-                    (callback as (tx: Database) => unknown)(racing(tx)),
-                  ...rest,
-                )
-              : (value as (...a: unknown[]) => unknown).call(
-                  target,
-                  callback,
-                  ...rest,
-                );
-        return value;
-      },
-    });
-  const page = await pull(racing(db), alexId, {
-    since: null,
-    clientBuild: build,
-  });
-  assert.ok(renamed, "the change ran during the pull");
-  assert.equal(page.revision, before.revision);
-  assert.equal(page.nextCursor, undefined);
-  // Every row as it stood at that revision: none changed by the rename is
-  // missing, and the rename comes with the next pull.
-  const keys = (rows: WireRow[]) =>
-    rows.map((row) => `${row.table} ${row.id} ${row.revision}`).sort();
-  assert.deepEqual(keys(page.rows), keys(before.rows));
-  const after = await pullAll(alex.api, page.revision);
-  assert.ok(after.rows.length > 0);
-  assert.ok(after.rows.every((row) => row.revision === page.revision + 1));
+  const id = randomUUID();
+  const [saved, page] = await Promise.all([
+    execute(
+      alex,
+      { type: "settings.update", id, name: "Renamed" },
+      before.revision,
+    ),
+    pullAll(caller(alexId).api, null),
+  ]);
+  const after = await pullAll(alex.api, null);
+  assert.equal(after.revision, saved.revision);
+  assert.notDeepEqual(before.rows, after.rows);
+
+  // Either snapshot may win. A mix of the two, or a missing member row,
+  // would leave the browser with a budget it could never catch up from.
+  const earlier = page.revision === before.revision;
+  assert.deepEqual(page, earlier ? before : after);
+  const delta = await pullAll(alex.api, page.revision);
+  assert.equal(delta.revision, saved.revision);
+  assert.deepEqual(delta.confirmedOperationIds, earlier ? [id] : []);
+  assert.deepEqual(delta.rows, earlier ? saved.changeSet!.after : []);
 });

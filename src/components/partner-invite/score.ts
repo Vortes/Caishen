@@ -4,22 +4,21 @@ import { inviteConfig } from "./config";
 import { airSeconds, flightPose, flightSeconds } from "./flight";
 import { CAMERA_DISTANCE, SCENE } from "./geometry";
 import { clamp, easeInOut } from "./motion";
-import { SEGMENTS } from "./plane-motion";
 import type { Cue, Sound, Track } from "./sound";
-import { ending, timeline } from "./timeline";
+import { bonding, ending, foldIntervals, timeline } from "./timeline";
 
 // When each sound in the invite happens, read off the same timelines the
 // scene is drawn from, so a retimed step moves its sound with it.
 
-// How fast an eased stretch is moving at `t`, from 0 (still) to 1 (its
-// fastest).
-const pace = (t: number) =>
-  t <= 0 || t >= 1 ? 0 : (easeInOut(t + 0.005) - easeInOut(t - 0.005)) / 0.015;
-
-// How fast an eased stretch is moving across it, sampled for the audio
-// clock, from 0 (still) to 1 (its fastest).
-const shape = (samples = 96) =>
-  Array.from({ length: samples }, (_, i) => pace(i / (samples - 1)) / 2);
+// Speed of the eased tear and slide, sampled from rest to rest. The
+// cubic peaks at 3, so normalize the difference across 0.01 by 0.03.
+const samples = 96;
+const pace = Array.from({ length: samples }, (_, i) => {
+  const t = i / (samples - 1);
+  return t === 0 || t === 1
+    ? 0
+    : (easeInOut(t + 0.005) - easeInOut(t - 0.005)) / 0.03;
+});
 
 // Where the plane is on screen, roughly: its scale (1 at the card's size)
 // and how far across, from -1 to 1.
@@ -41,7 +40,7 @@ export function arrivalTrack(): Track {
   const air = airSeconds();
   const landed = flightSeconds();
   const { contact } = cloudHit();
-  const { duration, stagger } = timeline.unfold;
+  const { duration, handoff } = timeline.unfold;
   const panAt = (t: number) => sighted(t).pan;
   const cues: Cue[] = [];
   if (inviteConfig.cloud.size > 0)
@@ -53,17 +52,14 @@ export function arrivalTrack(): Track {
   // Each fold starts a little before the last finishes, by the stagger;
   // the first, opening the body and turning the sheet over, is the
   // biggest.
-  let start = 0;
-  SEGMENTS.forEach((length, index) => {
-    const from = Math.max(0, start - length * stagger);
+  foldIntervals.forEach(([from], index) => {
     cues.push({
       at: landed + from * duration,
       play: (sound) => sound.unfold(index === 0 ? 1 : 0.45),
     });
-    start += length;
   });
   cues.push({
-    at: landed + 0.94 * duration,
+    at: landed + handoff * duration,
     play: (sound) => sound.settle(),
   });
 
@@ -88,7 +84,7 @@ export function arrivalTrack(): Track {
       } else {
         sound.flight({ scale: 0, speed: 0, approach: 0, pan: 0, jolt: 0 });
         // Friction bites hardest at first.
-        const skidding = clamp((t - air) / Math.max(0.01, landed - air));
+        const skidding = clamp((t - air) / (landed - air));
         sound.skid(t < landed ? (1 - skidding) ** 1.5 : 0, panAt(air));
       }
     },
@@ -97,25 +93,21 @@ export function arrivalTrack(): Track {
 
 // The card tearing in two, the right half sliding over, and the seal.
 export function bondTrack(reducedMotion: boolean): Track {
-  const { shown, torn, slideFrom: tornBy } = timeline.tear;
-  const { slideTo: bondBy, stamp, take } = timeline.bond;
-  const tear = reducedMotion ? 0 : timeline.tear.duration;
-  const bond = reducedMotion ? 0 : timeline.bond.duration;
-  const slideFrom = tornBy * tear;
-  const slideTo = tear + bondBy * bond;
+  const { shown, torn, duration } = timeline.tear;
+  const { slideFrom, slideTo, stampAt, tackAt } = bonding;
   const cues: Cue[] = [
-    { at: tear + stamp * bond, play: (sound) => sound.stamp() },
-    { at: tear + take[1] * bond, play: (sound) => sound.tack() },
+    { at: reducedMotion ? 0 : stampAt, play: (sound) => sound.stamp() },
+    { at: reducedMotion ? 0 : tackAt, play: (sound) => sound.tack() },
   ];
   if (!reducedMotion)
     cues.push(
       {
-        at: shown * tear,
-        play: (sound) => sound.tear(shape(), (torn - shown) * tear),
+        at: shown * duration,
+        play: (sound) => sound.tear(pace, (torn - shown) * duration),
       },
       {
         at: slideFrom,
-        play: (sound) => sound.slide(shape(), slideTo - slideFrom),
+        play: (sound) => sound.slide(pace, slideTo - slideFrom),
       },
       { at: slideTo, play: (sound) => sound.settle() },
     );
@@ -194,6 +186,6 @@ export function useScore(sound: Sound | null) {
     if (t < from) return;
     for (const cue of track.cues)
       if (cue.at > from && cue.at <= t) cue.play(sound);
-    track.tick?.(sound, t, clamp(t - (previous?.t ?? t), 0, 0.1));
+    track.tick?.(sound, t);
   };
 }

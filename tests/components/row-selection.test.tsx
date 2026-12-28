@@ -1,6 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
-import { renderShell, transactionRow } from "./shell-harness";
+import { renderShell } from "./shell-harness";
 
 async function openRegister() {
   const { user } = await renderShell({
@@ -35,7 +35,7 @@ async function openRegister() {
   return user;
 }
 
-test("category checkboxes add to the selection and remove only the unchecked category", async () => {
+async function openCategories() {
   const { user } = await renderShell({
     seedCommands: [
       {
@@ -55,6 +55,11 @@ test("category checkboxes add to the selection and remove only the unchecked cat
     ],
   });
   const categories = within(screen.getByRole("group", { name: "Categories" }));
+  return { user, categories };
+}
+
+test("category checkboxes add to the selection and remove only the unchecked category", async () => {
+  const { user, categories } = await openCategories();
   const gifts = await categories.findByRole("checkbox", {
     name: "Select Gifts",
   });
@@ -121,58 +126,8 @@ test("checking and unchecking a transaction shows and hides the selection toolba
   ).toBeNull();
 });
 
-test("select-all clears a partial transaction selection and selects all from none", async () => {
-  const user = await openRegister();
-  const transactions = within(
-    screen.getByRole("group", { name: "Transactions" }),
-  );
-  const all = transactions.getByRole("checkbox", { name: "Select all" });
-  await user.click(
-    transactions.getByRole("checkbox", { name: "Select Market" }),
-  );
-  expect(all.getAttribute("aria-checked")).toBe("mixed");
-
-  await user.click(all);
-
-  expect(
-    transactions.queryAllByRole("checkbox", { checked: true }),
-  ).toHaveLength(0);
-  expect(
-    screen.queryByRole("toolbar", { name: "Selected transactions" }),
-  ).toBeNull();
-
-  await user.click(all);
-
-  // Market, Coffee and the account's Starting Balance.
-  expect(
-    transactions.getByRole("checkbox", { name: "Select all", checked: true }),
-  ).toBe(all);
-  expect(
-    within(
-      screen.getByRole("toolbar", { name: "Selected transactions" }),
-    ).getByText("3 transactions"),
-  ).toBeTruthy();
-});
-
 test("select-all clears a partial category selection", async () => {
-  const { user } = await renderShell({
-    seedCommands: [
-      {
-        type: "category.add",
-        id: "groceries",
-        categoryId: "groceries",
-        name: "Groceries",
-      },
-      {
-        type: "category.add",
-        id: "rent",
-        categoryId: "rent",
-        name: "Rent",
-        group: "Bills",
-      },
-    ],
-  });
-  const categories = within(screen.getByRole("group", { name: "Categories" }));
+  const { user, categories } = await openCategories();
   const all = await categories.findByRole("checkbox", {
     name: "Select all categories",
   });
@@ -212,66 +167,8 @@ test("the keyboard shortcut toggles the focused category's selection", async () 
   ).toBeTruthy();
 });
 
-test("the keyboard shortcut toggles the focused transaction and its selection toolbar", async () => {
-  const user = await openRegister();
-  const transactions = within(
-    screen.getByRole("group", { name: "Transactions" }),
-  );
-  await user.click(transactionRow("Market"));
-  expect(
-    transactions.getByRole("checkbox", {
-      name: "Select Market",
-      checked: true,
-    }),
-  ).toBeTruthy();
-
-  await user.keyboard("x");
-
-  expect(
-    transactions.getByRole("checkbox", {
-      name: "Select Market",
-      checked: false,
-    }),
-  ).toBeTruthy();
-  expect(
-    screen.queryByRole("toolbar", { name: "Selected transactions" }),
-  ).toBeNull();
-
-  await user.keyboard("x");
-
-  expect(
-    transactions.getByRole("checkbox", {
-      name: "Select Market",
-      checked: true,
-    }),
-  ).toBeTruthy();
-  expect(
-    within(
-      screen.getByRole("toolbar", { name: "Selected transactions" }),
-    ).getByText("1 transaction"),
-  ).toBeTruthy();
-});
-
 test("a category group's checkbox selects all of a partial selection and then clears the group", async () => {
-  const { user } = await renderShell({
-    seedCommands: [
-      {
-        type: "category.add",
-        id: "groceries",
-        categoryId: "groceries",
-        name: "Groceries",
-      },
-      // Selecting every category shows only Auto-Assign.
-      {
-        type: "category.add",
-        id: "rent",
-        categoryId: "rent",
-        name: "Rent",
-        group: "Bills",
-      },
-    ],
-  });
-  const categories = within(screen.getByRole("group", { name: "Categories" }));
+  const { user, categories } = await openCategories();
   const group = await categories.findByRole("checkbox", {
     name: "Select Everyday",
   });

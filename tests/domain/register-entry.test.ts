@@ -19,7 +19,7 @@ import { personId, withPerson } from "./fixtures/people";
 const activeAccount = (budget: Budget, accountId: string) =>
   !budget.accounts.find((account) => account.id === accountId)?.inactive;
 
-void test("register entries name every transaction shape and its register edit capability", () => {
+function registerBudgets() {
   const { steps, book } = buildCommandCorpus();
   const refunded = execute(book, "alex", {
     type: "transaction.upsert",
@@ -31,10 +31,13 @@ void test("register entries name every transaction shape and its register edit c
     payee: "Refund",
     categoryId: "food",
   });
-  const budgets = [
+  return [
     ...steps.flatMap(({ after }) => Object.values(after.budgets)),
     ...Object.values(refunded.budgets),
   ];
+}
+
+void test("register entries name every transaction shape and its register edit capability", () => {
   const editable = { ok: true, command: "transaction.upsert" } as const;
   const engineWritten = {
     ok: false,
@@ -55,14 +58,11 @@ void test("register entries name every transaction shape and its register edit c
     transfer: editable,
   };
   const seen = new Set<string>();
-  for (const budget of budgets) {
-    // An inactive account's records are read-only (account-status.test.ts).
+  for (const budget of registerBudgets()) {
     for (const transaction of budget.transactions.filter(
       (item) => !item.removed && activeAccount(budget, item.accountId),
     )) {
       const entry = classifyRegisterEntry(budget, transaction);
-      assert.equal(entry.origin, "transaction");
-      if (entry.origin !== "transaction") continue;
       assert.equal(entry.shape.kind, transaction.kind);
       const key =
         entry.shape.kind === "statement-credit"
@@ -72,24 +72,14 @@ void test("register entries name every transaction shape and its register edit c
       assert.deepEqual(entry.capabilities.edit, expected[key], key);
     }
   }
-  assert.deepEqual([...seen].sort(), [
-    "adjustment",
-    "card-payment",
-    "income",
-    "loan-payment",
-    "purchase",
-    "refund",
-    "reimbursement",
-    "statement-credit pending",
-    "statement-credit posted",
-    "transfer",
-  ]);
+  assert.deepEqual(seen, new Set(Object.keys(expected)));
 });
 
 void test("F3: direct entry accounts include cash, credit and tracking but exclude both counterparties", () => {
   let book = withPeople(
     addMember(createBook("a", "A", "2026-10"), "b", "B", "2026-10"),
   );
+  book = withPerson(book, "a", "Sam");
   for (const kind of ["cash", "credit", "tracking"] as const)
     book = execute(book, "a", {
       type: "account.add",
@@ -154,16 +144,12 @@ void test("register classification supplies category and split field rules for p
     status: "posted" as const,
   };
   const entry = classifyRegisterEntry(budget, input);
-  assert.equal(entry.origin, "transaction");
-  if (entry.origin !== "transaction") return;
   assert.equal(entry.fields.category, "purpose");
   assert.equal(entry.fields.split, true);
   const transfer = classifyRegisterEntry(budget, {
     ...input,
     transferAccountId: "tracking",
   });
-  assert.equal(transfer.origin, "transaction");
-  if (transfer.origin !== "transaction") return;
   assert.equal(transfer.fields.category, "boundary");
   assert.equal(transfer.fields.split, false);
 });
@@ -205,37 +191,37 @@ void test("balance adjustments are register-editable with a fixed category on ca
 });
 
 void test("removal is available only for active purchases, refunds, income and balance adjustments", () => {
-  const { steps } = buildCommandCorpus();
+  const budgets = registerBudgets();
+  const seen = new Set<string>();
   const removable = new Set(["purchase", "refund", "income", "adjustment"]);
-  for (const { after } of steps) {
-    for (const budget of Object.values(after.budgets)) {
-      for (const transaction of budget.transactions.filter((item) =>
-        activeAccount(budget, item.accountId),
-      )) {
-        const entry = classifyRegisterEntry(budget, transaction);
-        assert.equal(
-          entry.capabilities.remove?.ok,
-          !transaction.removed && removable.has(transaction.kind),
-          `${transaction.kind}: ${transaction.payee}`,
-        );
-        const confirmed = classifyRegisterEntry(budget, {
-          ...transaction,
-          reviewed: true,
-          reconciled: true,
-        });
-        assert.equal(
-          confirmed.capabilities.remove?.ok,
-          !transaction.removed && removable.has(transaction.kind),
-        );
-        const removed = classifyRegisterEntry(budget, {
-          ...transaction,
-          removed: true,
-        });
-        assert.equal(removed.capabilities.remove?.ok, false);
-      }
+  for (const budget of budgets) {
+    for (const transaction of budget.transactions) {
+      if (!activeAccount(budget, transaction.accountId)) continue;
+      const entry = classifyRegisterEntry(budget, transaction);
+      if (entry.capabilities.remove.ok) seen.add(transaction.kind);
+      assert.equal(
+        entry.capabilities.remove.ok,
+        !transaction.removed && removable.has(transaction.kind),
+        `${transaction.kind}: ${transaction.payee}`,
+      );
+      const confirmed = classifyRegisterEntry(budget, {
+        ...transaction,
+        reviewed: true,
+        reconciled: true,
+      });
+      assert.equal(
+        confirmed.capabilities.remove.ok,
+        !transaction.removed && removable.has(transaction.kind),
+      );
+      const removed = classifyRegisterEntry(budget, {
+        ...transaction,
+        removed: true,
+      });
+      assert.equal(removed.capabilities.remove.ok, false);
     }
   }
-  const budget = steps.at(-1)!.after.budgets.alex!;
+  assert.deepEqual(seen, removable);
+  const budget = budgets.find((item) => item.userId === "alex")!;
   const imported = classifyRegisterEntry(budget, {
     eligibility: "eligible",
     accountId: "checking",
@@ -245,7 +231,7 @@ void test("removal is available only for active purchases, refunds, income and b
     amount: -100,
     pending: false,
   });
-  assert.equal(imported.capabilities.remove?.ok, false);
+  assert.equal(imported.capabilities.remove.ok, false);
 });
 
 // Card payments the card's bank has posted: its import recorded both sides,

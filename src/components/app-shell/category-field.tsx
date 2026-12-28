@@ -5,6 +5,8 @@ import { useEffect, useRef, useState, type ComponentProps } from "react";
 import type { View } from "~/components/budget/types";
 import { SPLIT } from "~/components/transactions/transaction-draft";
 import { SearchList, type SearchListOption } from "~/components/ui/search-list";
+import { useMergedRef } from "~/components/ui/use-merged-ref";
+import { spendingCategory } from "~/domain/counterparty";
 import { planGroups } from "~/domain/engine";
 import { NewCategoryPopover, type NewCategory } from "./add-category";
 
@@ -15,24 +17,18 @@ export function spendingCategoryOptions(
   view: Pick<View, "budget" | "categories">,
   loanId?: string,
 ): SearchListOption[] {
-  const order = planGroups(view.budget);
-  const rank = (group: string) => {
-    const index = order.indexOf(group);
-    return index < 0 ? order.length : index;
-  };
+  const order = new Map(planGroups(view.budget).map((name, i) => [name, i]));
+  const rank = (group: string) => order.get(group) ?? order.size;
   return view.categories
-    .filter(
-      (category) =>
-        !category.pairedAccountId &&
-        !category.counterpartyAccountId &&
-        (loanId ? category.pairedLoanId === loanId : !category.pairedLoanId),
+    .filter((category) =>
+      loanId
+        ? !category.pairedAccountId &&
+          !category.counterpartyAccountId &&
+          category.pairedLoanId === loanId
+        : spendingCategory(category),
     )
-    .map((category, index) => ({ category, index }))
-    .sort(
-      (a, b) =>
-        rank(a.category.group) - rank(b.category.group) || a.index - b.index,
-    )
-    .map(({ category }) => ({
+    .sort((a, b) => rank(a.group) - rank(b.group))
+    .map((category) => ({
       value: category.id,
       label: category.name,
       group: category.group,
@@ -55,6 +51,7 @@ export function CategoryField({
   split?: boolean;
 }) {
   const input = useRef<HTMLInputElement | null>(null);
+  const mergedRef = useMergedRef(input, inputRef);
   // The name typed while its Add form is open.
   const [creating, setCreating] = useState<string | null>(null);
   // A category added from here, shown as the choice until the plan has it,
@@ -103,11 +100,7 @@ export function CategoryField({
       <div>
         <SearchList
           {...field}
-          inputRef={(element) => {
-            input.current = element;
-            if (typeof inputRef === "function") inputRef(element);
-            else if (inputRef) inputRef.current = element;
-          }}
+          inputRef={mergedRef}
           value={split ? SPLIT : value}
           displayValue={split ? "Split" : field.displayValue}
           options={options}

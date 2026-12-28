@@ -1,12 +1,23 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { TRPCError } from "@trpc/server";
-import { useClerk } from "@clerk/nextjs";
+import * as clerk from "@clerk/nextjs";
+import { useSyncExternalStore } from "react";
 import { expect, test, vi } from "vitest";
 import { ZodError } from "zod";
 import { SyncError } from "~/components/sync/transport";
+import type { BudgetScript } from "~/components/sync/startup";
 import { CLIENT_FORMAT } from "~/domain/client-format";
+import { bookToRows } from "~/domain/rows";
+import { assignedAmount, assignedField } from "./assignment-controls";
 import { controlClock, pass } from "./clock";
 import {
+  budgetFixture,
   deferred,
   findToast,
   refocus,
@@ -14,48 +25,124 @@ import {
   waitForSaves,
 } from "./shell-harness";
 
-const amount = () =>
-  screen.getByRole("button", {
-    name: /assigned to Gifts\. Edit assigned amount$/,
-  });
-const field = () =>
-  screen.getByRole("textbox", { name: "Assigned amount for Gifts" });
+test.each([false, true])(
+  "a remembered budget stays hidden while Clerk loads and after sign-out (signed in at launch: %s)",
+  async (signedInAtLaunch) => {
+    const auth = vi.mocked(vi.spyOn(clerk, "useAuth"), { partial: true });
+    const subscribers = new Set<() => void>();
+    let loaded = false;
+    auth.mockImplementation(function useAuth() {
+      const isLoaded = useSyncExternalStore(
+        (notify) => {
+          subscribers.add(notify);
+          return () => subscribers.delete(notify);
+        },
+        () => loaded,
+      );
+      return isLoaded
+        ? { isLoaded: true, isSignedIn: false, userId: null }
+        : { isLoaded: false };
+    });
+    // The initial document has already read this browser's saved budget.
+    const script: BudgetScript = document.createElement("script");
+    script.id = "budget-start";
+    script.budget = {
+      userId: "owner",
+      current: { revision: 0, rows: bookToRows(budgetFixture()) },
+      responses: new Map(),
+    };
+    document.head.append(script);
+    try {
+      const shell = await renderShell({ plan: false, signedInAtLaunch });
+      expect(screen.queryAllByText("Gifts")).toHaveLength(0);
+      expect(screen.queryAllByText("$100.00")).toHaveLength(0);
+      if (signedInAtLaunch) {
+        expect(screen.getByRole("status").textContent).toBe(
+          "Opening your budget…",
+        );
+        expect(screen.getByText("Ready to Assign")).toBeTruthy();
+        expect(screen.queryByRole("main", { name: "Sign in" })).toBeNull();
+      } else {
+        expect(screen.getByRole("main", { name: "Sign in" })).toBeTruthy();
+        expect(screen.queryAllByText("Plan")).toHaveLength(0);
+      }
+
+      act(() => {
+        loaded = true;
+        for (const notify of subscribers) notify();
+      });
+      const expectSignedOut = () => {
+        expect(screen.getByRole("main", { name: "Sign in" })).toBeTruthy();
+        expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
+        expect(screen.queryAllByText("Plan")).toHaveLength(0);
+        expect(screen.queryAllByText("Gifts")).toHaveLength(0);
+        expect(screen.queryAllByText("$100.00")).toHaveLength(0);
+      };
+      expectSignedOut();
+      await shell.reload();
+      expectSignedOut();
+    } finally {
+      script.remove();
+    }
+  },
+);
+
+test("the sign-in fallback follows connection changes while Clerk loads", async () => {
+  const auth = vi.mocked(vi.spyOn(clerk, "useAuth"), { partial: true });
+  auth.mockReturnValue({ isLoaded: false });
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+  await renderShell({ plan: false });
+  const login = within(screen.getByRole("main", { name: "Sign in" }));
+  expect(login.getByRole("status").textContent).toBe("Loading sign-in…");
+
+  online.mockReturnValue(false);
+  fireEvent(window, new Event("offline"));
+  expect(login.getByRole("link", { name: /Reload/ })).toBeTruthy();
+
+  online.mockReturnValue(true);
+  fireEvent(window, new Event("online"));
+  expect(login.getByRole("status").textContent).toBe("Loading sign-in…");
+});
 
 test("an Assigned edit shows at once and saves the month's total", async () => {
-  const gate = deferred<void>();
+  const gate = deferred();
   const shell = await renderShell({
     execute: async (input, server) => {
       await gate.promise;
       return server.execute("owner", input);
     },
   });
-  await shell.user.click(amount());
-  await shell.user.clear(field());
-  await shell.user.type(field(), "150{Enter}");
+  await shell.user.click(assignedAmount());
+  await shell.user.clear(assignedField());
+  await shell.user.type(assignedField(), "150{Enter}");
 
   // The editor closes and the plan shows the total before the server answers.
-  expect(amount().getAttribute("aria-label")).toMatch(/^\$150\.00 assigned/);
+  expect(assignedAmount().getAttribute("aria-label")).toMatch(
+    /^\$150\.00 assigned/,
+  );
 
   gate.resolve();
   const toast = await findToast("Gifts now has $150.00 assigned");
   expect(within(toast).getByRole("button", { name: "Undo" })).toBeTruthy();
   await shell.reload();
-  expect(amount().textContent).toBe("$150.00");
+  expect(assignedAmount().textContent).toBe("$150.00");
 });
 
-const assignedLabel = () => amount().getAttribute("aria-label");
+const assignedLabel = () => assignedAmount().getAttribute("aria-label");
 
 async function assign(
   user: Awaited<ReturnType<typeof renderShell>>["user"],
   total: string,
 ) {
-  await user.click(amount());
-  await user.clear(field());
-  await user.type(field(), `${total}{Enter}`);
+  await user.click(assignedAmount());
+  await user.clear(assignedField());
+  await user.type(assignedField(), `${total}{Enter}`);
 }
 
 test("switching months shows the next month at once, without asking the server", async () => {
   const shell = await renderShell();
+  await waitFor(() => expect(shell.overview).toHaveBeenCalled());
+  const overviews = shell.overview.mock.calls.length;
   const pulls = shell.server.pulls.length;
   await shell.user.click(screen.getByRole("button", { name: "Next month" }));
   expect(screen.getByText("November 2026")).toBeTruthy();
@@ -66,6 +153,7 @@ test("switching months shows the next month at once, without asking the server",
   );
   expect(assignedLabel()).toMatch(/^\$100\.00 assigned/);
   expect(shell.server.pulls.length).toBe(pulls);
+  expect(shell.overview).toHaveBeenCalledTimes(overviews);
 });
 
 test("undo and redo apply silently at once, from the toast or the keyboard, for changes made in this visit", async () => {
@@ -96,7 +184,7 @@ test("undo and redo apply silently at once, from the toast or the keyboard, for 
     screen.getByRole("region", { name: "Notifications" }).textContent,
   ).toBe("");
   await shell.reload();
-  expect(amount().textContent).toBe("$100.00");
+  expect(assignedAmount().textContent).toBe("$100.00");
   expect(screen.getByText("$900.00")).toBeTruthy();
 });
 
@@ -153,29 +241,33 @@ test("a change the server can't read comes off the screen and isn't sent again",
   expect(screen.queryByText(/^Saving paused/)).toBeNull();
 });
 
-test("signing out elsewhere stops saving and asks to sign in, keeping the change on screen", async () => {
+test("signing out elsewhere hides Plan, stops saving, and still warns before losing an edit", async () => {
   controlClock();
   // Clerk has no session left to renew.
-  vi.spyOn(useClerk().session!, "getToken").mockResolvedValue(null);
+  vi.spyOn(clerk.useClerk().session!, "getToken").mockResolvedValue(null);
   const shell = await renderShell({
     execute: () => {
       throw new TRPCError({ code: "UNAUTHORIZED" });
     },
   });
   await assign(shell.user, "150");
-  const toast = await findToast(
-    "You’ve been signed out. Sign in to keep saving your changes.",
-  );
-  expect(toast.getAttribute("role")).toBe("alert");
+  const signIn = await screen.findByRole("link", { name: "Sign in" });
+  expect(signIn.getAttribute("href")).toBe("/sign-in?redirect_url=/app");
+  expect(screen.queryAllByText("Plan")).toHaveLength(0);
+  expect(screen.queryAllByText("$150.00")).toHaveLength(0);
   expect(
-    within(toast).getByRole("link", { name: "Sign in" }).getAttribute("href"),
-  ).toBe("/sign-in?redirect_url=/app");
-  expect(assignedLabel()).toMatch(/^\$150\.00 assigned/);
+    screen.queryByRole("navigation", { name: "Budget navigation" }),
+  ).toBeNull();
+  // Following the sign-in link would discard the edit that failed to save.
+  const leaving = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(leaving);
+  expect(leaving.defaultPrevented).toBe(true);
   await pass(60_000);
   expect(shell.execute).toHaveBeenCalledTimes(1);
 });
 
 test("while the server can't be reached, changes stay on screen, leaving warns, and saving resumes on Try again", async () => {
+  controlClock();
   let online = false;
   const shell = await renderShell({
     execute: (input, server) => {
@@ -184,7 +276,8 @@ test("while the server can't be reached, changes stay on screen, leaving warns, 
     },
   });
   await assign(shell.user, "150");
-  const paused = await findToast(/^Saving paused/, { timeout: 6_000 });
+  await pass(6_000);
+  const paused = await findToast(/^Saving paused/);
   expect(paused.getAttribute("role")).toBe("alert");
   expect(within(paused).queryByRole("button", { name: "Dismiss" })).toBeNull();
   expect(assignedLabel()).toMatch(/^\$150\.00 assigned/);
@@ -202,24 +295,12 @@ test("while the server can't be reached, changes stay on screen, leaving warns, 
   window.dispatchEvent(after);
   expect(after.defaultPrevented).toBe(false);
   await shell.reload();
-  expect(amount().textContent).toBe("$150.00");
+  expect(assignedAmount().textContent).toBe("$150.00");
   expect(screen.getByText("$850.00")).toBeTruthy();
 });
 
-test("changes made elsewhere show when the window regains focus", async () => {
-  const shell = await renderShell();
-  shell.server.act("owner", {
-    type: "assign.set",
-    id: "other-tab",
-    categoryId: "gifts",
-    month: "2026-10",
-    amount: 4_000,
-  });
-  await refocus();
-  await waitFor(() => expect(assignedLabel()).toMatch(/^\$40\.00 assigned/));
-});
-
 test("a budget that can't refresh says so and catches up on Try again", async () => {
+  controlClock();
   let reachable = false;
   const shell = await renderShell({
     pull: (input, server) => {
@@ -236,9 +317,8 @@ test("a budget that can't refresh says so and catches up on Try again", async ()
     amount: 4_000,
   });
   await refocus();
-  const toast = await findToast(/^Your budget couldn’t refresh/, {
-    timeout: 6_000,
-  });
+  await pass(6_000);
+  const toast = await findToast(/^Your budget couldn’t refresh/);
   expect(assignedLabel()).toMatch(/^\$100\.00 assigned/);
   reachable = true;
   await shell.user.click(
@@ -262,6 +342,7 @@ test("a change made elsewhere to the same amount takes Undo off its toast", asyn
   const shell = await renderShell();
   await assign(shell.user, "150");
   const toast = await findToast("Gifts now has $150.00 assigned");
+  expect(within(toast).getByRole("button", { name: "Undo" })).toBeTruthy();
   shell.server.act("owner", {
     type: "assign.set",
     id: "other-tab",
@@ -271,7 +352,10 @@ test("a change made elsewhere to the same amount takes Undo off its toast", asyn
   });
   await refocus();
   await waitFor(() => expect(assignedLabel()).toMatch(/^\$40\.00 assigned/));
-  expect(within(toast).queryByRole("button", { name: "Undo" })).toBeNull();
+  const notifications = screen.getByRole("region", { name: "Notifications" });
+  expect(
+    within(notifications).queryByRole("button", { name: "Undo" }),
+  ).toBeNull();
   await shell.user.keyboard("{Meta>}z{/Meta}");
   expect(shell.execute).toHaveBeenCalledTimes(1);
 });

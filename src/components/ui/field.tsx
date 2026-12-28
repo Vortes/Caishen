@@ -10,7 +10,7 @@ import {
 } from "react";
 import styles from "./field.module.css";
 
-export type FieldContextValue = {
+type FieldContextValue = {
   id: string;
   // The label's text, for a control that names a list it opens (Select).
   label: string;
@@ -89,12 +89,7 @@ export function Field({
           {label}
         </label>
         {children}
-        {shown && (
-          <p id={errorId} className={styles.error}>
-            <CircleAlertIcon size={13} aria-hidden />
-            {shown}
-          </p>
-        )}
+        {shown && <FieldError id={errorId}>{shown}</FieldError>}
         {hint && (
           <p id={hintId} className={styles.hint}>
             {hint}
@@ -110,12 +105,6 @@ export function useFieldControl() {
   const field = useContext(FieldContext);
   if (!field) throw new Error("A field's input needs a Field around it.");
   return field;
-}
-
-// For a control that also stands alone (SegmentedControl): the Field around
-// it, if there is one.
-export function useOptionalFieldControl() {
-  return useContext(FieldContext);
 }
 
 // One error under a row of fields that each point at it with sharedErrorId,

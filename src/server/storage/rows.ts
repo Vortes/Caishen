@@ -60,10 +60,7 @@ function rowFilter(spec: TableSpec, workspace: Prisma.Sql, query: RowQuery) {
 // column name, in key order. The household id is left out: every row has
 // the same.
 function aggregate(spec: TableSpec, from: Prisma.Sql) {
-  const names = [
-    ...(spec.key === "key" ? keyColumns(spec) : []),
-    ...spec.columns,
-  ].map((column) => column.name);
+  const names = spec.columns.map((column) => column.name);
   const order = keyColumns(spec)
     .map((column) => `r."${column.name}"`)
     .join(", ");
@@ -96,7 +93,7 @@ function readStored(
         if (!(error instanceof StoredRowError)) throw error;
         return {
           table: spec.table,
-          id: spec.key === "key" ? String(stored.key) : rowIdOf(spec, stored),
+          id: rowIdOf(spec, stored),
           issues: [{ path: [], code: "custom", message: error.message }],
         };
       }
@@ -144,6 +141,26 @@ export async function loadRows(
   return fromStored(results);
 }
 
+type HouseholdRevision = {
+  workspaceId: string;
+  revision: number;
+  resetRevision: number;
+};
+
+// Always choose the household by the viewer's present membership, never
+// by a cursor or the household id in a previously cached snapshot.
+const memberWorkspace = (userId: string) => Prisma.sql`
+  SELECT w."id" AS "workspaceId", w."revision", w."resetRevision"
+  FROM "WorkspaceMember" wm JOIN "Workspace" w ON w."id" = wm."workspaceId"
+  WHERE wm."clerkUserId" = ${userId}`;
+
+export async function readHouseholdRevision(db: Database, userId: string) {
+  const [household] = await db.$queryRaw<HouseholdRevision[]>(
+    memberWorkspace(userId),
+  );
+  return household ?? null;
+}
+
 /**
  * A member's household as of now, read in one statement: its revision, the
  * revision browsers must reset before, and its rows, or null when the
@@ -156,25 +173,21 @@ export async function loadHouseholdRows(
   db: Database,
   userId: string,
   since?: { workspaceId: string; since: number },
-): Promise<{
-  workspaceId: string;
-  revision: number;
-  resetRevision: number;
-  since?: number;
-  rows: WireRow[];
-  unreadable: UnreadableRow[];
-} | null> {
+): Promise<
+  | (HouseholdRevision & {
+      since?: number;
+      rows: WireRow[];
+      unreadable: UnreadableRow[];
+    })
+  | null
+> {
   const read = async (delta?: typeof since) => {
     const workspace = delta
-      ? Prisma.sql`(SELECT "id" FROM m WHERE "id" = ${delta.workspaceId} AND "resetRevision" <= ${delta.since})`
-      : Prisma.sql`(SELECT "id" FROM m)`;
+      ? Prisma.sql`(SELECT "workspaceId" FROM m WHERE "workspaceId" = ${delta.workspaceId} AND "resetRevision" <= ${delta.since})`
+      : Prisma.sql`(SELECT "workspaceId" FROM m)`;
     const results = await db.$queryRaw<
       { table: string; rows: Record<string, unknown>[] }[]
-    >`WITH m AS (
-        SELECT w."id", w."revision", w."resetRevision"
-        FROM "WorkspaceMember" wm JOIN "Workspace" w ON w."id" = wm."workspaceId"
-        WHERE wm."clerkUserId" = ${userId}
-      )
+    >`WITH m AS (${memberWorkspace(userId)})
       SELECT '' AS "table", (SELECT coalesce(json_agg(m), '[]'::json) FROM m) AS "rows"
       UNION ALL ${Prisma.join(
         tableSpecs.map((spec) =>
@@ -189,17 +202,12 @@ export async function loadHouseholdRows(
         ),
         " UNION ALL ",
       )}`;
-    const [meta] = results.find((result) => result.table === "")!.rows as {
-      id: string;
-      revision: number;
-      resetRevision: number;
-    }[];
+    const [meta] = results.find((result) => result.table === "")!
+      .rows as HouseholdRevision[];
     if (!meta) return null;
     const rows = readStored(results.filter((result) => result.table !== ""));
     return {
-      workspaceId: meta.id,
-      revision: meta.revision,
-      resetRevision: meta.resetRevision,
+      ...meta,
       rows: rows.filter((row): row is WireRow => !isUnreadable(row)),
       unreadable: rows.filter(isUnreadable),
     };
@@ -216,6 +224,48 @@ export async function loadHouseholdRows(
   return read();
 }
 
+// Same conversion check for a pull and a write. In a pair, each member
+// needs exactly one linked person naming the other, with one envelope.
+// Only this boolean crosses the boundary between the two personal budgets.
+const needsPeople = Prisma.sql`(
+  WITH members AS (
+    SELECT "userId" FROM "Member"
+    WHERE "workspaceId" = m."workspaceId" AND NOT "deleted"
+  ), linked AS (
+    SELECT "userId", "id", "kind", "linkedUserId" FROM "Account"
+    WHERE "workspaceId" = m."workspaceId" AND NOT "deleted"
+      AND ("kind" IN ('partner', 'reimbursements', 'former-partner')
+        OR ("linkedUserId" IS NOT NULL AND "closedAt" IS NULL))
+  )
+  SELECT EXISTS (SELECT 1 FROM linked WHERE "kind" <> 'person')
+    OR CASE WHEN (SELECT count(*) FROM members) <> 2
+      THEN EXISTS (SELECT 1 FROM linked)
+      ELSE EXISTS (
+        SELECT 1 FROM members a JOIN members b ON a."userId" <> b."userId"
+        WHERE (SELECT count(*) FROM linked WHERE "userId" = a."userId") <> 1
+          OR NOT EXISTS (
+            SELECT 1 FROM linked l
+            WHERE l."userId" = a."userId" AND l."linkedUserId" = b."userId"
+              AND (SELECT count(*) FROM "Category" c
+                   WHERE c."workspaceId" = m."workspaceId" AND NOT c."deleted"
+                     AND c."userId" = a."userId" AND c."counterpartyAccountId" = l."id") = 1
+          )
+      )
+    END
+)`;
+
+export async function lacksCounterpartyAccounts(db: Database, userId: string) {
+  const [row] = await db.$queryRaw<{ needed: boolean }[]>`
+    WITH m AS (${memberWorkspace(userId)})
+    SELECT ${needsPeople} AS needed FROM m`;
+  return row?.needed ?? false;
+}
+
+type PullHeader = HouseholdRevision & {
+  needsPeople: boolean;
+  confirmedOperationIds: string[];
+};
+
 /** Where a page of a pull ended: the last row's table and key. */
 export type PullPosition = { table: TableName; id: string };
 
@@ -229,14 +279,15 @@ export type PullPosition = { table: TableName; id: string };
 export async function pullRows(
   db: Database,
   input: {
-    workspaceId: string;
+    workspaceId?: string;
     viewerId: string;
     since: number | null;
-    revision: number;
+    revision?: number;
     after?: PullPosition;
     limit: number;
   },
 ): Promise<{
+  household?: PullHeader;
   rows: (WireRow | UnreadableRow)[];
   next?: PullPosition;
 }> {
@@ -245,48 +296,75 @@ export async function pullRows(
     : 0;
   if (start < 0) throw new Error("The pull position names no table");
   const specs = tableSpecs.slice(start);
+  // One Postgres statement gives the header, acknowledgements and rows
+  // the same snapshot, even if a save commits during the download.
+  const workspace = Prisma.sql`(SELECT "workspaceId" FROM m)`;
+  const confirmations =
+    input.after || input.since === null
+      ? Prisma.sql`ARRAY[]::text[]`
+      : Prisma.sql`ARRAY(
+        SELECT "operationId" FROM "Operation"
+        WHERE "workspaceId" = m."workspaceId" AND "actorId" = ${input.viewerId}
+          AND "revision" > ${input.since} AND "revision" <= m."revision"
+        ORDER BY "revision"
+      )`;
   const results = await db.$queryRaw<
     { table: string; rows: Record<string, unknown>[] }[]
-  >`${Prisma.join(
-    specs.map((spec) => {
-      const conditions = [
-        rowFilter(spec, Prisma.sql`${input.workspaceId}`, {
-          viewerId: input.viewerId,
-          ...(input.since === null
-            ? {}
-            : { since: input.since, includeDeleted: true }),
-        }),
-        Prisma.sql`x."revision" <= ${input.revision}`,
-      ];
-      const after = input.after;
-      if (after?.table === spec.table) {
-        const columns = keyColumns(spec);
-        conditions.push(
-          Prisma.sql`(${Prisma.raw(columns.map((column) => `x."${column.name}"`).join(", "))}) > (SELECT ${Prisma.raw(columns.map((column) => `k."${column.name}"`).join(", "))} FROM jsonb_to_record(${JSON.stringify(keyOf(spec, after.id))}::jsonb) AS k(${recordType(columns)}))`,
+  >`WITH m AS (${memberWorkspace(input.viewerId)})
+    SELECT '' AS "table", coalesce(json_agg(header), '[]'::json) AS "rows" FROM (
+      SELECT m.*, ${input.after ? Prisma.sql`false` : needsPeople} AS "needsPeople",
+        ${confirmations} AS "confirmedOperationIds"
+      FROM m
+    ) header
+    UNION ALL ${Prisma.join(
+      specs.map((spec) => {
+        const conditions = [
+          rowFilter(spec, workspace, {
+            viewerId: input.viewerId,
+            ...(input.since === null
+              ? {}
+              : { since: input.since, includeDeleted: true }),
+          }),
+          Prisma.sql`x."revision" <= ${input.revision ?? Prisma.sql`(SELECT "revision" FROM m)`}`,
+        ];
+        const after = input.after;
+        if (after?.table === spec.table) {
+          const columns = keyColumns(spec);
+          conditions.push(
+            Prisma.sql`(${Prisma.raw(columns.map((column) => `x."${column.name}"`).join(", "))}) > (SELECT ${Prisma.raw(columns.map((column) => `k."${column.name}"`).join(", "))} FROM jsonb_to_record(${JSON.stringify(keyOf(spec, after.id))}::jsonb) AS k(${recordType(columns)}))`,
+          );
+        }
+        return aggregate(
+          spec,
+          Prisma.sql`FROM ${identifier(spec.model)} x WHERE ${Prisma.join(conditions, " AND ")} ORDER BY ${Prisma.raw(
+            keyColumns(spec)
+              .map((column) => `x."${column.name}"`)
+              .join(", "),
+          )} LIMIT ${input.limit + 1}`,
         );
-      }
-      return aggregate(
-        spec,
-        Prisma.sql`FROM ${identifier(spec.model)} x WHERE ${Prisma.join(conditions, " AND ")} ORDER BY ${Prisma.raw(
-          keyColumns(spec)
-            .map((column) => `x."${column.name}"`)
-            .join(", "),
-        )} LIMIT ${input.limit + 1}`,
-      );
-    }),
-    " UNION ALL ",
-  )}`;
+      }),
+      " UNION ALL ",
+    )}`;
+  const [household] = results.find((result) => result.table === "")!
+    .rows as PullHeader[];
+  if (!household) return { rows: [] };
+  if (
+    input.workspaceId !== undefined &&
+    input.workspaceId !== household.workspaceId
+  )
+    throw new Error("The pull can't continue; start it again.");
   // Tables in order: the union's order isn't guaranteed.
   const order = new Map(specs.map((spec, index) => [spec.table, index]));
-  results.sort(
+  const tables = results.filter((result) => result.table !== "");
+  tables.sort(
     (a, b) =>
       order.get(a.table as TableName)! - order.get(b.table as TableName)!,
   );
-  const rows = readStored(results);
-  if (rows.length <= input.limit) return { rows };
+  const rows = readStored(tables);
+  if (rows.length <= input.limit) return { household, rows };
   const page = rows.slice(0, input.limit);
   const last = page.at(-1)!;
-  return { rows: page, next: { table: last.table, id: last.id } };
+  return { household, rows: page, next: { table: last.table, id: last.id } };
 }
 
 // Rows by table and id, deleted rows included, as they are now.
@@ -323,13 +401,10 @@ function groupKeys(keys: Pick<WireRow, "table" | "id">[]) {
   return byTable;
 }
 
-const recordType = (columns: { name: string; type: string }[]) =>
+const recordType = (columns: TableSpec["columns"]) =>
   Prisma.raw(
     columns
-      .map(
-        (column) =>
-          `"${column.name}" ${postgresTypes[column.type as keyof typeof postgresTypes]}`,
-      )
+      .map((column) => `"${column.name}" ${postgresTypes[column.type]}`)
       .join(", "),
   );
 
@@ -360,7 +435,7 @@ async function writeRows(
     );
     const key = keyColumns(spec);
     if (live.length) {
-      const columns = [...(spec.key === "key" ? key : []), ...spec.columns];
+      const { columns } = spec;
       const names = columns.map((column) => column.name);
       const conflict = ["workspaceId", ...key.map((column) => column.name)];
       steps.push(Prisma.sql`${Prisma.raw(`"w${steps.length}"`)} AS (
@@ -506,6 +581,7 @@ export async function writeChangeSet(
         command: json(operation.command),
         changeSet: json(stamped),
       },
+      select: { operationId: true },
     });
     return { revision, changeSet: stamped };
   });
@@ -662,127 +738,17 @@ export async function writeAtRevision(
   );
 }
 
-/** A member's household id, revision, and reset revision, or null. */
-export async function readHouseholdRevision(db: Database, userId: string) {
-  const member = await db.workspaceMember.findUnique({
-    where: { clerkUserId: userId },
-    select: {
-      workspace: { select: { id: true, revision: true, resetRevision: true } },
-    },
-  });
-  return member
-    ? {
-        workspaceId: member.workspace.id,
-        revision: member.workspace.revision,
-        resetRevision: member.workspace.resetRevision,
-      }
-    : null;
-}
-
-/**
- * Whether a member's household isn't all people yet, as lacksPeople asks of
- * the book: an account of a kind stored before every counterparty became a
- * person, or a budget without exactly one live person linked to the other
- * member with one paired envelope. Cheap enough to ask on every pull.
- */
-export async function lacksCounterpartyAccounts(
-  db: Database,
-  userId: string,
-): Promise<boolean> {
-  const workspace = await db.workspace.findFirst({
-    where: { members: { some: { clerkUserId: userId } } },
-    select: {
-      id: true,
-      budgetMembers: { where: { deleted: false }, select: { userId: true } },
-    },
-  });
-  if (!workspace) return false;
-  const workspaceId = workspace.id;
-  const members = workspace.budgetMembers.map((member) => member.userId);
-  const accounts = await db.account.findMany({
-    where: {
-      workspaceId,
-      deleted: false,
-      OR: [
-        { kind: { in: ["partner", "reimbursements", "former-partner"] } },
-        { linkedUserId: { not: null }, closedAt: null },
-      ],
-    },
-    select: { userId: true, id: true, kind: true, linkedUserId: true },
-  });
-  if (accounts.some((account) => account.kind !== "person")) return true;
-  if (members.length !== 2) return accounts.length > 0;
-  const envelopes = await db.category.findMany({
-    where: {
-      workspaceId,
-      deleted: false,
-      counterpartyAccountId: { in: accounts.map((account) => account.id) },
-    },
-    select: { userId: true, counterpartyAccountId: true },
-  });
-  return members.some((member) => {
-    const linked = accounts.filter((account) => account.userId === member);
-    return (
-      linked.length !== 1 ||
-      linked[0]!.linkedUserId === member ||
-      !members.includes(linked[0]!.linkedUserId!) ||
-      envelopes.filter(
-        (envelope) =>
-          envelope.userId === member &&
-          envelope.counterpartyAccountId === linked[0]!.id,
-      ).length !== 1
-    );
-  });
-}
-
-/** A member's operations written after one revision, through another. */
-export async function confirmedOperationIds(
-  db: Database,
-  input: {
-    workspaceId: string;
-    actorId: string;
-    after: number;
-    through: number;
-  },
-): Promise<string[]> {
-  const found = await db.operation.findMany({
-    where: {
-      workspaceId: input.workspaceId,
-      actorId: input.actorId,
-      revision: { gt: input.after, lte: input.through },
-    },
-    select: { operationId: true },
-    orderBy: { revision: "asc" },
-  });
-  return found.map((operation) => operation.operationId);
-}
-
-/**
- * A household's latest operations, newest first, without their change
- * sets: how many rows each changed (null once forgotten) and, for a
- * revert, the operation it reverted.
- */
 export async function recentOperations(
   db: Database,
   workspaceId: string,
   limit: number,
 ) {
-  return db.$queryRaw<
-    {
-      operationId: string;
-      actorId: string;
-      source: string;
-      type: string;
-      revision: number;
-      targetOperationId: string | null;
-      changes: number | null;
-    }[]
-  >`SELECT "operationId", "actorId", "source", "type", "revision",
-      "command"->>'targetOperationId' AS "targetOperationId",
-      CASE WHEN "changeSet" IS NULL THEN NULL
-        ELSE jsonb_array_length("changeSet"->'after') END AS "changes"
-    FROM "Operation" WHERE "workspaceId" = ${workspaceId}
-    ORDER BY "revision" DESC, "createdAt" DESC LIMIT ${limit}`;
+  return db.operation.findMany({
+    where: { workspaceId },
+    select: { operationId: true, type: true },
+    orderBy: [{ revision: "desc" }, { createdAt: "desc" }],
+    take: limit,
+  });
 }
 
 /** Forgets every operation of a household (development reseeding). */
@@ -790,10 +756,6 @@ export async function forgetOperations(db: Database, workspaceId: string) {
   await db.operation.deleteMany({ where: { workspaceId } });
 }
 
-/**
- * Records, in another household, that a member's operations were applied,
- * so retrying one after joining that household never applies it twice.
- */
 /**
  * Drops the commands and change sets a household's operations keep, leaving
  * only which operations ran, as when they hold a deleted member's records.
@@ -808,6 +770,10 @@ export async function forgetOperationRecords(
   });
 }
 
+/**
+ * Records, in another household, that a member's operations were applied,
+ * so retrying one after joining that household never applies it twice.
+ */
 export async function carryOperations(
   db: Database,
   input: { from: string; to: string; actorId: string },

@@ -4,9 +4,9 @@ import { randomUUID } from "node:crypto";
 import { PrismaClient } from "../../src/generated/prisma";
 import {
   createDatabaseCaller as createCaller,
+  deleteWorkspaces,
   invitationFrom,
 } from "./fixtures";
-import { ObservedRevision } from "../../src/server/api/trpc";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
 
 assertDevelopmentDatabase(process.env);
@@ -15,13 +15,7 @@ void test("reverts persist, remain idempotent, and cannot undo another member’
   const aliceId = `test-undo-alice-${randomUUID()}`;
   const bobId = `test-undo-bob-${randomUUID()}`;
   const users = [aliceId, bobId];
-  const caller = (userId: string) =>
-    createCaller({
-      revision: new ObservedRevision(),
-      db,
-      userId,
-      headers: new Headers(),
-    });
+  const caller = (userId: string) => createCaller({ db, userId });
   const alice = caller(aliceId);
   const bob = caller(bobId);
   const month = "2026-10";
@@ -139,17 +133,7 @@ void test("reverts persist, remain idempotent, and cannot undo another member’
       { code: "CONFLICT", message: "Undo access denied" },
     );
   } finally {
-    const memberships = await db.workspaceMember.findMany({
-      where: { clerkUserId: { in: users } },
-    });
-    await db.workspace.deleteMany({
-      where: {
-        OR: [
-          { id: { in: memberships.map((member) => member.workspaceId) } },
-          { members: { none: {} }, budgetMembers: { some: { userId: bobId } } },
-        ],
-      },
-    });
+    await deleteWorkspaces(db, users);
     await db.user.deleteMany({ where: { clerkUserId: { in: users } } });
     await db.$disconnect();
   }

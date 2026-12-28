@@ -4,6 +4,7 @@ import {
   addMember,
   createBook,
   executeWithChanges,
+  personalLedger,
   previewBudgetProjection,
   projectBook,
   type Book,
@@ -1090,7 +1091,8 @@ void test("a budget view previews each status change exactly as it runs", () => 
   ];
   for (const command of commands) {
     const setup = withVisa();
-    const preview = previewBudgetProjection(setup.view(), command);
+    const ledger = personalLedger(setup.book(), "alan");
+    const preview = previewBudgetProjection(ledger, command);
     const ran = projectBook(
       executeWithChanges(setup.book(), "alan", command).book,
       "alan",
@@ -1099,7 +1101,7 @@ void test("a budget view previews each status change exactly as it runs", () => 
     assert.deepEqual(preview, ran, command.id);
     assert.throws(
       () =>
-        previewBudgetProjection(setup.view(), {
+        previewBudgetProjection(ledger, {
           ...command,
           date: "2026-10-08",
           ...(command.status === "archived" ? { adjustment: 12_000 } : {}),

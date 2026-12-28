@@ -3,15 +3,15 @@ import { PrismaClient } from "../src/generated/prisma";
 import { projectBook } from "../src/domain/engine";
 import {
   assertDevelopmentSeedEnvironment,
+  assertSeedScenario,
   developmentSeedIdentity,
   restoreDevelopmentWorkspace,
+  seedActivityDate,
   seedDevelopmentDatabase,
 } from "../src/server/dev/seed-database";
 import {
   buildDevelopmentSeed,
   developmentSeedScenarios,
-  developmentToday,
-  soloSeedScenario,
 } from "../src/server/dev/seed-scenarios";
 import { buildDevelopmentSeedBanks } from "../src/server/dev/seed-banks";
 
@@ -79,23 +79,11 @@ Existing seed data is left intact unless --reset is supplied.`);
         ? undefined
         : process.env.DEV_SEED_PARTNER_ID),
   );
-  if (
-    scenario &&
-    soloSeedScenario(scenario) &&
-    identity.partnerId !== developmentSeedIdentity(userId).partnerId
-  )
-    throw new Error(
-      "Solo scenarios use a mock former partner. Omit --partner.",
-    );
-  const asOf = values.date ?? developmentToday();
-  if (asOf > developmentToday())
-    throw new Error("Seed activity cannot be dated in the future.");
+  if (scenario) assertSeedScenario(identity, scenario);
+  const asOf = seedActivityDate(values.date);
   if (values["dry-run"]) {
     const seed = buildDevelopmentSeed({ ...identity, asOf, scenario });
-    const banks =
-      seed.scenario === "simple"
-        ? []
-        : buildDevelopmentSeedBanks(seed, identity.workspaceId);
+    const banks = buildDevelopmentSeedBanks(seed, identity.workspaceId);
     console.log(
       JSON.stringify(
         {

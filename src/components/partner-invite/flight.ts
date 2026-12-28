@@ -281,7 +281,7 @@ function locate(samples: Sample[], t: number) {
 // Friction bites hardest at first. The curve's steepness matches the speed
 // it touched down at, so it doesn't brake the instant it lands.
 function skidded(path: Route, since: number) {
-  const into = path.skid ? clamp(since / path.skid) : 1;
+  const into = clamp(since / path.skid);
   const { slide } = inviteConfig.flight;
   const bite = slide > 0 ? Math.max(2, (path.landing * path.skid) / slide) : 2;
   return { into, slid: slide * (1 - (1 - into) ** bite) };

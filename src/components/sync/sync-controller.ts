@@ -10,10 +10,10 @@ import { SyncError, type PullResult, type SyncTransport } from "./transport";
 // a budget isn't pulled for again until a hint (focus, another tab, an
 // answer from the server) suggests one may exist.
 
-export type SyncControllerOptions = {
+type SyncControllerOptions = {
   clientBuild: string;
   /** Resolves once the command in flight has been answered. */
-  commandSettled?: () => Promise<void>;
+  commandSettled: () => Promise<void>;
 };
 
 export class SyncController {
@@ -70,7 +70,7 @@ export class SyncController {
     if (this.hintsScheduled) return;
     this.hintsScheduled = true;
     setTimeout(() => {
-      void (this.options.commandSettled?.() ?? Promise.resolve()).then(() => {
+      void this.options.commandSettled().then(() => {
         this.hintsScheduled = false;
         const hints = this.hints.splice(0);
         let pull = false;
@@ -97,13 +97,6 @@ export class SyncController {
     }
   }
 
-  /** Try again: pulls now instead of waiting for the next retry. */
-  retryNow() {
-    if (this.retryTimer) clearTimeout(this.retryTimer);
-    this.retryTimer = null;
-    return this.request();
-  }
-
   stop() {
     this.stopped = true;
     if (this.retryTimer) clearTimeout(this.retryTimer);
@@ -111,11 +104,14 @@ export class SyncController {
 
   private async pullOnce() {
     if (this.stopped || this.store.halted) return;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     try {
       this.store.applyPull(await this.download());
       this.failures = 0;
       this.store.setSync({ refreshFailed: false });
     } catch (error) {
+      if (this.stopped) return;
       if (error instanceof SyncError) {
         if (error.kind === "staleClient" || error.kind === "signedOut") {
           this.store.setSync({ [error.kind]: true, refreshFailed: false });
@@ -131,7 +127,6 @@ export class SyncController {
       this.failures++;
       if (this.failures >= ATTENTION_AFTER_FAILURES)
         this.store.setSync({ refreshFailed: true });
-      if (this.retryTimer) clearTimeout(this.retryTimer);
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null;
         void this.request();
@@ -143,14 +138,16 @@ export class SyncController {
    * What changed since the revision the store holds, taken in whole. A pull
    * of one page is one consistent read. Later pages leave out rows changed
    * after the first page's revision, so what several pages bring can hold
-   * a row without its parent; the changes since that revision are pulled
-   * too, until they come in one page, before any of it is shown.
+   * a row without its parent. Unless every later page confirms the household
+   * was still at that revision, pull the changes too before showing anything.
    */
   private async download(): Promise<Omit<PullResult, "nextCursor">> {
-    let { pages, ...result } = await this.pages(this.store.confirmedRevision);
-    while (pages > 1) {
+    let { needsCatchUp, ...result } = await this.pages(
+      this.store.confirmedRevision,
+    );
+    while (needsCatchUp) {
       const next = await this.pages(result.revision);
-      pages = next.pages;
+      needsCatchUp = next.needsCatchUp;
       result = {
         revision: next.revision,
         rows: next.reset ? next.rows : [...result.rows, ...next.rows],
@@ -167,22 +164,22 @@ export class SyncController {
   // Every page of one pull, which the server reads at one revision.
   private async pages(
     since: number | null,
-  ): Promise<Omit<PullResult, "nextCursor"> & { pages: number }> {
+  ): Promise<Omit<PullResult, "nextCursor"> & { needsCatchUp: boolean }> {
     const rows: WireRow[] = [];
     const confirmed: string[] = [];
     let cursor: string | undefined;
     let first: PullResult | undefined;
-    let pages = 0;
+    let needsCatchUp = false;
     do {
       const page = await this.transport.pull({
         since,
-        cursor,
+        ...(cursor ? { cursor } : {}),
         clientBuild: this.options.clientBuild,
       });
       if (first && page.revision !== first.revision)
         throw new Error("Pull pages came from different revisions");
+      if (first && page.atCurrentRevision !== true) needsCatchUp = true;
       first ??= page;
-      pages++;
       rows.push(...page.rows);
       confirmed.push(...page.confirmedOperationIds);
       cursor = page.nextCursor;
@@ -192,7 +189,7 @@ export class SyncController {
       rows,
       reset: first.reset,
       confirmedOperationIds: confirmed,
-      pages,
+      needsCatchUp,
     };
   }
 }

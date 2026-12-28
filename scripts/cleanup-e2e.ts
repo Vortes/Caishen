@@ -8,7 +8,6 @@ import {
   RunJournal,
 } from "../tests/e2e/cleanup";
 import { cleanupServices } from "../tests/e2e/cleanup-clients";
-import { e2eEnvironment } from "../tests/e2e/environment";
 
 // Recovery is explicit and scoped to one journal; it never sweeps accounts.
 const [runId, ...extra] = process.argv.slice(2);
@@ -24,6 +23,7 @@ if (runId === "--list") {
   for (const file of files.filter((file) => file.endsWith(".json")))
     console.log(file.slice(0, -5));
 } else {
+  nextEnv.loadEnvConfig(process.cwd(), true);
   const journal = await RunJournal.open(recoveryDirectory, runId);
   let running = true;
   try {
@@ -41,8 +41,6 @@ if (runId === "--list") {
     throw new Error(
       `Run ${runId} still has a live process; refusing concurrent cleanup.`,
     );
-  nextEnv.loadEnvConfig(process.cwd());
-  e2eEnvironment(process.env);
   const auth = createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY });
   const db = new PrismaClient();
   try {

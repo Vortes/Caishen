@@ -1,6 +1,6 @@
 import type { Budget } from "./engine";
 import {
-  importEligibilityIssue,
+  isWaitingImport,
   matchesManualImport,
   type ImportEligibility,
 } from "./register-entry";
@@ -32,32 +32,58 @@ export function balanceImports(
   imports: readonly BalanceImport[],
   cutoff: string,
 ) {
-  return imports.filter((item) => {
+  const candidates = imports.filter((item) => {
+    if (item.pending || item.date > cutoff || !isWaitingImport(item))
+      return false;
     const account = budget.accounts.find(({ id }) => id === item.accountId);
-    const providerIds = new Set(
-      item.history.flatMap((entry) => [
-        entry.before?.providerTransactionId,
-        entry.after?.providerTransactionId,
-      ]),
-    );
-    const recorded = budget.transactions.some(
-      (transaction) =>
-        transaction.accountId === item.accountId &&
-        ((transaction.providerId !== undefined &&
-          providerIds.has(transaction.providerId)) ||
-          matchesManualImport(transaction, item)),
-    );
-    return (
-      (account?.kind === "cash" || account?.kind === "credit") &&
-      !importEligibilityIssue(item.eligibility) &&
-      !item.transactionId &&
-      !item.removed &&
-      !item.pending &&
-      !item.needsMatchReview &&
-      !item.quarantined &&
-      !item.error &&
-      !recorded &&
-      item.date <= cutoff
-    );
+    return account?.kind === "cash" || account?.kind === "credit";
   });
+  if (!candidates.length || !budget.transactions.length) return candidates;
+
+  function add<Key>(
+    index: Map<Key, BalanceImport[]>,
+    key: Key,
+    item: BalanceImport,
+  ) {
+    const entries = index.get(key);
+    if (entries) entries.push(item);
+    else index.set(key, [item]);
+  }
+
+  const byAccount = new Map<
+    string | null,
+    {
+      byProviderId: Map<string, BalanceImport[]>;
+      byAmount: Map<number, BalanceImport[]>;
+    }
+  >();
+  for (const item of candidates) {
+    let index = byAccount.get(item.accountId);
+    if (!index) {
+      index = { byProviderId: new Map(), byAmount: new Map() };
+      byAccount.set(item.accountId, index);
+    }
+    add(index.byAmount, item.amount, item);
+    for (const { before, after } of item.history) {
+      if (before) add(index.byProviderId, before.providerTransactionId, item);
+      if (after) add(index.byProviderId, after.providerTransactionId, item);
+    }
+  }
+
+  const recorded = new Set<BalanceImport>();
+  for (const transaction of budget.transactions) {
+    const index = byAccount.get(transaction.accountId);
+    if (!index) continue;
+    // Removed transactions still identify bank activity by provider ID.
+    if (transaction.providerId !== undefined) {
+      for (const item of index.byProviderId.get(transaction.providerId) ?? [])
+        recorded.add(item);
+    }
+    for (const item of index.byAmount.get(transaction.amount) ?? []) {
+      if (!recorded.has(item) && matchesManualImport(transaction, item))
+        recorded.add(item);
+    }
+    if (recorded.size === candidates.length) return [];
+  }
+  return candidates.filter((item) => !recorded.has(item));
 }

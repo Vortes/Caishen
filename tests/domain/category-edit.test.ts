@@ -186,9 +186,7 @@ void test("an unused category is deleted with its target, and a used one asks wh
       categoryId,
     });
   const ids = (deleted: Book) =>
-    stored(deleted)
-      .categories.filter((item) => !item.counterpartyAccountId)
-      .map((item) => item.id);
+    stored(deleted).categories.map((item) => item.id);
   assert.deepEqual(ids(remove("fun")), ["food", "rent"]);
   // An assignment of nothing is no history.
   assert.deepEqual(ids(remove("rent")), ["food", "fun"]);
@@ -213,18 +211,21 @@ void test("an unused category is deleted with its target, and a used one asks wh
 });
 
 void test("a deleted category's transactions and assigned money move to the category the user chose", () => {
-  const spend = (transactionId: string, extra: Partial<Command>) =>
-    ({
-      type: "transaction.upsert",
-      id: transactionId,
-      transactionId,
-      accountId: "checking",
-      date: "2026-10-02",
-      amount: -400,
-      payee: "Cafe",
-      categoryId: "food",
-      ...extra,
-    }) as Command;
+  type Upsert = Extract<Command, { type: "transaction.upsert" }>;
+  const spend = (
+    transactionId: string,
+    extra: Partial<Omit<Upsert, "type" | "id" | "transactionId">>,
+  ): Upsert => ({
+    type: "transaction.upsert",
+    id: transactionId,
+    transactionId,
+    accountId: "checking",
+    date: "2026-10-02",
+    amount: -400,
+    payee: "Cafe",
+    categoryId: "food",
+    ...extra,
+  });
   const book = plan(
     checking,
     add("food"),
@@ -282,6 +283,10 @@ void test("a deleted category's transactions and assigned money move to the cate
     moveTo: "rent",
   });
   const budget = rowsToBook(bookToRows(moved)).budgets.owner!;
+  assert.deepEqual(
+    budget.categories.map(({ id }) => id),
+    ["rent", "card:card"],
+  );
   assert.deepEqual(
     budget.transactions
       .filter(({ id }) => ["coffee", "lunch", "mistake"].includes(id))
@@ -369,9 +374,7 @@ void test("a deleted group takes its categories with it, moving their history to
   const moved = stored(remove("Bills", "food"));
   assert.deepEqual(moved.budget.groups, ["Pets"]);
   assert.deepEqual(
-    moved.categories
-      .filter((item) => !item.counterpartyAccountId)
-      .map((item) => [item.id, item.assigned]),
+    moved.categories.map((item) => [item.id, item.assigned]),
     [["food", 4_000]],
   );
   assert.throws(

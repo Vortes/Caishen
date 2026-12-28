@@ -118,7 +118,11 @@ test("the arrow keys move from the chosen option, and Enter picks and closes the
 
   const field = screen.getByRole("combobox", { name: "Category" });
   await user.click(field);
-  await user.keyboard("{ArrowDown}{ArrowDown}{ArrowUp}{ArrowDown}{Enter}");
+  await user.keyboard("{ArrowDown}{ArrowDown}{ArrowUp}");
+  expect(field.getAttribute("aria-activedescendant")).toBe(
+    screen.getByRole("option", { name: /Electric/ }).id,
+  );
+  await user.keyboard("{ArrowDown}{Enter}");
 
   expect(screen.getByRole("status", { name: "Chosen" }).textContent).toBe(
     "food",
@@ -387,7 +391,6 @@ function Picker({
   ...rest
 }: Partial<ComponentProps<typeof SearchListChoices>> & {
   picked?: string[];
-  // What taking a choice is refused with.
   refuse?: string;
 }) {
   return (
@@ -419,9 +422,8 @@ function Picker({
                 }
           }
           onChoose={(row, value) => {
-            if (refuse) return refuse;
             picked.push(`${value} ${rowName(row)}`);
-            return null;
+            return refuse ?? null;
           }}
           editor={{
             choice: "fixed",
@@ -545,14 +547,13 @@ test("typing filters the rows, and a name nobody has is a New row that takes cho
   expect(picked).toEqual(["half momx"]);
 });
 
-test("a click on a choice takes it, and the footer undoes them", async () => {
+test("clicking a choice applies it", async () => {
   const picked: string[] = [];
   const { user } = await openPicker({ picked });
 
   await user.click(screen.getByRole("button", { name: "half with Sam" }));
-  await user.click(screen.getByRole("button", { name: "Not shared" }));
 
-  expect(picked).toEqual(["half Sam", "none"]);
+  expect(picked).toEqual(["half Sam"]);
 });
 
 test("a choice that can't apply says why under its row and stays open", async () => {
@@ -568,7 +569,7 @@ test("a choice that can't apply says why under its row and stays open", async ()
     within(screen.getByRole("row", { name: /^Sam/ })).getByRole("alert")
       .textContent,
   ).toBe("Sam can't be shared with.");
-  expect(picked).toEqual([]);
+  expect(picked).toEqual(["half Sam"]);
 });
 
 test("the editor's choice opens a field in the row, which Enter submits", async () => {
@@ -724,12 +725,14 @@ test("Enter that confirms composed text takes nothing", async () => {
   expect(screen.getByRole("dialog", { name: "Who this is for" })).toBeDefined();
 });
 
-test("an arrow held with Shift selects text instead of moving across the choices", async () => {
+test("Shift+Left stays available for text selection without moving across the choices", async () => {
   const { user, search } = await openPicker();
   await user.keyboard("Sam{ArrowRight}");
   expect(highlighted(search)).toBe("full with Sam");
 
-  await user.keyboard("{Shift>}{ArrowLeft}{/Shift}");
+  expect(fireEvent.keyDown(search, { key: "ArrowLeft", shiftKey: true })).toBe(
+    true,
+  );
 
   expect(highlighted(search)).toBe("full with Sam");
 });
@@ -782,16 +785,13 @@ test("what the search highlights is always inside the grid it controls, the foot
   const grid = screen.getByRole("grid", { name: "Who is this for" });
   expect(search.getAttribute("aria-controls")).toBe(grid.id);
 
-  // Up from the first row stays; down past the last reaches the footer.
   await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
   const active = document.getElementById(
     search.getAttribute("aria-activedescendant") ?? "",
   );
-  expect(active).toBe(screen.getByRole("button", { name: "Not shared" }));
-  expect(grid.contains(active)).toBe(true);
-  expect(
-    active?.closest('[role="gridcell"]')?.closest('[role="row"]'),
-  ).not.toBeNull();
+  const footer = within(grid).getByRole("row", { name: "Not shared" });
+  const cell = within(footer).getByRole("gridcell");
+  expect(active).toBe(within(cell).getByRole("button", { name: "Not shared" }));
 });
 
 test("with no rows and no footer, the search controls nothing and isn't expanded", async () => {

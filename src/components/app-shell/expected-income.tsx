@@ -8,6 +8,7 @@ import { Field } from "~/components/ui/field";
 import { money } from "./model";
 import { useMoveMoney } from "./move-money";
 import { useShellData } from "./shell-data";
+import { useHoldOpen } from "./use-hold-open";
 import shell from "./shell.module.css";
 
 // The month's expected income, edited in place as in YNAB's summary: Enter
@@ -22,7 +23,7 @@ export function ExpectedIncomeProperty() {
   const opener = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const returning = useRef(false);
-  useEffect(() => (editing ? holdOpen() : undefined), [editing, holdOpen]);
+  useHoldOpen(editing, holdOpen);
   useEffect(() => {
     if (editing) input.current?.focus();
     else if (returning.current) {

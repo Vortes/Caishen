@@ -26,26 +26,22 @@ export function useSpendingReport({
   grouping: Grouping;
   enabled: boolean;
 }) {
-  const {
-    categories,
-    today,
-    month: { start },
-  } = data;
+  const { categories, month } = data;
   const query = api.budget.spending.useQuery(undefined, { enabled });
   const report = useMemo(
     () =>
-      query.data &&
-      buildReport({
-        entries: query.data.entries,
-        categories,
-        filters,
-        path,
-        grouping,
-        today,
-        start,
-        slots: SLOTS,
-      }),
-    [query.data, categories, filters, path, grouping, today, start],
+      enabled && query.data
+        ? buildReport({
+            entries: query.data.entries,
+            categories,
+            filters,
+            path,
+            grouping,
+            month,
+            slots: SLOTS,
+          })
+        : undefined,
+    [enabled, query.data, categories, filters, path, grouping, month],
   );
   return { report, error: query.error?.message };
 }

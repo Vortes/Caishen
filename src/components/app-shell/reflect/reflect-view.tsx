@@ -6,21 +6,22 @@ import {
   InfoIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useState, type ReactNode } from "react";
+import { monthName } from "~/components/budget/format";
 import { Button } from "~/components/ui/button";
 import {
   SegmentedControl,
   SegmentedControlItem,
 } from "~/components/ui/segmented-control";
 import { Skeleton } from "~/components/ui/skeleton";
-import { money, shortDay } from "../model";
+import { money } from "../model";
 import { useShellData } from "../shell-data";
 import shell from "../shell.module.css";
 import type { Highlight } from "./chart-utils";
 import type { SpendingEntry } from "~/domain/spending";
-import { BreakdownChart, BreakdownSkeleton } from "./breakdown-chart";
-import { DitherTrends } from "./dither-charts";
+import { BreakdownSkeleton } from "./breakdown-stage";
 import {
+  groupLabel,
   levelOf,
   rangeLabel,
   resolveRange,
@@ -31,8 +32,18 @@ import {
   type ReportKind,
 } from "./report";
 import { SpendingList, SpendingListSkeleton } from "./spending-list";
+import { useEntryDetails } from "./use-entry-details";
 import type { SpendingReport } from "./use-spending-report";
 import styles from "./reflect.module.css";
+
+// The Plan doesn't need the chart renderers. Keep the existing chart
+// placeholders until both the report and the renderer are available.
+const BreakdownChart = lazy(async () => ({
+  default: (await import("./breakdown-chart")).BreakdownChart,
+}));
+const DitherTrends = lazy(async () => ({
+  default: (await import("./dither-charts")).DitherTrends,
+}));
 
 export function ReflectView({
   spending: { report, error },
@@ -73,11 +84,7 @@ export function ReflectView({
       </Notice>
     );
 
-  const { from, to, months } = resolveRange(
-    filters.range,
-    month.current,
-    month.start,
-  );
+  const { from, to, months } = resolveRange(filters.range, month);
   const level = report?.level ?? levelOf(path, grouping);
   const narrowed = filters.categoryIds !== null || filters.accountIds !== null;
   const showAllDates =
@@ -111,6 +118,12 @@ export function ReflectView({
   const drilled = Boolean(path.group ?? path.categoryId);
   // The breakdown ring fills the report when nothing comes after it.
   const fill = kind === "breakdown" && !showList;
+  const chartPlaceholder =
+    kind === "breakdown" ? (
+      <BreakdownSkeleton fill={fill} />
+    ) : (
+      <div className={styles.ditherTrends} />
+    );
 
   // The crumbs, headline label, and grouping work without the spending, so
   // they stay up while it loads; only the amounts are bones.
@@ -148,11 +161,7 @@ export function ReflectView({
               data-kind={kind}
               data-fill={fill || undefined}
             >
-              {kind === "breakdown" ? (
-                <BreakdownSkeleton fill={fill} />
-              ) : (
-                <div className={styles.ditherTrends} />
-              )}
+              {chartPlaceholder}
             </div>
           )}
           {kind === "trends" && <MonthList months={months} />}
@@ -178,7 +187,9 @@ export function ReflectView({
         >
           {narrowed
             ? "Your category or account filters may be hiding some."
-            : "Spending shows up here once transactions are categorized."}
+            : drilled
+              ? "Try another category or date range."
+              : "Purchases count even without a category."}
           {clearFilters ?? showAllDates}
         </Notice>
       ) : (
@@ -195,25 +206,27 @@ export function ReflectView({
                     : "Spending trends chart"
                 }
               >
-                {kind === "breakdown" ? (
-                  <BreakdownChart
-                    items={report.chartItems}
-                    total={report.total}
-                    highlight={highlight}
-                    itemEntries={report.itemEntries}
-                    onOpenEntry={onOpenTransaction}
-                    afterSkeleton={ringShown}
-                    onSkeletonGone={clearRing}
-                    fill={fill}
-                  />
-                ) : (
-                  <DitherTrends
-                    items={report.chartItems}
-                    trend={report.trend}
-                    average={report.average}
-                    highlight={highlight}
-                  />
-                )}
+                <Suspense fallback={chartPlaceholder}>
+                  {kind === "breakdown" ? (
+                    <BreakdownChart
+                      items={report.chartItems}
+                      total={report.total}
+                      highlight={highlight}
+                      itemEntries={report.itemEntries}
+                      onOpenEntry={onOpenTransaction}
+                      afterSkeleton={ringShown}
+                      onSkeletonGone={clearRing}
+                      fill={fill}
+                    />
+                  ) : (
+                    <DitherTrends
+                      items={report.chartItems}
+                      trend={report.trend}
+                      average={report.average}
+                      highlight={highlight}
+                    />
+                  )}
+                </Suspense>
               </section>
             )}
           {kind === "trends" && report.total > 0 && (
@@ -311,26 +324,28 @@ function Crumbs({
     ? (categories.find((item) => item.id === path.categoryId)?.name ??
       "Uncategorized")
     : undefined;
-  const crumbs: { label: string; to?: DrillPath }[] = [
+  const crumbs: { level: string; label: string; to?: DrillPath }[] = [
     {
+      level: "root",
       label: narrowed ? "Some categories" : "All categories",
-      to: path.group ? {} : undefined,
+      to: {},
     },
     ...(path.group
       ? [
           {
-            label: path.group,
-            to: category ? { group: path.group } : undefined,
+            level: "group",
+            label: groupLabel(path.group),
+            to: category ? ({ group: path.group } as const) : undefined,
           },
         ]
       : []),
-    ...(category ? [{ label: category }] : []),
+    ...(category ? [{ level: "category", label: category }] : []),
   ];
   return (
     <nav className={styles.crumbs} aria-label="Report level">
       <ol>
         {crumbs.map((crumb, index) => (
-          <li key={crumb.label}>
+          <li key={crumb.level}>
             {index > 0 && (
               <ChevronRightIcon
                 size={12}
@@ -351,12 +366,6 @@ function Crumbs({
     </nav>
   );
 }
-
-const monthLabel = (month: string) =>
-  new Date(`${month}-15T12:00:00`).toLocaleDateString("en-US", {
-    month: "long",
-    year: "numeric",
-  });
 
 // Each month's total, so the columns' values never depend on hovering them.
 // The months come from the date filter, so they show while the totals load.
@@ -382,7 +391,7 @@ function MonthList({ months, report }: { months: string[]; report?: Report }) {
             key={month}
             className={`${styles.itemColumns} ${styles.staticRow}`}
           >
-            <span>{monthLabel(month)}</span>
+            <span>{monthName(month)}</span>
             <span className={`${shell.numeric} ${shell.muted}`} data-optional>
               {report && total !== undefined ? (
                 money(total - report.average, true)
@@ -405,6 +414,15 @@ function MonthList({ months, report }: { months: string[]; report?: Report }) {
   );
 }
 
+const entryHeader = (
+  <div className={`${styles.entryColumns} ${shell.columnHeader}`} aria-hidden>
+    <span>Date</span>
+    <span>Payee</span>
+    <span data-optional>Account</span>
+    <span className={shell.numeric}>Your share</span>
+  </div>
+);
+
 function EntryList({
   report,
   onOpen,
@@ -412,34 +430,21 @@ function EntryList({
   report: Report;
   onOpen: (entry: SpendingEntry) => void;
 }) {
-  const { accounts, partner } = useShellData();
+  const details = useEntryDetails();
   return (
     <div role="group" aria-label="Transactions">
-      <div
-        className={`${styles.entryColumns} ${shell.columnHeader}`}
-        aria-hidden
-      >
-        <span>Date</span>
-        <span>Payee</span>
-        <span data-optional>Account</span>
-        <span className={shell.numeric}>Your share</span>
-      </div>
+      {entryHeader}
       {report.entries.map((entry) => {
+        const { account, date, inflow, amount } = details(entry);
         const cells = (
           <>
-            <span className={shell.muted}>{shortDay(entry.date)}</span>
+            <span className={shell.muted}>{date}</span>
             <span className={shell.truncate}>{entry.payee}</span>
             <span className={`${shell.truncate} ${shell.faint}`} data-optional>
-              {entry.paidByYou
-                ? (accounts.find((item) => item.id === entry.accountId)?.name ??
-                  "Account")
-                : `Paid by ${partner?.name ?? "your partner"}`}
+              {account}
             </span>
-            <span
-              className={shell.numeric}
-              data-inflow={entry.amount < 0 || undefined}
-            >
-              {money(-entry.amount, true)}
+            <span className={shell.numeric} data-inflow={inflow}>
+              {amount}
             </span>
           </>
         );
@@ -487,12 +492,7 @@ const entryRows: [payee: number, account: number][] = [
 function EntryListSkeleton() {
   return (
     <div>
-      <div className={`${styles.entryColumns} ${shell.columnHeader}`}>
-        <span>Date</span>
-        <span>Payee</span>
-        <span data-optional>Account</span>
-        <span className={shell.numeric}>Your share</span>
-      </div>
+      {entryHeader}
       {entryRows.map(([payee, account], index) => (
         <div
           key={index}

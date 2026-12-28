@@ -83,13 +83,3 @@
   flex-grow: 1;
   background: var(--track);
 }
-
-.swatch {
-  display: flex;
-  flex: none;
-  width: 32px;
-  height: 6px;
-}
-.swatch > .segment {
-  flex-grow: 1;
-}

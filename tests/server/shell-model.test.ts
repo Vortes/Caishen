@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { bankImport } from "./bank-import-fixture";
+import type { CommandInput } from "../domain/fixtures/command";
 import {
   toShellData,
   type ShellSource,
@@ -9,20 +11,14 @@ import {
   createBook,
   execute,
   projectBook,
-  type Command,
   type CommandSource,
 } from "../../src/domain/engine";
 
 const month = "2026-10";
-type Input = Command extends infer T
-  ? T extends Command
-    ? Omit<T, "id">
-    : never
-  : never;
 function setup(cardBalance = 0, startMonth = month) {
   let book = createBook("owner", "Projection budget", startMonth);
   let operation = 0;
-  const run = (command: Input, source?: CommandSource) => {
+  const run = (command: CommandInput, source?: CommandSource) => {
     book = execute(
       book,
       "owner",
@@ -61,50 +57,12 @@ function setup(cardBalance = 0, startMonth = month) {
       },
       activeMonth,
     );
-  return { run, data };
-}
-
-function bankImport(
-  patch: Partial<ShellSource["imports"][number]> = {},
-): ShellSource["imports"][number] {
   return {
-    connectionId: "connection",
-    logicalId: "import",
-    fingerprint: "a".repeat(64),
-    providerAccountId: "provider-checking",
-    accountId: "checking",
-    transactionId: undefined,
-    categoryId: null,
-    date: "2026-10-20",
-    payee: "New merchant",
-    amount: -2_000,
-    pending: false,
-    removed: false,
-    needsMatchReview: false,
-    error: null,
-    history: [
-      {
-        kind: "added",
-        before: null,
-        after: {
-          provider: "plaid",
-          providerTransactionId: "provider-purchase",
-          providerAccountId: "provider-checking",
-          pendingTransactionId: null,
-          amountCents: 2_000,
-          currency: "USD",
-          date: "2026-10-20",
-          authorizedDate: null,
-          name: "New merchant",
-          merchantName: null,
-          pending: false,
-        },
-      },
-    ],
-    reviewEvidence: [],
-    quarantined: false,
-    eligibility: "eligible",
-    ...patch,
+    run,
+    data,
+    get book() {
+      return book;
+    },
   };
 }
 
@@ -231,9 +189,38 @@ void test("already recorded activity never counts twice before the inbox refresh
   }
 });
 
+void test("the Plan's review counts match the register across entered and imported purchases", () => {
+  const { run, data } = setup();
+  run({
+    type: "transaction.upsert",
+    transactionId: "lunch",
+    accountId: "card",
+    date: "2026-10-19",
+    amount: -1_500,
+    payee: "Lunch",
+    status: "posted",
+    reviewed: true,
+  });
+  const shell = data(month, month, [
+    bankImport(),
+    bankImport({ logicalId: "pending", accountId: "card", pending: true }),
+  ]);
+  assert.equal(shell.reviewCount(), 2);
+  assert.equal(shell.reviewCount("checking"), 1);
+  assert.equal(shell.reviewCount("card"), 1);
+  assert.deepEqual(
+    shell.transactions.filter((row) => row.needsReview).map((row) => row.payee),
+    ["New merchant", "Lunch"],
+  );
+});
+
 void test("each account signals its own review work, while untouched pending imports have no review dot", () => {
   const { run, data } = setup();
-  const pending = bankImport({ pending: true, accountId: "card" });
+  const pending = bankImport({
+    logicalId: "pending",
+    pending: true,
+    accountId: "card",
+  });
   let shell = data(month, month, [bankImport(), pending]);
   assert.equal(
     shell.accounts.find(({ id }) => id === "checking")!.toReview,
@@ -445,6 +432,7 @@ void test("a positive payment reserve below the working balance is underfunded",
   const payment = data().categories.find(
     (category) => category.id === "card:card",
   )!;
+  assert.equal(payment.status, "$5,412.48 more needed to pay in full");
   assert.equal(payment.funding, "underfunded");
 });
 
@@ -454,15 +442,6 @@ void test("a zero payment reserve is underfunded while the card has debt", () =>
     (category) => category.id === "card:card",
   )!;
   assert.equal(payment.funding, "underfunded");
-});
-
-void test("the payment shortfall explains how much cash is needed to pay in full", () => {
-  const { run, data } = setup(-552_290);
-  run({ type: "assign", categoryId: "card:card", month, amount: 11_042 });
-  const payment = data().categories.find(
-    (category) => category.id === "card:card",
-  )!;
-  assert.equal(payment.status, "$5,412.48 more needed to pay in full");
 });
 
 for (const [period, viewMonth, activeMonth] of [
@@ -514,7 +493,7 @@ for (const [description, balance, reserve, expectedFunding] of [
   });
 }
 
-void test("funded card purchases move cash into the payment reserve", () => {
+void test("funded purchases reserve cash and paying the card does not count them twice", () => {
   const { run, data } = setup();
   run({ type: "assign", categoryId: "Gifts", month, amount: 5_000 });
   run({
@@ -530,6 +509,20 @@ void test("funded card purchases move cash into the payment reserve", () => {
     (category) => category.id === "card:card",
   )!;
   assert.equal(payment.available, 5_000);
+  run({
+    type: "transaction.upsert",
+    transactionId: `register-payment-2:2026-10-03`,
+    date: "2026-10-03",
+    accountId: "checking",
+    transferAccountId: "card",
+    amount: -2_000,
+    payee: "Credit card payment",
+    status: "posted",
+  });
+  const spendingActivity = data()
+    .categories.filter((category) => !category.pays)
+    .reduce((total, category) => total + category.activity, 0);
+  assert.equal(spendingActivity, -5_000);
 });
 
 void test("a card payment consumes cash from the payment reserve", () => {
@@ -549,34 +542,6 @@ void test("a card payment consumes cash from the payment reserve", () => {
     (category) => category.id === "card:card",
   )!;
   assert.equal(payment.available, 3_000);
-});
-
-void test("paying the card does not count the purchase as a second expense", () => {
-  const { run, data } = setup();
-  run({ type: "assign", categoryId: "Gifts", month, amount: 5_000 });
-  run({
-    type: "transaction.upsert",
-    transactionId: "purchase",
-    accountId: "card",
-    categoryId: "Gifts",
-    amount: -5_000,
-    date: "2026-10-02",
-    payee: "Store",
-  });
-  run({
-    type: "transaction.upsert",
-    transactionId: `register-payment-2:2026-10-03`,
-    date: "2026-10-03",
-    accountId: "checking",
-    transferAccountId: "card",
-    amount: -2_000,
-    payee: "Credit card payment",
-    status: "posted",
-  });
-  const spendingActivity = data()
-    .categories.filter((category) => !category.pays)
-    .reduce((total, category) => total + category.activity, 0);
-  assert.equal(spendingActivity, -5_000);
 });
 
 void test("focused views include cash and credit overspending, unfunded targets, and available money", () => {
@@ -680,27 +645,19 @@ void test("changed opening history explains the domain refusal in its register r
         view: projectBook(book, "owner", month),
         connections: [],
         imports: [
-          {
+          bankImport({
             eligibility: "opening_snapshot_changed",
             connectionId: "bank",
             logicalId: "opening",
-            fingerprint: "a".repeat(64),
             providerAccountId: "provider",
-            accountId: "checking",
             date: "2026-10-10",
             payee: "Opening history",
             amount: -2500,
             pending,
-            removed: false,
-            needsMatchReview: false,
-            error: null,
             history: [],
-            reviewEvidence: [],
-            quarantined: false,
             categoryName: null,
             categoryId: undefined,
-            transactionId: undefined,
-          },
+          }),
         ],
       },
       month,
@@ -725,4 +682,23 @@ void test("changed opening history explains the domain refusal in its register r
       /may already be included in this account's opening balance/,
     );
   }
+});
+
+void test("card funding changes month at midnight in the budget timezone", (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: new Date("2026-09-30T16:00:00Z"),
+  });
+  const home = setup(-1_385);
+  home.run({ type: "settings.update", timezone: "Asia/Tokyo" });
+  const shell = toShellData({
+    view: projectBook(home.book, "owner", month, month),
+    connections: [],
+    imports: [],
+  });
+  assert.equal(shell.today, "2026-10-01");
+  assert.equal(
+    shell.categories.find((row) => row.id === "card:card")?.funding,
+    "underfunded",
+  );
 });

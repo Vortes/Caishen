@@ -1,41 +1,36 @@
+import { pausedAccountIds } from "./bank-paused-accounts";
 import { withBankAccountSuccessors } from "./bank-account-rows";
 import { bankAccountRowsSelection } from "./bank-account-rows";
 import { migrateBankAccounts } from "./bank-account-migration";
-import {
-  awaitsPaymentImport,
-  matchesManualImport,
-} from "~/domain/register-entry";
+import { awaitsPaymentImport } from "~/domain/register-entry";
 import {
   transferCounterparts,
   transferImportCommand,
 } from "~/domain/transfers";
-import { rememberedPaymentDestinations } from "./bank-payment-memory";
-import { pausedAccountIds } from "./bank-paused-accounts";
 import {
   cardPaymentPairs,
-  type ImportCandidate,
+  type ImportCandidate as Candidate,
+  paymentHistory,
   unrecordedImports,
 } from "./bank-card-payments";
 import { reimbursementShareForPayee } from "~/domain/payee-memory";
-import { createHash } from "node:crypto";
+import { ZodError } from "zod";
 import { composeChangeSets } from "~/domain/change-sets";
 import { counterpartyRegisterEntries } from "~/domain/counterparty";
 import {
   AccountingError,
   executeWithChanges,
-  type Book,
+  ownBudget,
   type Budget,
   type Command,
-  type Transaction,
 } from "~/domain/engine";
 import { personRole } from "~/domain/person-role";
 import { settlementLegId } from "~/domain/partner-settlements";
 import type { ChangeSet } from "~/domain/rows";
-import type { AccountingState } from "~/domain/shared-ledger";
 import {
   matchSettlements,
   namesPerson,
-  SETTLEMENT_MATCH_DAYS,
+  withinSettlementWindow,
   type SettlementCandidate,
 } from "~/lib/settlement-recognition";
 import { RevisionConflictError } from "~/server/storage/rows";
@@ -47,6 +42,7 @@ import {
   writeServerOperation,
   type Database,
 } from "./household";
+import { commandHash } from "./safety";
 
 // Payments in bank imports, recorded as transfers between owned accounts or
 // to and from counterparty accounts rather than as income or spending
@@ -62,8 +58,6 @@ import {
 //
 // Runs after a bank update, as its own operation, so a match can use
 // imports from either partner's connections, whichever arrived last.
-
-type Candidate = ImportCandidate;
 
 type Connections = ReadConnection<
   Awaited<ReturnType<Database["bankConnection"]["findMany"]>>[number]
@@ -84,7 +78,7 @@ async function settleOnce(db: Database, userId: string) {
   const { household, ledger } = opened;
   const memberIds = ledger.personal
     ? [userId]
-    : Object.keys((ledger.state as Book).budgets);
+    : Object.keys(ledger.state.budgets);
   for (const memberId of memberIds)
     await migrateBankAccounts(db, memberId, { reportUnreadable: false });
   const [stored, profiles] = await Promise.all([
@@ -95,24 +89,30 @@ async function settleOnce(db: Database, userId: string) {
         where: { clerkUserId: { in: memberIds } },
       }),
     ),
-    db.workspaceMember.findMany({
-      where: { workspaceId: household.workspaceId },
-      select: { clerkUserId: true, user: { select: { firstName: true } } },
-    }),
+    memberIds.length < 2
+      ? null
+      : db.user.findMany({
+          where: {
+            memberships: { some: { workspaceId: household.workspaceId } },
+          },
+          select: { clerkUserId: true, firstName: true },
+        }),
   ]);
-  const connections: Connections = stored.map((connection) =>
-    readBankConnection(
-      connection,
-      readImportStates(household.rows, connection.clerkUserId),
-    ),
-  );
-  const budgetOf = (state: AccountingState, id: string): Budget =>
-    "budgets" in state ? state.budgets[id]! : state.budget;
+  const importsByOwner = new Map<string, ReturnType<typeof readImportStates>>();
+  const connections: Connections = stored.map((connection) => {
+    const ownerId = connection.clerkUserId;
+    let imports = importsByOwner.get(ownerId);
+    if (!imports) {
+      imports = readImportStates(household.rows, ownerId);
+      importsByOwner.set(ownerId, imports);
+    }
+    return readBankConnection(connection, imports);
+  });
   const candidates = connections.flatMap((read) =>
     read.status === "ready"
       ? unrecordedImports(
           read,
-          budgetOf(ledger.state, read.connection.clerkUserId),
+          ownBudget(ledger.state, read.connection.clerkUserId),
         )
       : [],
   );
@@ -121,18 +121,14 @@ async function settleOnce(db: Database, userId: string) {
   const changeSets: ChangeSet[] = [];
   const commands: Command[] = [];
   const linked = new Map<string, string>();
-  const recorded = new Set(
+  const { recorded, destinationsOf, manualMatch } = paymentHistory(
+    ownBudget(book, userId),
     connections.flatMap((read) =>
       read.status === "ready" && read.connection.clerkUserId === userId
-        ? Object.values(read.state.resolved).flatMap((resolution) =>
-            resolution.transactionId ? [resolution.transactionId] : [],
-          )
+        ? [read.state]
         : [],
     ),
   );
-  const manualMatch = (transaction: Transaction, candidate: Candidate) =>
-    !recorded.has(transaction.id) &&
-    matchesManualImport(transaction, candidate);
   const run = (command: Command, links: [Candidate, string][]) => {
     const result = executeWithChanges(book, userId, command, "provider");
     book = result.book;
@@ -145,23 +141,8 @@ async function settleOnce(db: Database, userId: string) {
   };
 
   const own = candidates.filter((candidate) => candidate.userId === userId);
-  const day = (date: string) => Date.parse(`${date}T00:00:00Z`) / 86_400_000;
-  const destinations = rememberedPaymentDestinations(
-    budgetOf(book, userId),
-    connections.flatMap((read) =>
-      read.status === "ready" && read.connection.clerkUserId === userId
-        ? [read.state]
-        : [],
-    ),
-  );
-  const destinationsOf = (candidate: Candidate) =>
-    destinations(
-      candidate.accountId,
-      candidate.record.current.name,
-      candidate.amount,
-    );
   for (const candidate of own) {
-    const budget = budgetOf(book, userId);
+    const budget = ownBudget(book, userId);
     const existing = budget.transactions.filter(
       (transaction) =>
         !recorded.has(transaction.id) &&
@@ -178,8 +159,7 @@ async function settleOnce(db: Database, userId: string) {
           !linked.has(other.key) &&
           other.accountId === counterpart.accountId &&
           other.amount === -candidate.amount &&
-          Math.abs(day(other.date) - day(candidate.date)) <=
-            SETTLEMENT_MATCH_DAYS,
+          withinSettlementWindow(other.date, candidate.date),
       )
     )
       continue;
@@ -244,7 +224,7 @@ async function settleOnce(db: Database, userId: string) {
     own.filter((candidate) => !linked.has(candidate.key)),
     destinationsOf,
     (candidate) =>
-      budgetOf(book, userId).transactions.some((transaction) =>
+      ownBudget(book, userId).transactions.some((transaction) =>
         manualMatch(transaction, candidate),
       ),
   ))
@@ -254,7 +234,7 @@ async function settleOnce(db: Database, userId: string) {
     if (linked.has(candidate.key)) continue;
     const accounts = destinationsOf(candidate);
     if (accounts.length !== 1) continue;
-    const budget = budgetOf(book, userId);
+    const budget = ownBudget(book, userId);
     const other = budget.accounts.find((account) => account.id === accounts[0]);
     if (
       !other ||
@@ -281,32 +261,30 @@ async function settleOnce(db: Database, userId: string) {
           !linked.has(item.key) &&
           item.accountId === other.id &&
           item.amount === -candidate.amount &&
-          Math.abs(day(item.date) - day(candidate.date)) <=
-            SETTLEMENT_MATCH_DAYS,
+          withinSettlementWindow(item.date, candidate.date),
       )
     )
       continue;
     recordPayment(candidate, other.id);
   }
 
-  if (!ledger.personal) {
+  if (profiles) {
     // A partner goes by their profile's first name, else their budget's.
     const name = (id: string) => {
       const first = profiles
         .find((profile) => profile.clerkUserId === id)
-        ?.user.firstName?.trim();
+        ?.firstName?.trim();
       if (first) return first;
-      return budgetOf(book, id).name;
+      return ownBudget(book, id).name;
     };
     const ownCardPayment = (candidate: SettlementCandidate) =>
-      ownTransfer(budgetOf(book, candidate.userId), candidates, candidate);
+      ownTransfer(ownBudget(book, candidate.userId), candidates, candidate);
     for (const match of matchSettlements(
       candidates.filter((candidate) => !linked.has(candidate.key)),
       name,
       ownCardPayment,
     )) {
-      const paid = match.paid as Candidate;
-      const received = match.received as Candidate;
+      const { paid, received } = match;
       const settlementId = `settlement-${digest([paid.key, received.key])}`;
       // A rejected pair keeps its stable ID so later syncs leave it in review.
       if (
@@ -336,16 +314,18 @@ async function settleOnce(db: Database, userId: string) {
             [received, settlementLegId(settlementId, received.userId)],
           ],
         );
-      } catch {
+      } catch (error) {
+        if (!(error instanceof AccountingError || error instanceof ZodError))
+          throw error;
         // Left waiting in both inboxes, as an unmatched import is.
       }
     }
   }
 
-  // Fill only empty purchases whose payee already names a reimbursement
-  // person, in accounts the user hasn't archived or excluded.
-  const paused = pausedAccountIds(budgetOf(book, userId));
-  for (const transaction of budgetOf(book, userId).transactions) {
+  // Fill only empty purchases whose payee already names a reimbursement person.
+  const currentBudget = ownBudget(book, userId);
+  const paused = pausedAccountIds(currentBudget);
+  for (const transaction of currentBudget.transactions) {
     if (
       transaction.removed ||
       paused.has(transaction.accountId) ||
@@ -357,7 +337,7 @@ async function settleOnce(db: Database, userId: string) {
     )
       continue;
     const share = reimbursementShareForPayee(
-      budgetOf(book, userId),
+      ownBudget(book, userId),
       transaction,
     );
     if (!share) continue;
@@ -387,7 +367,7 @@ async function settleOnce(db: Database, userId: string) {
 
   // Your own deposits from a person who owes you, by their account's name.
   // The partner's payments are settlements instead.
-  const budget = budgetOf(book, userId);
+  const budget = ownBudget(book, userId);
   const people = new Map(
     budget.accounts
       .filter((account) => personRole(account) === "person")
@@ -400,9 +380,8 @@ async function settleOnce(db: Database, userId: string) {
         entry.accountId,
         (owed.get(entry.accountId) ?? 0) + entry.amount,
       );
-  for (const candidate of candidates) {
+  for (const candidate of own) {
     if (
-      candidate.userId !== userId ||
       linked.has(candidate.key) ||
       candidate.accountKind !== "cash" ||
       candidate.amount <= 0
@@ -431,7 +410,9 @@ async function settleOnce(db: Database, userId: string) {
         [[candidate, `${id}:receipt`]],
       );
       owed.set(personId, owed.get(personId)! - candidate.amount);
-    } catch {
+    } catch (error) {
+      if (!(error instanceof AccountingError || error instanceof ZodError))
+        throw error;
       // Left in the inbox for the user.
     }
   }
@@ -461,13 +442,14 @@ async function settleOnce(db: Database, userId: string) {
       ),
     ];
   });
-  const operationId = `bank.settle:${digest(commands.map((item) => item.id))}`;
+  const commandIds = commands.map((command) => command.id);
+  const operationId = `bank.settle:${digest(commandIds)}`;
   await writeServerOperation(db, opened, {
     actorId: userId,
     operationId,
     source: "provider",
     type: "bank.settle",
-    submitted: { commands: commands.map((command) => command.id) },
+    submitted: { commands: commandIds },
     changeSet: composeChangeSets(operationId, [
       ...changeSets,
       ...importChanges,
@@ -493,13 +475,12 @@ function ownTransfer(
   candidates: Candidate[],
   candidate: SettlementCandidate,
 ): boolean {
-  const day = (date: string) => Date.parse(`${date}T00:00:00Z`) / 86_400_000;
   const kind = (accountId: string) =>
     budget.accounts.find((account) => account.id === accountId)?.kind;
   const counterpart = (date: string, amount: number, accountKind?: string) =>
     amount === -candidate.amount &&
     accountKind === (candidate.amount < 0 ? "credit" : "cash") &&
-    Math.abs(day(date) - day(candidate.date)) <= SETTLEMENT_MATCH_DAYS;
+    withinSettlementWindow(date, candidate.date);
   return (
     budget.transactions.some(
       (transaction) =>
@@ -518,5 +499,4 @@ function ownTransfer(
   );
 }
 
-const digest = (parts: string[]) =>
-  createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
+const digest = (parts: string[]) => commandHash(parts).slice(0, 32);

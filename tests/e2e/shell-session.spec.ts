@@ -25,9 +25,7 @@ test("switching users in the same browser replaces the private budget and transa
   });
 
   await page.goto(shellPath);
-  await expect(
-    page.getByText("Sign in to see your budget here."),
-  ).toBeVisible();
+  await expect(page.getByLabel("Email address")).toBeVisible();
   await budgets.signIn(page, alice);
   await expect(page.getByText(alice.name, { exact: true })).toBeVisible();
   await expect(available(page, alice.category)).toHaveText("$175.00");
@@ -36,9 +34,7 @@ test("switching users in the same browser replaces the private budget and transa
 
   // Keep the same page and browser storage: clearing either would hide leaks.
   await budgets.signOut(page);
-  await expect(
-    page.getByText("Sign in to see your budget here."),
-  ).toBeVisible();
+  await expect(page.getByLabel("Email address")).toBeVisible();
   await expect(page.getByText(alice.name, { exact: true })).toHaveCount(0);
   await budgets.signIn(page, bob);
   await expect(page.getByText(bob.name, { exact: true })).toBeVisible();

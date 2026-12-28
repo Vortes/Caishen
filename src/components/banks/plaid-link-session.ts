@@ -39,15 +39,17 @@ export function clearPlaidLinkSession(
   }
 }
 
+function expired(expiration: string, now: number) {
+  const timestamp = Date.parse(expiration);
+  return !Number.isFinite(timestamp) || timestamp <= now;
+}
+
 export function savePlaidLinkSession(
   storage: LinkStorage,
   session: Omit<PlaidLinkSession, "version">,
   now = Date.now(),
 ) {
-  if (
-    !Number.isFinite(Date.parse(session.expiration)) ||
-    Date.parse(session.expiration) <= now
-  )
+  if (expired(session.expiration, now))
     throw new Error(
       "Your bank connection session expired. Try connecting again.",
     );
@@ -110,8 +112,7 @@ export function readPlaidLinkSession(
       error: `This bank connection was started by another Caishen account. ${restart}`,
     };
   }
-  const expiration = Date.parse(stored.expiration);
-  if (!Number.isFinite(expiration) || expiration <= now) {
+  if (expired(stored.expiration, now)) {
     clearPlaidLinkSession(storage);
     return { error: `Your bank connection session expired. ${restart}` };
   }

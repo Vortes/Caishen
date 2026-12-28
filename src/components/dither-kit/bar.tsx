@@ -1,32 +1,27 @@
 "use client";
 
 import { type ReactNode, useEffect } from "react";
-import {
-  type AreaVariant,
-  type StrokeVariant,
-  useChartPart,
-} from "./chart-context";
-import { SeriesContext } from "./series-context";
+import { type AreaVariant, useChartPart } from "./chart-context";
 
 export type BarProps = {
   dataKey: string;
   variant?: AreaVariant;
-  strokeVariant?: StrokeVariant;
   isClickable?: boolean;
+  /** A drill action replaces the chart's persistent series selection. */
+  onClick?: () => void;
   children?: ReactNode;
 };
 
 /**
  * One bar series. The dithered bars are painted on the canvas; this registers
- * the series and (when `isClickable`) lays transparent hit rects over each bar
- * — using the shared `barSlot` geometry so clicks line up with the pixels — to
- * select the series. The Legend offers the same toggle accessibly.
+ * the series and lays transparent hit rects over interactive bars using the
+ * shared `barSlot` geometry so clicks line up with the pixels.
  */
 export function Bar({
   dataKey,
   variant = "gradient",
-  strokeVariant = "solid",
   isClickable = false,
+  onClick,
   children,
 }: BarProps) {
   const ctx = useChartPart("Bar", "bar");
@@ -39,32 +34,31 @@ export function Bar({
   }
 
   useEffect(() => {
-    registerSeries({ dataKey, kind: "bar", variant, strokeVariant });
+    registerSeries({ dataKey, variant });
     return () => unregisterSeries(dataKey);
-  }, [dataKey, variant, strokeVariant, registerSeries, unregisterSeries]);
+  }, [dataKey, variant, registerSeries, unregisterSeries]);
 
   const band = ctx.bands[dataKey];
-  if (!ctx.ready || !band) return null;
+  if (!band) return null;
 
-  const seed = ctx.seedOf(dataKey);
-  const dimmed =
-    ctx.selectedDataKey !== null && ctx.selectedDataKey !== dataKey;
   const si = ctx.configKeys.indexOf(dataKey);
   const n = ctx.configKeys.length;
-  const onClick = () =>
-    ctx.selectDataKey(ctx.selectedDataKey === dataKey ? null : dataKey);
+  const activate =
+    onClick ??
+    (isClickable
+      ? () =>
+          ctx.selectDataKey(ctx.selectedDataKey === dataKey ? null : dataKey)
+      : undefined);
 
   return (
     <>
-      {isClickable &&
+      {activate &&
         band.map((b, i) => {
           const slot = ctx.barSlot(i, si, n);
           const top = ctx.y(b[1]);
           const base = ctx.y(b[0]);
           return (
-            // biome-ignore lint/a11y/noStaticElementInteractions: progressive enhancement; the Legend offers the same toggle accessibly
             <rect
-              // biome-ignore lint/suspicious/noArrayIndexKey: index is the stable category position
               key={i}
               x={slot.x}
               y={Math.min(top, base)}
@@ -72,13 +66,11 @@ export function Bar({
               height={Math.abs(base - top)}
               fill="transparent"
               style={{ cursor: "pointer" }}
-              onClick={onClick}
+              onClick={activate}
             />
           );
         })}
-      <SeriesContext value={{ dataKey, seed, dimmed }}>
-        {children}
-      </SeriesContext>
+      {children}
     </>
   );
 }

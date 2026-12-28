@@ -6,9 +6,10 @@ import {
   statusLine,
 } from "~/components/budget/category-row-status";
 import {
-  currentMonth,
+  formatMoney,
   monthName,
   moveMonth,
+  shortMonth,
   today,
 } from "~/components/budget/format";
 import type { State, View } from "~/components/budget/types";
@@ -33,8 +34,7 @@ import {
   planGroups,
   type Target,
 } from "~/domain/engine";
-
-export { isCounterparty };
+import type { Mappings } from "~/server/services/banks/inbox";
 import { namesPerson } from "~/lib/settlement-recognition";
 import {
   importCategory,
@@ -42,9 +42,6 @@ import {
   importRowId,
 } from "~/components/transactions/import-draft";
 import { describeTarget } from "./target-draft";
-
-// The shell's read-only view of one budget month, built from the same
-// `budget.state` query the production app uses.
 
 export type Funding =
   "funded" | "underfunded" | "overspent" | "credit" | "snoozed" | "empty";
@@ -151,12 +148,12 @@ export type Account = {
   toReview?: boolean;
   connection?: {
     institution: string;
-    synced: string;
+    live: boolean;
     needsAttention: boolean;
   };
 };
 
-export type Loan = {
+type Loan = {
   id: string;
   name: string;
   balance: number;
@@ -207,15 +204,13 @@ export type Transaction = {
   // counterparty account it moved, and the settlement it is one leg of.
   repayment?: {
     from: string;
-    account: string;
     settlementId?: string;
   };
-  history: { reason: string; amount: number }[];
 };
 
 export type ShellData = {
   budgetName: string;
-  preferences?: View["budget"]["settings"];
+  preferences: View["budget"]["settings"];
   month: {
     key: string;
     current: string;
@@ -230,6 +225,7 @@ export type ShellData = {
   categories: Category[];
   accounts: Account[];
   loans: Loan[];
+  reviewCount: (accountId?: string) => number;
   transactions: Transaction[];
   costToBeMe: number;
   expectedIncome: number | null;
@@ -252,9 +248,7 @@ const noActions: Transaction["actions"] = {
   repay: false,
 };
 
-export function syncedLabel(date: Date | null, error: string | null) {
-  if (error) return "Needs attention";
-  if (!date) return "Not synced yet";
+export function syncedLabel(date: Date) {
   const minutes = Math.round((date.getTime() - Date.now()) / 60_000);
   if (minutes > -60) return relative.format(minutes, "minute");
   if (minutes > -60 * 24)
@@ -271,10 +265,7 @@ function rateLabel(loan: View["loans"][number], month: string) {
 }
 
 function importReviewReason(item: State["imports"][number]) {
-  if (item.quarantined) return "Not imported from your bank";
-  if (item.loanId) return "Confirm this loan activity with your lender";
-  if (!item.accountId) return "Connect this bank account to a budget account";
-  if (item.removed || item.error) return "The bank changed this transaction";
+  if (item.error) return "The bank changed this transaction";
   if (item.needsMatchReview) return "Check that this matches the right entry";
   if (!item.pending) return "Imported from your bank";
   return undefined;
@@ -286,9 +277,24 @@ function importCategoryLabel(
   view: View,
   item: State["imports"][number],
   categoryName: Map<string, string>,
+  partnerName: string | undefined,
 ) {
   const categoryId = importCategory(view, item);
   const share = importShare(view, item);
+  // A transfer waits for the partner's matching import before it settles.
+  if (
+    partnerName &&
+    item.accountId &&
+    !item.transactionId &&
+    !categoryId &&
+    !share &&
+    namesPerson(item.payee, partnerName)
+  )
+    return {
+      categoryLabel: `Transfer: ${partnerName}`,
+      needsCategory: false,
+      reviewReason: `Waiting for ${partnerName}’s import to match`,
+    };
   const label =
     categoryId === READY_TO_ASSIGN
       ? transactionCategory("income", item.amount)
@@ -317,19 +323,6 @@ function importCardPaymentLabel(view: View, item: State["imports"][number]) {
     needsCategory: false,
   };
 }
-
-const historyReason: Record<
-  View["budget"]["transactions"][number]["history"][number]["reason"],
-  string
-> = {
-  created: "Created",
-  updated: "Updated",
-  categorized: "Categorized",
-  merged: "Merged",
-  removed: "Removed",
-  undone: "Undone",
-  redone: "Redone",
-};
 
 // YNAB's progress bar sections (support.ynab.com, "Progress Bars"): weekly
 // targets get a section per week; "set aside another" targets also get a
@@ -367,22 +360,22 @@ export type ShellSource = {
 
 export function toShellData(
   state: ShellSource,
-  activeMonth = currentMonth(),
+  activeMonth?: string,
 ): ShellData {
   const view = state.view;
   const month = view.month;
   const todayKey = today(view.budget.settings.timezone);
+  const fundingMonth = activeMonth ?? todayKey.slice(0, 7);
   const accountName = new Map(
     view.accounts.map((item) => [item.id, item.name]),
   );
   const loanName = new Map(view.loans.map((item) => [item.id, item.name]));
   // People go by their own name; the partner by the first name on their
   // Caishen profile.
-  const displayName = (account: { id: string; name: string }) =>
-    (account.id === partnerAccountOf(view.budget)?.id
-      ? state.partnerFirstName
-      : undefined) ?? account.name;
   const partnerAccount = partnerAccountOf(view.budget);
+  const displayName = (account: { id: string; name: string }) =>
+    (account.id === partnerAccount?.id ? state.partnerFirstName : undefined) ??
+    account.name;
   const partnerName = partnerAccount && displayName(partnerAccount);
   const counterparty = new Map(
     view.accounts
@@ -450,7 +443,7 @@ export function toShellData(
       ? view.accounts.find((account) => account.id === item.pairedAccountId)
       : undefined;
     const paymentNeeded =
-      card && !item.target && month === activeMonth
+      card && !item.target && month === fundingMonth
         ? Math.max(0, -card.balance - item.available)
         : 0;
     const name = categoryName.get(item.id)!;
@@ -587,160 +580,165 @@ export function toShellData(
     (item) => matched.get(item.matchedTransactionId ?? "") !== item,
   );
 
-  const transactions: Transaction[] = [
-    ...active.map((item): Transaction => {
-      const entry = classifyRegisterEntry(view.budget, item);
-      const counterpart =
-        "counterpart" in entry.shape ? entry.shape.counterpart : null;
-      const other = view.budget.accounts.find(
-        (account) => account.id === counterpart?.accountId,
-      );
-      const boundary = entry.fields.category === "boundary";
-      const categoryNotNeeded = entry.fields.category === "none";
-      const needsCategory = entry.fields.needsCategory;
-      // A repayment moves money out of a counterparty account, like a
-      // transfer, rather than earning it.
-      const repaidFrom =
-        item.linkedCounterpartyAccountId &&
-        counterparty.get(item.linkedCounterpartyAccountId);
-      const shareNames = [
-        ...new Set(
-          (item.lines ?? [item])
-            .map((line) => line.counterpartyShare)
-            .filter((share) => share?.amount)
-            .map((share) => {
-              const person = counterparty.get(share!.accountId);
-              return person && displayName(person);
-            }),
-        ),
-      ];
-      return {
-        id: item.id,
-        date: item.date,
-        payee: registerPayee(view.budget, item),
-        memo: item.memo,
-        accountId: item.accountId,
-        amount: item.amount,
-        status: matched.has(item.id) ? "pending" : item.status,
-        cleared: isCleared(item),
-        reconciled: Boolean(item.reconciled),
-        source: "budget",
-        matched: matched.has(item.id),
-        actions: transactionActions(view, item),
-        counterpart:
-          counterpart && other
-            ? {
-                id: counterpart.id,
-                accountId: other.id,
-                accountName: other.name,
-                date: counterpart.date,
-              }
-            : undefined,
-        needsReview: transactionNeedsReview(view, item),
-        categoryId: item.categoryId,
-        categoryLabel: categoryNotNeeded
-          ? entry.shape.kind === "card-payment"
-            ? cardPaymentCategoryLabel(view.budget, item.accountId, other?.id)
-            : "Category not needed"
-          : needsCategory
-            ? "Needs category"
-            : item.lines?.length === 1
-              ? (categoryName.get(item.lines[0]!.categoryId ?? "") ??
-                "Needs category")
-              : item.lines
-                ? `Split (${item.lines.length})`
-                : ((item.categoryId && categoryName.get(item.categoryId)) ??
-                  (item.counterpartyShare
-                    ? shareNames.join(", ")
-                    : undefined) ??
-                  (boundary
-                    ? "Inflow: Ready to Assign"
-                    : repaidFrom
-                      ? `Transfer: ${displayName(repaidFrom)}`
-                      : transactionCategory(entry.shape.kind, item.amount))),
-        needsCategory,
-        categoryNotNeeded,
-        forMonth:
-          item.expenseMonth !== item.date.slice(0, 7)
-            ? monthName(item.expenseMonth)
-            : undefined,
-        shareLabel: shareNames.join(" ") || undefined,
-        repayment: repaidFrom
+  // Plan and the sidebar need counts before the register is built.
+  const reviews = new Map<string | null, number>();
+  let total = 0;
+  const countReview = (
+    item: (typeof active)[number] | (typeof waiting)[number],
+  ) => {
+    if (item.accountId && inactive.has(item.accountId)) return;
+    if (!transactionNeedsReview(view, item)) return;
+    total++;
+    reviews.set(item.accountId, (reviews.get(item.accountId) ?? 0) + 1);
+  };
+  active.forEach(countReview);
+  waiting.forEach(countReview);
+  const reviewCount = (accountId?: string) =>
+    accountId === undefined ? total : (reviews.get(accountId) ?? 0);
+
+  let transactions: Transaction[] | undefined;
+  const register = () =>
+    [
+      ...active.map((item): Transaction => {
+        const entry = classifyRegisterEntry(view.budget, item);
+        const counterpart =
+          "counterpart" in entry.shape ? entry.shape.counterpart : null;
+        const other = view.budget.accounts.find(
+          (account) => account.id === counterpart?.accountId,
+        );
+        const boundary = entry.fields.category === "boundary";
+        const categoryNotNeeded = entry.fields.category === "none";
+        const needsCategory = entry.fields.needsCategory;
+        // A repayment moves money out of a counterparty account, like a
+        // transfer, rather than earning it.
+        const repaidFrom =
+          item.linkedCounterpartyAccountId &&
+          counterparty.get(item.linkedCounterpartyAccountId);
+        const repayment = repaidFrom
           ? {
               from: displayName(repaidFrom),
-              account: displayName(repaidFrom),
               settlementId: item.partnerSettlementId,
             }
-          : undefined,
-        history: item.history.map((entry) => ({
-          reason: historyReason[entry.reason],
-          amount: entry.amount,
-        })),
-      };
-    }),
-    ...waiting.map((item): Transaction => {
-      const entry = classifyRegisterEntry(view.budget, item);
-      return {
-        id: importRowId(item),
-        date: item.date,
-        payee: item.payee,
-        accountId: item.accountId,
-        amount: item.amount,
-        status: item.pending ? "pending" : "posted",
-        cleared: !item.pending,
-        reconciled: false,
-        source: "bank",
-        matched: false,
-        pendingImport:
-          item.pending &&
-          !item.transactionId &&
-          !transactionNeedsReview(view, item),
-        actions: transactionActions(view, item),
-        needsReview: transactionNeedsReview(view, item),
-        reviewReason: entry.capabilities.record.ok
-          ? importReviewReason(item)
-          : entry.capabilities.record.reason,
-        ...importCategoryLabel(view, item, categoryName),
-        // Money to or from the partner waits for the partner's import of it,
-        // then both become one settlement.
-        ...(entry.capabilities.link.ok &&
-        partnerName &&
-        item.accountId &&
-        !item.transactionId &&
-        !importCategory(view, item) &&
-        !importShare(view, item) &&
-        namesPerson(item.payee, partnerName)
-          ? {
-              categoryLabel: `Transfer: ${partnerName}`,
-              needsCategory: false,
-              reviewReason: `Waiting for ${partnerName}’s import to match`,
-            }
-          : {}),
-        ...importCardPaymentLabel(view, item),
-        categoryNotNeeded: false,
-        history: [],
-      };
-    }),
-  ]
-    .map(readOnly)
-    .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+          : undefined;
+        const shareNames = [
+          ...new Set(
+            (item.lines ?? [item])
+              .map((line) => line.counterpartyShare)
+              .filter((share) => share?.amount)
+              .map((share) => {
+                const person = counterparty.get(share!.accountId);
+                return person && displayName(person);
+              }),
+          ),
+        ];
+        return {
+          id: item.id,
+          date: item.date,
+          payee: registerPayee(view.budget, item),
+          memo: item.memo,
+          accountId: item.accountId,
+          amount: item.amount,
+          status: matched.has(item.id) ? "pending" : item.status,
+          cleared: isCleared(item),
+          reconciled: Boolean(item.reconciled),
+          source: "budget",
+          matched: matched.has(item.id),
+          actions: transactionActions(view, item),
+          counterpart:
+            counterpart && other
+              ? {
+                  id: counterpart.id,
+                  accountId: other.id,
+                  accountName: other.name,
+                  date: counterpart.date,
+                }
+              : undefined,
+          needsReview: transactionNeedsReview(view, item),
+          categoryId: item.categoryId,
+          categoryLabel: categoryNotNeeded
+            ? entry.shape.kind === "card-payment"
+              ? cardPaymentCategoryLabel(view.budget, item.accountId, other?.id)
+              : "Category not needed"
+            : needsCategory
+              ? "Needs category"
+              : item.lines?.length === 1
+                ? (categoryName.get(item.lines[0]!.categoryId ?? "") ??
+                  "Needs category")
+                : item.lines
+                  ? `Split (${item.lines.length})`
+                  : ((item.categoryId && categoryName.get(item.categoryId)) ??
+                    (item.counterpartyShare
+                      ? shareNames.join(", ")
+                      : undefined) ??
+                    (boundary
+                      ? "Inflow: Ready to Assign"
+                      : repayment
+                        ? `Transfer: ${repayment.from}`
+                        : transactionCategory(entry.shape.kind, item.amount))),
+          needsCategory,
+          categoryNotNeeded,
+          forMonth:
+            item.expenseMonth !== item.date.slice(0, 7)
+              ? monthName(item.expenseMonth)
+              : undefined,
+          shareLabel: shareNames.join(" ") || undefined,
+          repayment,
+        };
+      }),
+      ...waiting.map((item): Transaction => {
+        const entry = classifyRegisterEntry(view.budget, item);
+        const needsReview = transactionNeedsReview(view, item);
+        return {
+          id: importRowId(item),
+          date: item.date,
+          payee: item.payee,
+          accountId: item.accountId,
+          amount: item.amount,
+          status: item.pending ? "pending" : "posted",
+          cleared: !item.pending,
+          reconciled: false,
+          source: "bank",
+          matched: false,
+          pendingImport: item.pending && !item.transactionId && !needsReview,
+          actions: transactionActions(view, item),
+          needsReview,
+          reviewReason: entry.capabilities.record.ok
+            ? importReviewReason(item)
+            : entry.capabilities.record.reason,
+          ...importCategoryLabel(
+            view,
+            item,
+            categoryName,
+            entry.capabilities.link.ok ? partnerName : undefined,
+          ),
+          ...importCardPaymentLabel(view, item),
+          categoryNotNeeded: false,
+        };
+      }),
+    ]
+      .map(readOnly)
+      .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+
+  const connectionByAccount = new Map<
+    string,
+    { connection: State["connections"][number]; live: boolean }
+  >();
+  for (const connection of state.connections)
+    for (const [providerId, { accountId }] of Object.entries<Mappings[string]>(
+      connection.accountMappings,
+    )) {
+      if (connectionByAccount.get(accountId)?.live) continue;
+      const live = isBankAccountLive(connection, providerId);
+      if (live || !connectionByAccount.has(accountId))
+        connectionByAccount.set(accountId, { connection, live });
+    }
 
   const accounts = view.accounts.map((item): Account => {
     const activity = imported.filter((entry) => entry.accountId === item.id);
     const working = activity.filter((entry) => entry.date <= `${month}-31`);
     const balance = working.reduce((sum, entry) => sum + entry.amount, 0);
     const posted = activity.reduce((sum, entry) => sum + entry.amount, 0);
-    const feeds = state.connections.flatMap((entry) =>
-      Object.entries(
-        (entry.accountMappings ?? {}) as Record<string, { accountId?: string }>,
-      ).flatMap(([providerId, mapping]) =>
-        mapping.accountId === item.id
-          ? [{ connection: entry, live: isBankAccountLive(entry, providerId) }]
-          : [],
-      ),
-    );
-    const feed = feeds.find((entry) => entry.live) ?? feeds[0];
-    const connection = feed?.connection;
+    const feed = connectionByAccount.get(item.id);
     return {
       id: item.id,
       name: displayName(item),
@@ -764,18 +762,15 @@ export function toShellData(
       closed: item.closed,
       ...(item.inactive ? { inactive: item.inactive } : {}),
       toReview:
-        transactions.some(
-          (transaction) =>
-            transaction.accountId === item.id && transaction.needsReview,
-        ) ||
+        reviewCount(item.id) > 0 ||
         (item.id === partnerAccount?.id &&
           view.partnerLedger.some(
             (row) => row.needsCategory || row.confirmed === false,
           )),
-      connection: connection && {
-        institution: connection.institutionName ?? "Connected bank",
-        synced: syncedLabel(connection.lastSyncedAt, connection.error),
-        needsAttention: !feed.live || needsAttention(connection),
+      connection: feed && {
+        institution: feed.connection.institutionName ?? "Connected bank",
+        live: feed.live,
+        needsAttention: needsAttention(feed.connection),
       },
     };
   });
@@ -814,15 +809,16 @@ export function toShellData(
       variable: item.variable,
       payment: item.minimumPayment,
       payoff: item.forecast.payoffMonth
-        ? new Date(
-            `${item.forecast.payoffMonth}-15T12:00:00`,
-          ).toLocaleDateString("en-US", { month: "short", year: "numeric" })
+        ? shortMonth(item.forecast.payoffMonth)
         : "Not on track to pay off",
       interest: item.forecast.interest,
       funded: item.funded,
       payments: item.payments.length,
     })),
-    transactions,
+    reviewCount,
+    get transactions() {
+      return (transactions ??= register());
+    },
     costToBeMe: view.costToBeMe,
     expectedIncome: view.expectedIncome,
     // Settings names the partner like the shell does: by first name.
@@ -874,10 +870,6 @@ export const shortDay = (date: string) =>
     day: "numeric",
   });
 
-const currency = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-});
 const signedCurrency = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
@@ -885,5 +877,5 @@ const signedCurrency = new Intl.NumberFormat("en-US", {
 });
 
 export function money(cents: number, signed = false) {
-  return (signed ? signedCurrency : currency).format(cents / 100);
+  return signed ? signedCurrency.format(cents / 100) : formatMoney(cents);
 }

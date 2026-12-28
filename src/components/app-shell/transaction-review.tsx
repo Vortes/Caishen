@@ -10,6 +10,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { newId } from "~/components/budget/format";
 import { useBudgetSelector } from "~/components/sync/hooks";
 import type { BudgetSnapshot } from "~/components/sync/budget-store";
+import { spendingCategory } from "~/domain/counterparty";
 import type { Command } from "~/domain/engine";
 import { TRANSACTION_ACTION_LIMIT } from "~/domain/register-entry";
 import { transactionSelectionActions } from "~/components/transactions/transaction-actions";
@@ -21,6 +22,7 @@ import type { Transaction } from "./model";
 import { useTransactionEntry } from "./transaction-entry";
 import { PaidBackByAction } from "./paid-back-by";
 import { ShareSelection } from "./share-selection";
+import { useHoldOpen } from "./use-hold-open";
 
 export function approveCommand(transactionIds: string[]): Command {
   return { type: "transaction.approve", id: newId(), transactionIds };
@@ -68,9 +70,9 @@ export function useReviewSelection({
   useEffect(() => {
     if (idle && stale.length) onCheck(stale, false);
   });
-  const selected = selectable.filter((item) => checked.includes(item.id));
+  const checkedIds = new Set(checked);
+  const selected = selectable.filter((item) => checkedIds.has(item.id));
   return {
-    selectable,
     selected,
     actions: transactionSelectionActions(selected),
   };
@@ -94,13 +96,11 @@ export function TransactionActions({
   // With nothing selected, the action bar keeps just the way back.
   if (!selected.length) return <ActionBar count={0} way={back} />;
   const { approve: approvable, enter: enterable, reject: rejectable } = actions;
-  const approvals = [
-    { label: "Approve", ids: approvable, save: review.approve },
-    { label: "Enter now", ids: enterable, save: review.enter },
-  ].filter((action) => action.ids.length > 0);
+  const action = approvable.length
+    ? { label: "Approve", ids: approvable, save: review.approve }
+    : { label: "Enter now", ids: enterable, save: review.enter };
   const overLimit =
-    approvable.length > TRANSACTION_ACTION_LIMIT ||
-    enterable.length > TRANSACTION_ACTION_LIMIT ||
+    action.ids.length > TRANSACTION_ACTION_LIMIT ||
     rejectable.length > TRANSACTION_ACTION_LIMIT;
   const busy = Boolean(entry.session);
   const ids = selected.map((item) => item.id);
@@ -111,10 +111,10 @@ export function TransactionActions({
       way={back}
       hint={overLimit && `Review up to ${TRANSACTION_ACTION_LIMIT} at a time.`}
     >
-      {approvals.map((action, index) => (
+      {action.ids.length > 0 && (
         <Button
           key={action.label}
-          variant={index === 0 ? "primary" : "secondary"}
+          variant="primary"
           size="sm"
           disabled={busy || action.ids.length > TRANSACTION_ACTION_LIMIT}
           onClick={() => action.save(action.ids)}
@@ -122,7 +122,7 @@ export function TransactionActions({
           <CircleCheckIcon aria-hidden />
           {action.label} ({action.ids.length})
         </Button>
-      ))}
+      )}
       {rejectable.length > 0 && (
         <Button
           size="sm"
@@ -168,7 +168,7 @@ function MoreAction({
   const review = useTransactionReview();
   const { holdOpen } = useTransactionEntry();
   const [open, setOpen] = useState(false);
-  useEffect(() => (open ? holdOpen() : undefined), [open, holdOpen]);
+  useHoldOpen(open, holdOpen);
   return (
     <Menu
       label="More transaction actions"
@@ -219,13 +219,8 @@ export function CategorizeAction({
   const { view, holdOpen } = useTransactionEntry();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => (open ? holdOpen() : undefined), [open, holdOpen]);
-  const categories = view.categories.filter(
-    (category) =>
-      !category.pairedAccountId &&
-      !category.pairedLoanId &&
-      !category.counterpartyAccountId,
-  );
+  useHoldOpen(open, holdOpen);
+  const categories = view.categories.filter(spendingCategory);
   const groups = new Map<string, typeof categories>();
   for (const category of categories) {
     const group = groups.get(category.group) ?? [];

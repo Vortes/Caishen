@@ -1,12 +1,18 @@
-import type { Budget } from "~/domain/engine";
+import { matchesManualImport } from "~/domain/register-entry";
+import { rememberedPaymentDestinations } from "./bank-payment-memory";
+import type { ImportRowState } from "./bank-import-rows";
+import type { Budget, Transaction } from "~/domain/engine";
 import { isRejectedSettlementImport } from "~/domain/partner-settlements";
 import { paysCard } from "~/lib/card-payment-recognition";
 import {
-  SETTLEMENT_MATCH_DAYS,
+  withinSettlementWindow,
   type SettlementCandidate,
 } from "~/lib/settlement-recognition";
 import type { StoredImport } from "~/server/integrations/transactions";
-import { bankImportEligibility } from "./bank-account-setup";
+import {
+  bankImportEligibility,
+  type OpeningIdIndex,
+} from "./bank-account-setup";
 import type { ReadConnection } from "./banks/inbox";
 
 export type ImportCandidate = SettlementCandidate & {
@@ -14,6 +20,29 @@ export type ImportCandidate = SettlementCandidate & {
   record: StoredImport;
   accountId: string;
 };
+
+export function paymentHistory(budget: Budget, states: ImportRowState[]) {
+  const destinations = rememberedPaymentDestinations(budget, states);
+  const recorded = new Set(
+    states.flatMap((state) =>
+      Object.values(state.resolved).flatMap((resolution) =>
+        resolution.transactionId ? [resolution.transactionId] : [],
+      ),
+    ),
+  );
+  return {
+    recorded,
+    destinationsOf: (candidate: ImportCandidate) =>
+      destinations(
+        candidate.accountId,
+        candidate.record.current.name,
+        candidate.amount,
+      ),
+    manualMatch: (transaction: Transaction, candidate: ImportCandidate) =>
+      !recorded.has(transaction.id) &&
+      matchesManualImport(transaction, candidate),
+  };
+}
 
 // A connection's imports that no budget transaction records yet, in the cash
 // accounts and credit cards they're mapped to, unless the user archived or
@@ -25,10 +54,10 @@ export function unrecordedImports(
   budget: Budget,
   { pending = false }: { pending?: boolean } = {},
 ): ImportCandidate[] {
-  const { connection, state } = read;
-  const mappings = read.importMappings ?? read.mappings;
+  const { connection, state, importMappings } = read;
+  const openingIds: OpeningIdIndex = new Map();
   return state.records.flatMap((record): ImportCandidate[] => {
-    const mapping = mappings[record.current.providerAccountId];
+    const mapping = importMappings[record.current.providerAccountId];
     const account = budget.accounts.find(
       (item) => item.id === mapping?.accountId,
     );
@@ -41,7 +70,7 @@ export function unrecordedImports(
       record.matchStatus !== "confirmed" ||
       state.resolved[record.id] ||
       isRejectedSettlementImport(budget, record.providerTransactionIds) ||
-      bankImportEligibility(mapping, record) !== "eligible" ||
+      bankImportEligibility(mapping, record, openingIds) !== "eligible" ||
       budget.transactions.some(
         (transaction) =>
           !transaction.removed &&
@@ -65,11 +94,9 @@ export function unrecordedImports(
   });
 }
 
-const day = (date: string) => Date.parse(`${date}T00:00:00Z`) / 86_400_000;
-
 /**
  * One person's checking outflows and card inflows that are one card payment:
- * the same amount, dated at most SETTLEMENT_MATCH_DAYS apart, recognized by
+ * the same amount, within the settlement window, recognized by
  * where that payee's payments went before or else by both descriptions, and
  * neither able to pair with anything else. A side that may be a payment
  * entered by hand pairs with nothing, so the payment is matched instead of
@@ -82,19 +109,27 @@ export function cardPaymentPairs(
 ): [cash: ImportCandidate, card: ImportCandidate][] {
   const paymentText = (candidate: ImportCandidate) =>
     /\b(?:payment|autopay|pmt)\b/i.test(candidate.record.current.name);
-  const matches = (cash: ImportCandidate, card: ImportCandidate) =>
-    cash.accountKind === "cash" &&
-    cash.amount < 0 &&
-    card.accountKind === "credit" &&
-    card.amount === -cash.amount &&
-    Math.abs(day(cash.date) - day(card.date)) <= SETTLEMENT_MATCH_DAYS &&
-    (destinationsOf(cash).length
-      ? destinationsOf(cash).includes(card.accountId)
-      : destinationsOf(card).includes(cash.accountId) ||
-        paysCard(cash.record.current.name, card.record.current.name)) &&
-    (destinationsOf(card).length
-      ? destinationsOf(card).includes(cash.accountId)
-      : destinationsOf(cash).length > 0 || paymentText(card));
+  const matches = (cash: ImportCandidate, card: ImportCandidate) => {
+    if (
+      cash.accountKind !== "cash" ||
+      cash.amount >= 0 ||
+      card.accountKind !== "credit" ||
+      card.amount !== -cash.amount ||
+      !withinSettlementWindow(cash.date, card.date)
+    )
+      return false;
+    const cashDestinations = destinationsOf(cash);
+    const cardDestinations = destinationsOf(card);
+    return (
+      (cashDestinations.length
+        ? cashDestinations.includes(card.accountId)
+        : cardDestinations.includes(cash.accountId) ||
+          paysCard(cash.record.current.name, card.record.current.name)) &&
+      (cardDestinations.length
+        ? cardDestinations.includes(cash.accountId)
+        : cashDestinations.length > 0 || paymentText(card))
+    );
+  };
   return candidates.flatMap((cash): [ImportCandidate, ImportCandidate][] => {
     const cards = candidates.filter((card) => matches(cash, card));
     if (cards.length !== 1) return [];

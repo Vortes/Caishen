@@ -7,8 +7,13 @@ import type {
   Transaction,
 } from "./engine";
 import { READY_TO_ASSIGN } from "./transfers";
-import { halfOf, isFullShare, shareBasis } from "./counterparty";
-import { personNamed } from "./people";
+import {
+  halfOf,
+  isFullShare,
+  shareBasis,
+  spendingCategory,
+} from "./counterparty";
+import { personNamed } from "./person-name";
 import { personRole } from "./person-role";
 
 // Payee memory, like YNAB's memorized payee category: the user's most recent
@@ -48,6 +53,20 @@ export function earlierPayees(budget: Pick<Budget, "transactions">): string[] {
   ];
 }
 
+type PayeeInput = { payee: string; accountId: string; amount?: number };
+
+function spendingAccount(budget: Budget, accountId: string) {
+  const account = budget.accounts.find((item) => item.id === accountId);
+  return account?.kind === "cash" || account?.kind === "credit"
+    ? account
+    : undefined;
+}
+
+function purposeCategory(budget: Budget, categoryId: string | undefined) {
+  const category = budget.categories.find((item) => item.id === categoryId);
+  return category && spendingCategory(category) ? category.id : undefined;
+}
+
 /**
  * The category a payee's memory prefills for a transaction in this account,
  * READY_TO_ASSIGN for Ready to Assign, or undefined when the payee has no
@@ -57,57 +76,44 @@ export function earlierPayees(budget: Pick<Budget, "transactions">): string[] {
  */
 export function rememberedCategory(
   budget: Budget,
-  {
-    payee,
-    accountId,
-    amount,
-  }: { payee: string; accountId: string; amount?: number },
+  { payee, accountId, amount }: PayeeInput,
 ): string | undefined {
-  const account = budget.accounts.find((item) => item.id === accountId);
+  const account = spendingAccount(budget, accountId);
   const memory = budget.payeeMemory?.[payeeKey(payee)];
-  if (
-    !account ||
-    (account.kind !== "cash" && account.kind !== "credit") ||
-    !memory
-  )
-    return undefined;
+  if (!account || !memory) return undefined;
   if (memory.kind === "readyToAssign")
     return account.kind === "cash" && (amount === undefined || amount > 0)
       ? READY_TO_ASSIGN
       : undefined;
-  const category = budget.categories.find(
-    (item) => item.id === memory.categoryId,
-  );
-  return category &&
-    !category.pairedAccountId &&
-    !category.pairedLoanId &&
-    !category.counterpartyAccountId
-    ? category.id
-    : undefined;
+  return purposeCategory(budget, memory.categoryId);
+}
+
+function payeeOutflow(
+  budget: Budget,
+  { payee, accountId, amount }: PayeeInput,
+) {
+  if (
+    amount === undefined ||
+    amount >= 0 ||
+    !spendingAccount(budget, accountId)
+  )
+    return undefined;
+  const total = Math.abs(amount);
+  const person = personNamed(budget.accounts, payee);
+  const share =
+    person &&
+    budget.categories.some((item) => item.counterpartyAccountId === person.id)
+      ? { accountId: person.id, amount: total }
+      : undefined;
+  return { total, share };
 }
 
 /** A payee that is one person's name defaults to their full outflow. */
 export function reimbursementShareForPayee(
   budget: Budget,
-  {
-    payee,
-    accountId,
-    amount,
-  }: { payee: string; accountId: string; amount?: number },
+  input: PayeeInput,
 ): CounterpartyShare | undefined {
-  const account = budget.accounts.find((item) => item.id === accountId);
-  if (
-    !account ||
-    (account.kind !== "cash" && account.kind !== "credit") ||
-    amount === undefined ||
-    amount >= 0
-  )
-    return undefined;
-  const person = personNamed(budget.accounts, payee);
-  return person &&
-    budget.categories.some((item) => item.counterpartyAccountId === person.id)
-    ? { accountId: person.id, amount: Math.abs(amount) }
-    : undefined;
+  return payeeOutflow(budget, input)?.share;
 }
 
 // The purchase amount a share remembered before memory kept it was sized
@@ -158,39 +164,25 @@ function sizedLike(
  */
 export function rememberedCounterpartyShare(
   budget: Budget,
-  {
-    payee,
-    accountId,
-    amount,
-  }: { payee: string; accountId: string; amount?: number },
+  input: PayeeInput,
 ): CounterpartyShare | undefined {
-  const person = reimbursementShareForPayee(budget, {
-    payee,
-    accountId,
-    amount,
-  });
-  if (person) return person;
-  const account = budget.accounts.find((item) => item.id === accountId);
-  const key = payeeKey(payee);
+  const outflow = payeeOutflow(budget, input);
+  if (!outflow || outflow.share) return outflow?.share;
+  const { total } = outflow;
+  const key = payeeKey(input.payee);
   const memory = budget.payeeMemory?.[key];
   if (
-    !account ||
-    (account.kind !== "cash" && account.kind !== "credit") ||
-    (memory?.kind !== "category" && memory?.kind !== "share") ||
-    (memory.kind === "category" &&
-      !rememberedCategory(budget, { payee, accountId, amount })) ||
-    amount === undefined ||
-    amount >= 0
+    !memory?.counterpartyShare ||
+    (memory.kind !== "category" && memory.kind !== "share") ||
+    (memory.kind === "category" && !purposeCategory(budget, memory.categoryId))
   )
     return undefined;
-  if (!memory.counterpartyShare) return undefined;
   const { of, ...share } = memory.counterpartyShare;
   const counterparty = budget.accounts.find(
     (item) => item.id === share.accountId,
   );
   const role = counterparty && personRole(counterparty);
   if (role !== "person" && role !== "partner") return undefined;
-  const total = Math.abs(amount);
   const sized =
     memory.kind === "share"
       ? total
@@ -217,16 +209,8 @@ function categorization(
     !["purchase", "refund", "income"].includes(transaction.kind)
   )
     return undefined;
-  const account = budget.accounts.find(
-    (item) => item.id === transaction.accountId,
-  );
   const key = payeeKey(transaction.payee);
-  if (
-    !account ||
-    (account.kind !== "cash" && account.kind !== "credit") ||
-    !key
-  )
-    return undefined;
+  if (!key || !spendingAccount(budget, transaction.accountId)) return undefined;
   if (isFullShare(transaction))
     return {
       key,
@@ -235,16 +219,7 @@ function categorization(
       counterpartyShare: remembered(transaction),
     };
   if (transaction.categoryId) {
-    const category = budget.categories.find(
-      (item) => item.id === transaction.categoryId,
-    );
-    if (
-      !category ||
-      category.pairedAccountId ||
-      category.pairedLoanId ||
-      category.counterpartyAccountId
-    )
-      return undefined;
+    if (!purposeCategory(budget, transaction.categoryId)) return undefined;
     return {
       key,
       payee: transaction.payee,

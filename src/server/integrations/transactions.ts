@@ -3,13 +3,17 @@ import { z } from "zod";
 import {
   centsSchema,
   dateSchema,
+  InvalidProviderData,
   providerIdSchema,
   usdToCents,
 } from "./validation";
 
-export const plaidTransactionSchema = z.object({
+export const plaidIdentitySchema = z.object({
   transaction_id: providerIdSchema,
   account_id: providerIdSchema,
+});
+
+export const plaidTransactionSchema = plaidIdentitySchema.extend({
   pending_transaction_id: providerIdSchema.nullish(),
   pending: z.boolean(),
   amount: z.number().finite(),
@@ -21,27 +25,12 @@ export const plaidTransactionSchema = z.object({
   merchant_name: z.string().max(500).nullish(),
 });
 
-export interface ImportedTransaction {
-  provider: "plaid";
-  providerTransactionId: string;
-  providerAccountId: string;
-  pendingTransactionId: string | null;
-  /** Plaid convention: positive is an outflow; negative is an inflow. */
-  amountCents: number;
-  currency: "USD";
-  date: string;
-  authorizedDate: string | null;
-  name: string;
-  merchantName: string | null;
-  pending: boolean;
-}
-
 export function normalizePlaidTransaction(input: unknown): ImportedTransaction {
   const value = plaidTransactionSchema.parse(input);
   if (value.unofficial_currency_code)
-    throw new Error("Only USD transactions are supported.");
+    throw new InvalidProviderData("Only USD transactions are supported.");
   if (value.pending_transaction_id === value.transaction_id)
-    throw new Error("A transaction cannot replace itself.");
+    throw new InvalidProviderData("A transaction cannot replace itself.");
   return {
     provider: "plaid",
     providerTransactionId: value.transaction_id,
@@ -61,19 +50,7 @@ export function normalizePlaidTransaction(input: unknown): ImportedTransaction {
  * A provider transaction that could not be imported. Its sync page still
  * applies, so one unreadable record cannot hold back the rest of the account.
  */
-export interface QuarantinedTransaction {
-  providerTransactionId: string;
-  providerAccountId: string;
-  reason: "unsupported_currency" | "unreadable";
-  pending: boolean;
-  date: string | null;
-  name: string | null;
-  /** As the provider reported it, in `currency`. */
-  amount: number | null;
-  currency: string | null;
-}
-
-export const quarantinedTransactionSchema: z.ZodType<QuarantinedTransaction> = z
+export const quarantinedTransactionSchema = z
   .object({
     providerTransactionId: providerIdSchema,
     providerAccountId: providerIdSchema,
@@ -81,15 +58,14 @@ export const quarantinedTransactionSchema: z.ZodType<QuarantinedTransaction> = z
     pending: z.boolean(),
     date: dateSchema.nullable(),
     name: z.string().min(1).max(500).nullable(),
+    /** As the provider reported it, in `currency`. */
     amount: z.number().finite().nullable(),
     currency: z.string().min(1).max(20).nullable(),
   })
   .strict();
-
-const plaidIdentitySchema = z.object({
-  transaction_id: providerIdSchema,
-  account_id: providerIdSchema,
-});
+export type QuarantinedTransaction = z.infer<
+  typeof quarantinedTransactionSchema
+>;
 
 /**
  * Reads one provider transaction on its own. A record with a provider identity
@@ -102,11 +78,13 @@ export function readPlaidTransaction(
   | { transaction: ImportedTransaction }
   | { quarantined: QuarantinedTransaction }
   | { unidentifiable: true } {
-  const identity = plaidIdentitySchema.safeParse(input);
-  if (!identity.success) return { unidentifiable: true };
   try {
     return { transaction: normalizePlaidTransaction(input) };
-  } catch {
+  } catch (error) {
+    if (!(error instanceof z.ZodError || error instanceof InvalidProviderData))
+      throw error;
+    const identity = plaidIdentitySchema.safeParse(input);
+    if (!identity.success) return { unidentifiable: true };
     const fields = z
       .object({
         pending: z.boolean().catch(false),
@@ -143,29 +121,13 @@ export function readPlaidTransaction(
   }
 }
 
-export interface ImportHistoryEntry {
-  kind: "added" | "modified" | "pending_posted" | "removed" | "restored";
-  before: ImportedTransaction | null;
-  after: ImportedTransaction | null;
-}
-
-export interface StoredImport {
-  id: string;
-  namespace: string;
-  providerTransactionIds: string[];
-  current: ImportedTransaction;
-  categoryId: string | null;
-  removed: boolean;
-  matchStatus: "confirmed" | "needs_review";
-  history: ImportHistoryEntry[];
-}
-
-export const importedTransactionSchema: z.ZodType<ImportedTransaction> = z
+export const importedTransactionSchema = z
   .object({
     provider: z.literal("plaid"),
     providerTransactionId: providerIdSchema,
     providerAccountId: providerIdSchema,
     pendingTransactionId: providerIdSchema.nullable(),
+    /** Plaid convention: positive is an outflow, negative is an inflow. */
     amountCents: centsSchema,
     currency: z.literal("USD"),
     date: dateSchema,
@@ -180,7 +142,9 @@ export const importedTransactionSchema: z.ZodType<ImportedTransaction> = z
     "A transaction cannot replace itself",
   );
 
-export const storedImportSchema: z.ZodType<StoredImport> = z
+export type ImportedTransaction = z.infer<typeof importedTransactionSchema>;
+
+export const storedImportSchema = z
   .object({
     id: z.string().min(1).max(2048),
     namespace: providerIdSchema,
@@ -218,6 +182,9 @@ export const storedImportSchema: z.ZodType<StoredImport> = z
       ),
     "Stored provider aliases must be unique and include the current transaction",
   );
+
+export type StoredImport = z.infer<typeof storedImportSchema>;
+export type ImportHistoryEntry = StoredImport["history"][number];
 
 export const storedImportsSchema = z.array(storedImportSchema).max(50_000);
 
@@ -268,6 +235,19 @@ function withinPostingWindow(
   return difference <= 7 * 86_400_000;
 }
 
+function indexPendingByMerchant(records: StoredImport[], namespace: string) {
+  const groups = new Map<string, StoredImport[]>();
+  for (const record of records) {
+    if (record.namespace !== namespace || !record.current.pending) continue;
+    const merchant = merchantKey(record.current);
+    if (!merchant) continue;
+    const group = groups.get(merchant);
+    if (group) group.push(record);
+    else groups.set(merchant, [record]);
+  }
+  return groups;
+}
+
 export function applyTransactionSync(
   existing: readonly StoredImport[],
   delta: TransactionSyncDelta,
@@ -281,12 +261,17 @@ export function applyTransactionSync(
   const records = structuredClone(existing) as StoredImport[];
   const original = new Map(existing.map((record) => [record.id, record]));
   const reviewItems: ImportReviewItem[] = [];
-  const findAlias = (id: string) =>
-    records.find(
-      (record) =>
-        record.namespace === namespace &&
-        record.providerTransactionIds.includes(id),
-    );
+  const aliases = new Map<string, { record: StoredImport; index: number }>();
+  const indexAliases = (record: StoredImport, index: number) => {
+    if (record.namespace !== namespace) return;
+    // Preserve the first match even when an earlier record gains a shared alias.
+    for (const id of record.providerTransactionIds) {
+      const owner = aliases.get(id);
+      if (!owner || index < owner.index) aliases.set(id, { record, index });
+    }
+  };
+  records.forEach(indexAliases);
+  let pendingByMerchant: Map<string, StoredImport[]> | undefined;
   const imported = [
     ...new Map(
       [...delta.added, ...delta.modified].map((fact) => [
@@ -304,11 +289,13 @@ export function applyTransactionSync(
     .filter((fact) => fact.pending)
     .concat(imported.filter((fact) => !fact.pending));
   for (const fact of facts) {
-    const direct = findAlias(fact.providerTransactionId);
-    const pending =
+    const directMatch = aliases.get(fact.providerTransactionId);
+    const pendingMatch =
       !fact.pending && fact.pendingTransactionId
-        ? findAlias(fact.pendingTransactionId)
+        ? aliases.get(fact.pendingTransactionId)
         : undefined;
+    const direct = directMatch?.record;
+    const pending = pendingMatch?.record;
     const identityConflict =
       Boolean(direct && pending && direct.id !== pending.id) ||
       Boolean(
@@ -322,26 +309,25 @@ export function applyTransactionSync(
         !pending.current.pending &&
         pending.current.providerTransactionId !== fact.providerTransactionId,
       );
-    if (identityConflict) {
-      const conflict = direct ?? pending;
-      if (conflict) {
-        conflict.matchStatus = "needs_review";
-        reviewItems.push({
-          key: `identity:${namespace}:${fact.providerTransactionId}`,
-          kind: "conflicting_identity",
-          logicalTransactionId: conflict.id,
-          candidateIds: [direct?.id, pending?.id].filter((id): id is string =>
-            Boolean(id),
-          ),
-          message:
-            "Provider identity evidence conflicts with an existing transaction. Review before applying this update.",
-          incomingTransaction: fact,
-        });
-      }
+    const match = directMatch ?? pendingMatch;
+    if (match && identityConflict) {
+      const { record } = match;
+      record.matchStatus = "needs_review";
+      reviewItems.push({
+        key: `identity:${namespace}:${fact.providerTransactionId}`,
+        kind: "conflicting_identity",
+        logicalTransactionId: record.id,
+        candidateIds: [direct?.id, pending?.id].filter((id): id is string =>
+          Boolean(id),
+        ),
+        message:
+          "Provider identity evidence conflicts with an existing transaction. Review before applying this update.",
+        incomingTransaction: fact,
+      });
       continue;
     }
-    const record = direct ?? pending;
-    if (record) {
+    if (match) {
+      const { record, index } = match;
       // A replay of an obsolete pending alias must not replace its posted successor.
       if (
         direct &&
@@ -349,10 +335,8 @@ export function applyTransactionSync(
         fact.pending
       )
         continue;
-      if (!record.removed && sameFact(record.current, fact)) continue;
       if (
-        record.removed &&
-        removedIds.has(fact.providerTransactionId) &&
+        (!record.removed || removedIds.has(fact.providerTransactionId)) &&
         sameFact(record.current, fact)
       )
         continue;
@@ -372,24 +356,27 @@ export function applyTransactionSync(
         !record.providerTransactionIds.includes(fact.pendingTransactionId)
       )
         record.providerTransactionIds.push(fact.pendingTransactionId);
+      indexAliases(record, index);
       continue;
     }
 
     const id = `plaid:${encodeURIComponent(namespace)}:${encodeURIComponent(fact.providerTransactionId)}`;
-    const candidates =
-      !fact.pending && !fact.pendingTransactionId
-        ? records.filter(
-            (candidate) =>
-              candidate.namespace === namespace &&
-              candidate.current.pending &&
-              candidate.current.providerAccountId === fact.providerAccountId &&
-              Math.sign(candidate.current.amountCents) ===
-                Math.sign(fact.amountCents) &&
-              merchantKey(candidate.current) !== "" &&
-              merchantKey(candidate.current) === merchantKey(fact) &&
-              withinPostingWindow(candidate.current, fact),
-          )
-        : [];
+    const merchant =
+      !fact.pending && !fact.pendingTransactionId ? merchantKey(fact) : "";
+    let candidates: StoredImport[] = [];
+    if (merchant) {
+      // All pending facts have run. Keep record order, but a posting earlier
+      // in this batch may have retired a candidate since the index was built.
+      pendingByMerchant ??= indexPendingByMerchant(records, namespace);
+      candidates = (pendingByMerchant.get(merchant) ?? []).filter(
+        (candidate) =>
+          candidate.current.pending &&
+          candidate.current.providerAccountId === fact.providerAccountId &&
+          Math.sign(candidate.current.amountCents) ===
+            Math.sign(fact.amountCents) &&
+          withinPostingWindow(candidate.current, fact),
+      );
+    }
     const created: StoredImport = {
       id,
       namespace,
@@ -404,6 +391,7 @@ export function applyTransactionSync(
       history: [{ kind: "added", before: null, after: fact }],
     };
     records.push(created);
+    indexAliases(created, records.length - 1);
     if (candidates.length) {
       reviewItems.push({
         key: `pending-match:${namespace}:${fact.providerTransactionId}`,
@@ -417,7 +405,7 @@ export function applyTransactionSync(
   }
 
   for (const removed of delta.removed) {
-    const record = findAlias(removed.providerTransactionId);
+    const record = aliases.get(removed.providerTransactionId)?.record;
     if (
       !record ||
       record.removed ||
@@ -451,42 +439,4 @@ export function applyTransactionSync(
       : [{ logicalTransactionId: record.id, before, after: record }];
   });
   return { records, changes, reviewItems };
-}
-
-export interface ManualMatchCandidate {
-  id: string;
-  accountId: string;
-  date: string;
-  merchant: string;
-  amountCents: number;
-}
-
-export function findManualMatchCandidates(
-  transaction: ImportedTransaction,
-  candidates: readonly ManualMatchCandidate[],
-): string[] {
-  const key = merchantKey(transaction);
-  return candidates
-    .filter((candidate) => {
-      const candidateKey = candidate.merchant
-        .normalize("NFKC")
-        .toLocaleLowerCase("en-US")
-        .replace(/[^\p{L}\p{N}]+/gu, " ")
-        .trim();
-      const days =
-        Math.abs(
-          Date.parse(`${candidate.date}T00:00:00Z`) -
-            Date.parse(
-              `${transaction.authorizedDate ?? transaction.date}T00:00:00Z`,
-            ),
-        ) / 86_400_000;
-      return (
-        candidate.accountId === transaction.providerAccountId &&
-        key !== "" &&
-        candidateKey === key &&
-        days <= 7 &&
-        Math.sign(candidate.amountCents) === Math.sign(transaction.amountCents)
-      );
-    })
-    .map((candidate) => candidate.id);
 }

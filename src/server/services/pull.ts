@@ -1,28 +1,14 @@
 import { z } from "zod";
-import { Prisma } from "~/generated/prisma";
 import { rowIssues } from "~/domain/row-schemas";
 import { tableNames, type WireRow } from "~/domain/rows";
 import { MINIMUM_CLIENT_FORMAT } from "~/domain/client-format";
-import {
-  confirmedOperationIds,
-  pullRows,
-  readHouseholdRevision,
-  type PullPosition,
-} from "~/server/storage/rows";
+import { pullRows } from "~/server/storage/rows";
 import { refusal, type Database, type RevisionObserver } from "./household";
 import { addCounterpartyAccounts } from "./household-operations";
 import { budgetMaintenance, reportUnreadable } from "./stored-data";
 
 // sync.pull (ADR 0006): the rows a partner's browser holds, changed since
 // the revision it has, paged at one revision.
-
-/**
- * The oldest browser format the server still serves. A browser sends
- * `${format}:${build}` as its client build; one whose format is older is
- * told to reload (staleClient). Raise it when browsers that hold rows in
- * the old format could no longer read what the server sends.
- */
-export { MINIMUM_CLIENT_FORMAT } from "~/domain/client-format";
 
 export const PULL_PAGE_ROWS = 4_000;
 
@@ -52,6 +38,8 @@ function decode(cursor: string) {
   }
 }
 
+// Browsers send `${format}:${build}`. Raise MINIMUM_CLIENT_FORMAT when
+// older browsers can no longer read the rows the server sends.
 function clientFormat(build: string) {
   const format = Number(/^(\d+):/.exec(build)?.[1]);
   return Number.isSafeInteger(format) ? format : 0;
@@ -61,6 +49,7 @@ export type PullResult = {
   revision: number;
   rows: WireRow[];
   nextCursor?: string;
+  atCurrentRevision?: true;
   reset: boolean;
   confirmedOperationIds: string[];
 };
@@ -81,56 +70,37 @@ export async function pull(
 ): Promise<PullResult> {
   if (clientFormat(input.clientBuild) < MINIMUM_CLIENT_FORMAT)
     throw refusal("staleClient", "Reload Caishen to get the latest version.");
-  // Budgets made before counterparty accounts get them as they load.
-  if (!input.cursor) await addCounterpartyAccounts(db, viewerId, observe);
-  return db.$transaction(
-    (snapshot) => readPage(snapshot as Database, viewerId, input, observe),
-    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
-  );
-}
-
-async function readPage(
-  db: Database,
-  viewerId: string,
-  input: z.infer<typeof pullInputSchema>,
-  observe?: RevisionObserver,
-): Promise<PullResult> {
-  const household = await readHouseholdRevision(db, viewerId);
+  const cursor = input.cursor ? decode(input.cursor) : undefined;
+  if (cursor === null)
+    throw new Error("The pull can't continue; start it again.");
+  const page = (since: number | null) =>
+    pullRows(db, {
+      viewerId,
+      since,
+      ...cursor,
+      limit: PULL_PAGE_ROWS,
+    });
+  let read = await page(input.since);
+  // Only a household stored before people existed needs a write and a
+  // new snapshot. Never send the rows from before the conversion.
+  if (read.household?.needsPeople) {
+    await addCounterpartyAccounts(db, viewerId, observe);
+    read = await page(input.since);
+  }
+  const reset =
+    !cursor &&
+    input.since !== null &&
+    read.household !== undefined &&
+    (input.since > read.household.revision ||
+      input.since < read.household.resetRevision);
+  if (reset) read = await page(null);
+  const { household } = read;
   if (!household)
     throw refusal("noBudget", "Create your personal budget first.");
   observe?.(household.revision);
-  let page: {
-    revision: number;
-    since: number | null;
-    reset: boolean;
-    after?: PullPosition;
-  };
-  if (input.cursor) {
-    const cursor = decode(input.cursor);
-    // Another household's pages, or a broken cursor: the browser's pull
-    // fails and starts over.
-    if (cursor?.workspaceId !== household.workspaceId)
-      throw new Error("The pull can't continue; start it again.");
-    page = { ...cursor, reset: false };
-  } else {
-    const reset =
-      input.since !== null &&
-      (input.since > household.revision ||
-        input.since < household.resetRevision);
-    page = {
-      revision: household.revision,
-      since: reset ? null : input.since,
-      reset,
-    };
-  }
-  const read = await pullRows(db, {
-    workspaceId: household.workspaceId,
-    viewerId,
-    since: page.since,
-    revision: page.revision,
-    after: page.after,
-    limit: PULL_PAGE_ROWS,
-  });
+  if (household.needsPeople) throw budgetMaintenance();
+  const revision = cursor?.revision ?? household.revision;
+  const since = cursor ? cursor.since : reset ? null : input.since;
   const rows: WireRow[] = [];
   const unreadable = [];
   for (const row of read.rows) {
@@ -161,27 +131,22 @@ async function readPage(
     throw budgetMaintenance();
   }
   return {
-    revision: page.revision,
+    revision,
     rows,
+    ...(household.revision === cursor?.revision
+      ? { atCurrentRevision: true }
+      : {}),
     ...(read.next
       ? {
           nextCursor: encode({
             workspaceId: household.workspaceId,
-            revision: page.revision,
-            since: page.since,
+            revision,
+            since,
             after: read.next,
           }),
         }
       : {}),
-    reset: page.reset,
-    confirmedOperationIds:
-      input.cursor || page.since === null
-        ? []
-        : await confirmedOperationIds(db, {
-            workspaceId: household.workspaceId,
-            actorId: viewerId,
-            after: page.since,
-            through: page.revision,
-          }),
+    reset,
+    confirmedOperationIds: household.confirmedOperationIds,
   };
 }

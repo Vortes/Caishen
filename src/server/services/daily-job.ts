@@ -1,3 +1,4 @@
+import { pausedAccountIds } from "./bank-paused-accounts";
 import { clerkClient } from "@clerk/nextjs/server";
 import { bankImportNeedsReview } from "~/lib/bank-import-review";
 import { terminalBankConnectionStatuses } from "~/lib/bank-connection-lifecycle";
@@ -5,17 +6,18 @@ import {
   buildDailyReviewMessage,
   createResendClient,
   dailyReviewSchedule,
+  type DailyReviewSchedule,
 } from "~/server/integrations/daily-review";
-import { bankInbox, syncBanks } from "./banks";
-import { pausedAccountIds } from "./bank-paused-accounts";
+import { syncBanks } from "./banks";
 import type { BankUpdateOutcome } from "./banks/imports";
+import { bankInboxSnapshot } from "./banks/inbox";
 import { purgeBankProviderEvents } from "./bank-provider-events";
 import {
   cancelScheduledDailyReviews,
   claimDailyDelivery,
   dailyDeliveryPayloadSchema,
+  pendingDeliveryConditions,
   type DailyDeliveryPayload,
-  type DailyDeliveryTarget,
 } from "./daily-delivery";
 import { domainRefusal, jsonValue } from "./safety";
 import type { Budget } from "~/domain/engine";
@@ -24,23 +26,19 @@ import { budgetMaintenance, reportUnreadable, zodIssues } from "./stored-data";
 import { emailPreferenceToken } from "./email-preferences";
 import { sweepSpentInvitations } from "./partner-invites";
 
-/**
- * A member's budget and their household's revision, or null when they have
- * none. Refused while their plan is under maintenance.
- */
 async function readBudget(
   db: Database,
   userId: string,
-): Promise<{ budget: Budget; revision: number } | null> {
+): Promise<Budget | null> {
   const opened = await openHousehold(db, userId);
   if (!opened) return null;
   if (opened.ledger.status !== "ready") throw budgetMaintenance();
-  return { budget: opened.ledger.budget, revision: opened.household.revision };
+  return opened.ledger.budget;
 }
 
 interface DailyJobDependencies {
   syncBanks: typeof syncBanks;
-  bankInbox: typeof bankInbox;
+  bankInboxSnapshot: typeof bankInboxSnapshot;
   readBudget: typeof readBudget;
   verifiedEmail: (userId: string) => Promise<string>;
   send: (payload: DailyDeliveryPayload) => Promise<{ id: string }>;
@@ -51,11 +49,10 @@ interface DailyJobDependencies {
   ) => Promise<{ canceled: number }>;
 }
 
-const defaultDependencies: DailyJobDependencies = {
+const defaultDependencies: Omit<DailyJobDependencies, "cancel"> = {
   syncBanks,
-  bankInbox,
+  bankInboxSnapshot,
   readBudget,
-  cancel: cancelScheduledDailyReviews,
   async verifiedEmail(userId) {
     const user = await (await clerkClient()).users.getUser(userId);
     const email = user.emailAddresses.find(
@@ -80,21 +77,15 @@ const defaultDependencies: DailyJobDependencies = {
 async function preparePayload(
   db: Database,
   userId: string,
-  target: DailyDeliveryTarget,
+  target: DailyReviewSchedule,
   now: Date,
   dependencies: DailyJobDependencies,
 ): Promise<DailyDeliveryPayload> {
-  const [email, imports, freshness, read] = await Promise.all([
+  const [email, { budget, items, syncTimes }] = await Promise.all([
     dependencies.verifiedEmail(userId),
-    dependencies.bankInbox(db, userId),
-    db.bankConnection.findMany({
-      where: { clerkUserId: userId },
-      select: { lastSyncedAt: true },
-    }),
-    dependencies.readBudget(db, userId),
+    dependencies.bankInboxSnapshot(db, userId),
   ]);
-  if (!read) throw new Error("The personal budget is no longer available.");
-  const { budget } = read;
+  if (!budget) throw new Error("The personal budget is no longer available.");
   if (!budget.settings.emailEnabled)
     throw new Error("Daily email has been disabled.");
   // An archived or excluded account takes no review, like its bank activity.
@@ -105,17 +96,11 @@ async function preparePayload(
         !transaction.removed &&
         !transaction.reviewed &&
         !paused.has(transaction.accountId),
-    ).length + imports.filter(bankImportNeedsReview).length;
-  const allUpdated =
-    freshness.length > 0 &&
-    freshness.every((connection) => connection.lastSyncedAt);
-  const oldestSync = allUpdated
-    ? new Date(
-        Math.min(
-          ...freshness.map((connection) => connection.lastSyncedAt!.getTime()),
-        ),
-      )
-    : null;
+    ).length + items.filter(bankImportNeedsReview).length;
+  const oldestSync =
+    syncTimes.length > 0 && syncTimes.every((time) => time !== null)
+      ? syncTimes.reduce((oldest, time) => (time < oldest ? time : oldest))
+      : null;
   const unsubscribe = new URL("/email/unsubscribe", process.env.APP_BASE_URL);
   unsubscribe.searchParams.set("token", emailPreferenceToken(userId));
   return dailyDeliveryPayloadSchema.parse({
@@ -161,14 +146,13 @@ async function dailyEmailEnabled(
   userId: string,
   dependencies: DailyJobDependencies,
 ) {
-  const [user, read] = await Promise.all([
+  const [user, budget] = await Promise.all([
     db.user.findUnique({
       where: { clerkUserId: userId },
       select: { active: true },
     }),
     dependencies.readBudget(db, userId),
   ]);
-  const budget = read?.budget;
   return !!(user?.active && budget?.settings.emailEnabled);
 }
 
@@ -186,15 +170,7 @@ async function recoverDailyCancellations(
       where: {
         scheduledAt: { gt: now },
         ...(cursor ? { id: { gt: cursor } } : {}),
-        OR: [
-          { status: "scheduled", providerId: { not: null } },
-          { status: "preparing", providerId: null, firstAttemptAt: null },
-          {
-            status: { in: ["preparing", "sending", "failed", "unknown"] },
-            providerId: null,
-            firstAttemptAt: { not: null },
-          },
-        ],
+        OR: pendingDeliveryConditions,
       },
       select: { id: true, clerkUserId: true },
       orderBy: { id: "asc" },
@@ -333,17 +309,20 @@ export async function runDailyJob(
   if (!Number.isFinite(now.getTime()))
     throw new Error("The batch date must be valid.");
   const batchDate = now.toISOString().slice(0, 10);
-  const dependencies = { ...defaultDependencies, ...overrides };
-  dependencies.cancel =
-    overrides.cancel ??
-    ((client, userId, at) =>
-      cancelScheduledDailyReviews(
-        client,
-        userId,
-        at,
-        undefined,
-        dependencies.send,
-      ));
+  const dependencies: DailyJobDependencies = {
+    ...defaultDependencies,
+    ...overrides,
+    cancel:
+      overrides.cancel ??
+      ((client, userId, at) =>
+        cancelScheduledDailyReviews(
+          client,
+          userId,
+          at,
+          undefined,
+          dependencies.send,
+        )),
+  };
   const started = Date.now();
   const due = await dueConnections(db, now);
   const outcomes = await reconcileBanks(db, due, dependencies);
@@ -385,9 +364,8 @@ export async function runDailyJob(
       for (const member of members) {
         const userId = member.clerkUserId;
         try {
-          const read = await dependencies.readBudget(db, userId);
-          if (!read) continue;
-          const { budget } = read;
+          const budget = await dependencies.readBudget(db, userId);
+          if (!budget) continue;
           if (!emailReady || !budget.settings.emailEnabled) continue;
           const targets = dailyReviewSchedule(
             userId,

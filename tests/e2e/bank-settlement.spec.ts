@@ -1,5 +1,5 @@
-import { clerk, setupClerkTestingToken } from "@clerk/testing/playwright";
-import type { Page } from "@playwright/test";
+import { bankDate } from "./calendar";
+import type { Locator, Page } from "@playwright/test";
 import { connectSettlementBank } from "./bank-link-fixture";
 import { connectPartner } from "./partner-household";
 import { expect, shellPath, test } from "./shell-fixture";
@@ -26,55 +26,52 @@ async function openSettlement(page: Page, person: string, payee: string) {
   return form;
 }
 
+async function expectConfirmed(form: Locator) {
+  await expect(
+    form.getByText("Confirmed in both budgets.", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    form.getByRole("button", { name: "Confirm settlement" }),
+  ).toHaveCount(0);
+  await form.getByRole("button", { name: "Close", exact: true }).click();
+}
+
 test("matched bank payments open on the second click and one confirmation persists in both people's ledgers", async ({
   page,
-  browser,
-  budget,
   budgets,
   baseURL,
 }) => {
   test.setTimeout(180_000);
-  void budget;
+  await budgets.open(page);
   const identity = await connectPartner({
     page,
-    browser,
-    baseURL,
     budgets,
-    partnerName: "Alex",
+    partnerFirstName: "Alex",
   });
-  const context = await browser.newContext({
-    baseURL,
-    reducedMotion: "reduce",
-    timezoneId: "America/Los_Angeles",
-    locale: "en-US",
-  });
-  try {
-    const partner = await context.newPage();
-    await setupClerkTestingToken({ page: partner });
-    await partner.goto(shellPath);
-    await clerk.signIn({ page: partner, emailAddress: identity.email });
-    await expect(
-      partner.getByRole("heading", { name: "Plan", exact: true }),
-    ).toBeVisible();
-    const date = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "America/Los_Angeles",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(new Date());
-    const sender = await connectSettlementBank(page, baseURL!, {
-      date,
-      amount: 50,
-      name: "Venmo to Alex",
-    });
-    const recipient = await connectSettlementBank(partner, baseURL!, {
-      date,
-      amount: -50,
-      name: "Venmo from Caishen E2E",
-    });
+  await budgets.asPartner(identity, async (partner) => {
+    const date = bankDate();
+    const sender = await connectSettlementBank(
+      page,
+      baseURL!,
+      {
+        date,
+        amount: 50,
+        name: "Venmo to Alex",
+      },
+      950,
+    );
+    const recipient = await connectSettlementBank(
+      partner,
+      baseURL!,
+      {
+        date,
+        amount: -50,
+        name: "Venmo from Caishen E2E",
+      },
+      1050,
+    );
     await sender.sync();
     await recipient.sync();
-    await page.reload();
     await page.goto(shellPath);
     const form = await openSettlement(page, "Alex", "Venmo to Alex");
     await expect(form.getByRole("textbox")).toHaveCount(0);
@@ -87,13 +84,7 @@ test("matched bank payments open on the second click and one confirmation persis
 
     await page.reload();
     const confirmed = await openSettlement(page, "Alex", "Venmo to Alex");
-    await expect(
-      confirmed.getByText("Confirmed in both budgets.", { exact: true }),
-    ).toBeVisible();
-    await expect(
-      confirmed.getByRole("button", { name: "Confirm settlement" }),
-    ).toHaveCount(0);
-    await confirmed.getByRole("button", { name: "Close", exact: true }).click();
+    await expectConfirmed(confirmed);
 
     await partner.reload();
     const other = await openSettlement(
@@ -101,13 +92,7 @@ test("matched bank payments open on the second click and one confirmation persis
       "Caishen E2E",
       "Venmo from Caishen E2E",
     );
-    await expect(
-      other.getByText("Confirmed in both budgets.", { exact: true }),
-    ).toBeVisible();
-    await expect(
-      other.getByRole("button", { name: "Confirm settlement" }),
-    ).toHaveCount(0);
-    await other.getByRole("button", { name: "Close", exact: true }).click();
+    await expectConfirmed(other);
 
     // Another provider update and reload must not book either leg twice.
     await sender.sync();
@@ -121,7 +106,5 @@ test("matched bank payments open on the second click and one confirmation persis
       await expect(transactionRow(who, payee)).toHaveCount(1);
       await expect(accountBalance(who)).toHaveText(balance);
     }
-  } finally {
-    await context.close();
-  }
+  });
 });

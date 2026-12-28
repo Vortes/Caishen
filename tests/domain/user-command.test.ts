@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createBook, execute, type Command } from "../../src/domain/engine";
-import { budgetDay, prepareUserCommand } from "../../src/domain/user-command";
+import { budgetDay } from "../../src/domain/calendar-date";
+import { prepareUserCommand } from "../../src/domain/user-command";
 
 const now = new Date("2026-11-01T01:00:00Z");
 const budget = createBook("alice", "Alice", "2026-10").budgets.alice!;
@@ -33,6 +34,11 @@ void test("client and server command preparation respect the budget's local day"
   );
   const undated: Command = { ...command, date: undefined };
   const undatedOriginal = structuredClone(undated);
+  assert.throws(
+    () =>
+      prepareUserCommand({ ...budget, startMonth: "2026-11" }, undated, now),
+    /Record confirmed activity on or before today/,
+  );
   const opening = prepareUserCommand(budget, undated, now);
   const book = execute(
     createBook("alice", "Alice", "2026-10"),

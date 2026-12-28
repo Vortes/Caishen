@@ -1,8 +1,11 @@
 import type { View } from "~/components/budget/types";
 import { partnerAccountOf } from "~/domain/partner-ledger";
-import { classifyRegisterEntry } from "~/domain/register-entry";
+import {
+  classifyRegisterEntry,
+  needsPurchaseCategory,
+} from "~/domain/register-entry";
 import { bankImportNeedsReview } from "~/lib/bank-import-review";
-import { importCategory, type BankImport } from "./import-draft";
+import { importCategory, importRowId, type BankImport } from "./import-draft";
 
 type Transaction = View["budget"]["transactions"][number];
 
@@ -26,7 +29,7 @@ export function transactionNeedsReview(
   if (!("kind" in item)) return bankImportNeedsReview(item);
   return (
     !item.reviewed ||
-    classifyRegisterEntry(view.budget, item).fields.needsCategory ||
+    needsPurchaseCategory(item, view.budget.accounts) ||
     // A settlement with a former partner stays as it was when they parted.
     Boolean(
       item.partnerSettlementId &&
@@ -37,6 +40,22 @@ export function transactionNeedsReview(
       ),
     )
   );
+}
+
+export function selectedTransactions(
+  view: View,
+  imports: BankImport[],
+  ids: string[],
+) {
+  const recorded = new Map(
+    view.budget.transactions.map((item) => [item.id, item]),
+  );
+  const waiting = new Map(imports.map((item) => [importRowId(item), item]));
+  return ids.map((rowId) => ({
+    rowId,
+    transaction: recorded.get(rowId),
+    imported: waiting.get(rowId),
+  }));
 }
 
 export function transactionSelectionActions(
@@ -74,15 +93,18 @@ export function transactionActions(
     "kind" in item ? item : { ...item, categoryId: importCategory(view, item) },
   );
   const capabilities = entry.capabilities;
+  const actions = {
+    enter: capabilities.enter.ok,
+    reject: capabilities.reject.ok,
+    remove: capabilities.remove.ok,
+    categorize: capabilities.categorize.ok,
+  };
   if (entry.origin === "import") {
     return {
       select: capabilities.record.ok,
       edit: capabilities.record.ok ? "transaction" : null,
       approve: capabilities.approve.ok,
-      enter: capabilities.enter.ok,
-      reject: capabilities.reject.ok,
-      remove: capabilities.remove.ok,
-      categorize: capabilities.categorize.ok,
+      ...actions,
       share:
         capabilities.link.ok && capabilities.share.mode !== "none"
           ? capabilities.share.mode
@@ -99,10 +121,7 @@ export function transactionActions(
     select: !entry.transaction.removed,
     edit: entry.transaction.removed ? null : edit,
     approve: transactionNeedsReview(view, item) && capabilities.approve.ok,
-    enter: capabilities.enter.ok,
-    reject: capabilities.reject.ok,
-    remove: capabilities.remove.ok,
-    categorize: capabilities.categorize.ok,
+    ...actions,
     share: capabilities.share.mode === "none" ? null : capabilities.share.mode,
     repay: capabilities.repay.ok,
   };

@@ -1,9 +1,24 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { expect, test, vi } from "vitest";
+import { useBankAccountSetupForm } from "~/components/banks/bank-account-setup";
 import type { State } from "~/components/budget/types";
 import { SyncError } from "~/components/sync/transport";
-import type { RouterInputs } from "~/trpc/react";
-import { deferred, readyOverview, renderShell } from "./shell-harness";
+import { TRPCReactProvider, type RouterInputs } from "~/trpc/react";
+import { componentFetch } from "./component-server";
+import {
+  budgetFixture,
+  deferred,
+  readyOverview,
+  renderShell,
+} from "./shell-harness";
+import { FakeServer } from "./sync/fake-server";
 
 function connection(): State["connections"][number] {
   return {
@@ -107,15 +122,23 @@ test.each([false, true])(
       name: "American Express accounts in your budget",
     });
     expect(within(accounts).getAllByRole("listitem")).toHaveLength(5);
-    for (const { name } of cards)
-      expect(within(accounts).getByText(name)).toBeTruthy();
-    expect(within(accounts).getByText("-$123.45")).toBeTruthy();
-    expect(within(accounts).getAllByText("Not shared")).toHaveLength(4);
+    for (const { id, name } of cards) {
+      const row = within(within(accounts).getByText(name).closest("li")!);
+      if (id === "business") {
+        expect(row.getByText("-$123.45")).toBeTruthy();
+        expect(row.queryByText("Not shared")).toBeNull();
+      } else {
+        expect(row.getByText("Not shared")).toBeTruthy();
+        expect(row.queryByText(/\$/)).toBeNull();
+      }
+    }
     await shell.user.click(
       screen.getByRole("button", { name: "American Express options" }),
     );
     const menu = await screen.findByRole("menu");
-    expect(within(menu).queryByRole("menuitem", { name: /^Add / })).toBeNull();
+    expect(
+      within(menu).queryByRole("menuitem", { name: /^(Add|Review) / }),
+    ).toBeNull();
     expect(
       within(menu).getByText("Restore updates for 4 not shared"),
     ).toBeTruthy();
@@ -182,6 +205,17 @@ test("a re-shared checking account whose Plaid id changed shows as shared with i
   expect(within(menu).getByText("Choose shared accounts")).toBeTruthy();
 });
 
+async function openDiscover(
+  user: Awaited<ReturnType<typeof renderShell>>["user"],
+  action: RegExp,
+  title = "Add Discover to your budget",
+) {
+  await user.click(screen.getByRole("button", { name: "Banks" }));
+  await user.click(screen.getByRole("button", { name: "Discover options" }));
+  await user.click(await screen.findByRole("menuitem", { name: action }));
+  return screen.findByRole("dialog", { name: title });
+}
+
 test("a fresh bank connection can recover the existing account after Item permission is revoked", async () => {
   const account = {
     ...connection().accounts[0]!,
@@ -223,14 +257,11 @@ test("a fresh bank connection can recover the existing account after Item permis
       };
     },
   });
-  await shell.user.click(screen.getByRole("button", { name: "Banks" }));
-  await shell.user.click(
-    screen.getByRole("button", { name: "Discover options" }),
+  const dialog = await openDiscover(
+    shell.user,
+    /^Add 1 account/,
+    "Set up Discover accounts",
   );
-  await shell.user.click(
-    await screen.findByRole("menuitem", { name: /^Add 1 account/ }),
-  );
-  const dialog = await screen.findByRole("dialog", { name: /Discover/ });
   const existing = within(dialog).getByRole("combobox", { name: "Link to" });
   await shell.user.click(existing);
   expect(screen.getByRole("option", { name: "Checking" })).toBeTruthy();
@@ -241,6 +272,7 @@ test("a fresh bank connection can recover the existing account after Item permis
   await waitFor(() => expect(add.hasAttribute("disabled")).toBe(false));
   await shell.user.click(add);
   await waitFor(() => expect(setup).toHaveBeenCalledOnce());
+  expect(setup.mock.calls[0]![0].connectionId).toBe("replacement");
   expect(setup.mock.calls[0]![0].accounts).toEqual([
     {
       providerAccountId: "new-checking",
@@ -278,16 +310,7 @@ test("a loan with no bank balance offers setup and asks for confirmed lender ter
       };
     },
   });
-  await shell.user.click(screen.getByRole("button", { name: "Banks" }));
-  await shell.user.click(
-    screen.getByRole("button", { name: "Discover options" }),
-  );
-  await shell.user.click(
-    await screen.findByRole("menuitem", { name: /^Add 1 account/ }),
-  );
-  const dialog = await screen.findByRole("dialog", {
-    name: "Add Discover to your budget",
-  });
+  const dialog = await openDiscover(shell.user, /^Add 1 account/);
   expect(within(dialog).getByText(/hasn’t provided a balance/)).toBeTruthy();
   await shell.user.type(
     within(dialog).getByRole("textbox", { name: "Current principal owed" }),
@@ -330,16 +353,7 @@ test("an account missing required bank data has a review action that explains wh
   const shell = await renderShell({
     overview: () => readyOverview({ connections: [bank] }),
   });
-  await shell.user.click(screen.getByRole("button", { name: "Banks" }));
-  await shell.user.click(
-    screen.getByRole("button", { name: "Discover options" }),
-  );
-  await shell.user.click(
-    await screen.findByRole("menuitem", { name: /^Review 1 account/ }),
-  );
-  const dialog = await screen.findByRole("dialog", {
-    name: "Add Discover to your budget",
-  });
+  const dialog = await openDiscover(shell.user, /^Review 1 account/);
   await shell.user.click(
     within(dialog).getByRole("button", {
       name: /1 account can’t be added yet/,
@@ -352,9 +366,11 @@ test("an account missing required bank data has a review action that explains wh
 
 test("a loan balance arriving during setup replaces the missing balance field", async () => {
   let bank = connection();
+  const refresh = deferred();
   const shell = await renderShell({
     overview: () => readyOverview({ connections: [bank] }),
-    sync: (server) => {
+    sync: async (server) => {
+      await refresh.promise;
       bank = {
         ...bank,
         accounts: bank.accounts.map((account) => ({
@@ -371,24 +387,19 @@ test("a loan balance arriving during setup replaces the missing balance field", 
       };
     },
   });
-  await shell.user.click(screen.getByRole("button", { name: "Banks" }));
-  await shell.user.click(
-    screen.getByRole("button", { name: "Discover options" }),
-  );
-  await shell.user.click(
-    await screen.findByRole("menuitem", { name: /^Add 1 account/ }),
-  );
-  const dialog = await screen.findByRole("dialog", {
-    name: "Add Discover to your budget",
-  });
+  const dialog = await openDiscover(shell.user, /^Add 1 account/);
+  const principal = () =>
+    within(dialog).getByRole<HTMLInputElement>("textbox", {
+      name: "Current principal owed",
+    });
+  expect(principal().value).toBe("");
+  expect(principal().readOnly).toBe(false);
+  refresh.resolve();
   await within(dialog).findByText(
     "Confirm the APR and required payment with your lender.",
   );
-  expect(
-    within(dialog)
-      .getByRole("textbox", { name: "Current principal owed" })
-      .getAttribute("value"),
-  ).toBe("123.45");
+  expect(principal().value).toBe("123.45");
+  expect(principal().readOnly).toBe(true);
 });
 
 // Checking is ready to add; savings is still preparing at the bank.
@@ -410,13 +421,56 @@ function partlyPreparedBank(): State["connections"][number] {
   };
 }
 
+test("direct account setup retries a lost response with the same operation and balances", async () => {
+  const bank = partlyPreparedBank();
+  const attempts: RouterInputs["budget"]["setupBankAccounts"][] = [];
+  const serve = componentFetch(new FakeServer(budgetFixture()), "owner", {
+    "budget.setupBankAccounts": (input, server) => {
+      attempts.push(input);
+      return {
+        revision: server.revision,
+        changeSet: null,
+        rebased: false,
+        accountIds: ["checking"],
+      };
+    },
+  });
+  const fetch: typeof globalThis.fetch = async (address, init) => {
+    const response = await serve(address, init);
+    if (attempts.length === 1) throw new TypeError("Response lost");
+    return response;
+  };
+  vi.stubGlobal("fetch", fetch);
+  const onSaved = vi.fn();
+  const { result } = renderHook(
+    () =>
+      useBankAccountSetupForm({
+        state: { connections: [bank], view: null },
+        connection: bank,
+        updated: true,
+        onSaved,
+        runOnServer: async (_id, send) => {
+          await send(1);
+        },
+      }),
+    { wrapper: TRPCReactProvider },
+  );
+  await act(() => result.current.submit());
+  expect(result.current.error).toContain("Response lost");
+  expect(onSaved).not.toHaveBeenCalled();
+  await act(() => result.current.submit());
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toEqual(attempts[0]);
+  expect(onSaved).toHaveBeenCalledExactlyOnceWith(1);
+});
+
 // Answers each bank update when the test lets it finish.
 function bankChecks() {
-  const checks: ReturnType<typeof deferred<void>>[] = [];
+  const checks: ReturnType<typeof deferred>[] = [];
   return {
     checks,
     sync: async (server: { revision: number }) => {
-      const check = deferred<void>();
+      const check = deferred();
       checks.push(check);
       await check.promise;
       return {
@@ -436,12 +490,7 @@ async function openSetup(
   user: Awaited<ReturnType<typeof renderShell>>["user"],
   checks: ReturnType<typeof bankChecks>["checks"],
 ) {
-  await user.click(screen.getByRole("button", { name: "Banks" }));
-  await user.click(screen.getByRole("button", { name: "Discover options" }));
-  await user.click(await screen.findByRole("menuitem", { name: /^Add / }));
-  const dialog = await screen.findByRole("dialog", {
-    name: "Add Discover to your budget",
-  });
+  const dialog = await openDiscover(user, /^Add /);
   await waitFor(() => expect(checks).toHaveLength(1));
   vi.useFakeTimers({
     toFake: ["Date", "setTimeout", "clearTimeout"],
@@ -473,11 +522,12 @@ test("a refused save's error stays while the bank keeps preparing other accounts
     within(dialog).getByText("Your bank changed these accounts."),
   ).toBeTruthy();
 
-  // The bank is checked again for the account still preparing.
+  // The timer starts the check. The batched request arrives on a later tick.
   await vi.advanceTimersByTimeAsync(30_000);
-  expect(checks).toHaveLength(2);
+  await vi.waitFor(() => expect(checks).toHaveLength(2));
+  expect(add).toHaveProperty("disabled", true);
   checks[1]!.resolve();
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.waitFor(() => expect(add).toHaveProperty("disabled", false));
   expect(
     within(dialog).getByText("Your bank changed these accounts."),
   ).toBeTruthy();
@@ -490,16 +540,23 @@ test("checking the bank again in the background leaves the ready accounts editab
     overview: () => readyOverview({ connections: [bank] }),
     sync,
   });
-  const { dialog } = await openSetup(shell.user, checks);
-  const name = within(dialog).getByRole("textbox", { name: "Name" });
+  const { dialog, add } = await openSetup(shell.user, checks);
+  const name = () =>
+    within(dialog).getByRole<HTMLInputElement>("textbox", { name: "Name" });
 
   await vi.advanceTimersByTimeAsync(30_000);
-  expect(checks).toHaveLength(2);
-  expect(name.hasAttribute("disabled")).toBe(false);
+  await vi.waitFor(() => expect(checks).toHaveLength(2));
+  expect(add).toHaveProperty("disabled", true);
+  expect(name().disabled).toBe(false);
+  expect(name().readOnly).toBe(false);
+  fireEvent.change(name(), { target: { value: "Household checking" } });
+  expect(name().value).toBe("Household checking");
   expect(
     within(dialog).getByText(/Some accounts are still preparing/),
   ).toBeTruthy();
   checks[1]!.resolve();
+  await vi.waitFor(() => expect(add).toHaveProperty("disabled", false));
+  expect(name().value).toBe("Household checking");
 });
 
 test("a failed bank update's attention popover shows the connection's error", async () => {

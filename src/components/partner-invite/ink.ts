@@ -17,6 +17,15 @@ export function wetness(stroke: Stroke, now: number) {
   return 1 - clamp((now - stroke.dried) / (inviteConfig.ink.dry * 1000));
 }
 
+// A tap leaves both ends of the stroke at the same point.
+export function inkPools({ points }: Stroke) {
+  const first = points[0];
+  const last = points[points.length - 1];
+  const pool = inviteConfig.ink.thick * 0.42 * inviteConfig.ink.pool;
+  if (pool <= 0 || !first || !last) return [];
+  return [first, last].map(({ x, y }) => ({ x, y, radius: pool + 0.4 }));
+}
+
 // Slow pen, wide line; fast pen, thin line. Smoothed so width never jumps.
 export function strokeSegments(stroke: Stroke) {
   const { thin, thick } = inviteConfig.ink;

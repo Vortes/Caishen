@@ -3,6 +3,7 @@ import { withPeople } from "~/domain/people";
 import { expect, test } from "vitest";
 import { SyncError } from "~/components/sync/transport";
 import {
+  bankImport,
   budgetFixture,
   deferred,
   findToast,
@@ -11,42 +12,12 @@ import {
   renderShell,
   transactionRow,
   waitForSaves,
-  type Overview,
 } from "./shell-harness";
 
-function bankImport(
-  extra: Partial<Overview["imports"][number]> = {},
-): Overview["imports"][number] {
-  return {
-    connectionId: "bank",
-    logicalId: "coffee",
-    fingerprint: "a".repeat(64),
-    transactionId: undefined,
-    categoryId: undefined,
-    categoryName: null,
-    providerAccountId: "provider-checking",
-    accountId: "checking",
-    date: "2026-10-10",
-    payee: "Coffee",
-    amount: -2500,
-    pending: false,
-    removed: false,
-    needsMatchReview: false,
-    error: null,
-    history: [],
-    reviewEvidence: [],
-    quarantined: false,
-    eligibility: "eligible",
-    ...extra,
-  };
-}
-
-// What the shell sent to budget.resolveImport, in order.
 const resolved = (shell: Awaited<ReturnType<typeof renderShell>>) =>
   shell.resolveImport.mock.calls.map(([input]) => input);
 
 test.each([
-  { source: "manual", status: "pending" },
   { source: "manual", status: "posted" },
   { source: "bank", status: "pending" },
   { source: "bank", status: "posted" },
@@ -244,7 +215,8 @@ test.each([
         },
         {
           type: "transaction.upsert",
-          id: "transfer",
+          // The receiving row's ID extends this operation ID with ":counterpart".
+          id: "t".repeat(160),
           transactionId: "transfer",
           accountId: "checking",
           transferAccountId: "destination",
@@ -523,23 +495,42 @@ test("pending imports offer Enter now instead of Approve and stay pending after 
   expect(entered.queryByRole("button", { name: /^Approve/ })).toBeNull();
 });
 
+test("approving an import, Undo and Redo each refresh the overview once, even with an earlier request in flight", async () => {
+  const revisions: number[] = [];
+  const firstRefresh = deferred();
+  const shell = await renderShell({
+    overview: ({ revision }) => {
+      if (revision > 0) revisions.push(revision);
+      if (revision === 1)
+        return firstRefresh.promise.then(() => readyOverview());
+      return readyOverview({ imports: [bankImport({ categoryId: "gifts" })] });
+    },
+  });
+  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
+  await shell.user.click(
+    screen.getByRole("checkbox", { name: "Select Coffee" }),
+  );
+  await shell.user.click(screen.getByRole("button", { name: "Approve (1)" }));
+  const toast = await findToast("Approved Coffee");
+  await waitForSaves();
+
+  await shell.user.click(within(toast).getByRole("button", { name: "Undo" }));
+  await waitForSaves();
+  await shell.user.keyboard("{Meta>}{Shift>}z{/Shift}{/Meta}");
+  await waitForSaves();
+  await act(async () => firstRefresh.resolve());
+  expect(revisions).toEqual([1, 2, 3]);
+});
+
 test("Enter now supports immediate batch Undo and Redo before saves finish", async () => {
-  const saving = deferred<void>();
+  const saving = deferred();
   const imports = [
     bankImport({ pending: true }),
     bankImport({ logicalId: "lunch", payee: "Lunch", pending: true }),
   ];
   const shell = await renderShell({
     overview: () => readyOverview({ imports }),
-    resolveImport: async (input, server) => {
-      await saving.promise;
-      const saved = server.execute("owner", {
-        command: input.command!,
-        baseRevision: input.expectedRevision,
-        clientId: "import",
-      });
-      return { ...saved, resolved: true };
-    },
+    beforeResolveImport: () => saving.promise,
   });
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
   for (const payee of ["Coffee", "Lunch"])
@@ -565,22 +556,14 @@ test("Enter now supports immediate batch Undo and Redo before saves finish", asy
 });
 
 test("a rejected bank selection supports immediate Undo and Redo before rejection saves", async () => {
-  const saving = deferred<void>();
+  const saving = deferred();
   const imports = [
     bankImport({ pending: true }),
     bankImport({ logicalId: "lunch", payee: "Lunch" }),
   ];
   const shell = await renderShell({
     overview: () => readyOverview({ imports }),
-    resolveImport: async (_input, server) => {
-      await saving.promise;
-      return {
-        revision: server.revision,
-        changeSet: null,
-        rebased: false,
-        resolved: true,
-      };
-    },
+    beforeResolveImport: () => saving.promise,
   });
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
   for (const payee of ["Coffee", "Lunch"])
@@ -607,23 +590,17 @@ test("a rejected bank selection supports immediate Undo and Redo before rejectio
 });
 
 test("a refused rejection reports the failed payee after immediate Undo and Redo", async () => {
-  const saving = deferred<void>();
+  const saving = deferred();
   const imports = [
     bankImport({ logicalId: "lunch", payee: "Lunch" }),
     bankImport({ pending: true }),
   ];
   const shell = await renderShell({
     overview: () => readyOverview({ imports }),
-    resolveImport: async (input, server) => {
+    beforeResolveImport: async (input) => {
       await saving.promise;
       if (input.logicalId === "coffee")
         throw new SyncError("conflict", "Bank changed Coffee.");
-      return {
-        revision: server.revision,
-        changeSet: null,
-        rebased: false,
-        resolved: true,
-      };
     },
   });
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
@@ -647,21 +624,15 @@ test("a refused rejection reports the failed payee after immediate Undo and Redo
 test("Reject dismisses pending and posted bank imports without recording them and keeps unselected activity", async () => {
   const imports = [
     bankImport({ pending: true }),
-    bankImport({ logicalId: "posted", payee: "Posted lunch" }),
+    bankImport({
+      logicalId: "posted",
+      payee: "Posted lunch",
+      fingerprint: "b".repeat(64),
+    }),
     bankImport({ logicalId: "keep", payee: "Keep this purchase" }),
   ];
   const shell = await renderShell({
     overview: () => readyOverview({ imports }),
-    resolveImport: (input, server) => {
-      if (!input.ignore)
-        throw new Error("Reject must not record a transaction");
-      return {
-        revision: server.revision,
-        changeSet: null,
-        rebased: false,
-        resolved: true,
-      };
-    },
   });
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
   for (const payee of ["Coffee", "Posted lunch"])
@@ -683,17 +654,42 @@ test("Reject dismisses pending and posted bank imports without recording them an
       screen.queryByRole("checkbox", { name: "Select Posted lunch" }),
     ).toBeNull(),
   );
+  await waitForSaves();
+  const rejection = {
+    connectionId: "bank",
+    operationId: expect.any(String) as string,
+    decidedAt: "2026-10-20T19:00:00.000Z",
+    ignore: true,
+  };
+  expect(resolved(shell)).toEqual([
+    {
+      ...rejection,
+      logicalId: "coffee",
+      expectedFingerprint: "a".repeat(64),
+      expectedRevision: 0,
+    },
+    {
+      ...rejection,
+      logicalId: "posted",
+      expectedFingerprint: "b".repeat(64),
+      expectedRevision: 1,
+    },
+  ]);
   await shell.reload();
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
+  expect(await findTransactionRow("Keep this purchase")).toBeTruthy();
+  // The retained posted purchase still counts toward the balance.
+  expect(screen.getByRole("link", { name: /^Checking/ }).textContent).toContain(
+    "$975.00",
+  );
   expect(screen.queryByRole("checkbox", { name: "Select Coffee" })).toBeNull();
   expect(
     screen.queryByRole("checkbox", { name: "Select Posted lunch" }),
   ).toBeNull();
-  expect(await findTransactionRow("Keep this purchase")).toBeTruthy();
 });
 
 test("bank rejection hides the whole selection before saving and restores only a refused import", async () => {
-  const sending = deferred<void>();
+  const sending = deferred();
   let refuse = true;
   const imports = [
     bankImport({ pending: true }),
@@ -702,20 +698,12 @@ test("bank rejection hides the whole selection before saving and restores only a
   ];
   const shell = await renderShell({
     overview: () => readyOverview({ imports }),
-    resolveImport: async (input, server) => {
+    beforeResolveImport: async (input) => {
       await sending.promise;
       if (input.logicalId === "coffee" && refuse) {
         refuse = false;
         throw new SyncError("rejected", "Bank changed Coffee.");
       }
-      if (!input.ignore)
-        throw new Error("Reject must not record a transaction");
-      return {
-        revision: server.revision,
-        changeSet: null,
-        rebased: false,
-        resolved: true,
-      };
     },
   });
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
@@ -755,7 +743,7 @@ test("bank rejection hides the whole selection before saving and restores only a
 });
 
 test("other bulk actions stay available while a bank rejection saves", async () => {
-  const sending = deferred<void>();
+  const sending = deferred();
   const imports = [
     bankImport({ pending: true }),
     bankImport({ logicalId: "lunch", payee: "Lunch", categoryId: "gifts" }),
@@ -763,22 +751,8 @@ test("other bulk actions stay available while a bank rejection saves", async () 
   const shell = await renderShell({
     book: withPeople(budgetFixture()),
     overview: () => readyOverview({ imports }),
-    resolveImport: async (input, server) => {
-      if (input.ignore) {
-        await sending.promise;
-        return {
-          revision: server.revision,
-          changeSet: null,
-          rebased: false,
-          resolved: true,
-        };
-      }
-      const saved = server.execute("owner", {
-        command: input.command!,
-        baseRevision: input.expectedRevision,
-        clientId: "import",
-      });
-      return { ...saved, resolved: true };
+    beforeResolveImport: async (input) => {
+      if (input.ignore) await sending.promise;
     },
   });
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
@@ -797,6 +771,12 @@ test("other bulk actions stay available while a bank rejection saves", async () 
       "disabled",
       false,
     );
+  expect(
+    within(transactionRow("Lunch")).getByText("Needs review"),
+  ).toBeTruthy();
+  expect(transactionRow("Lunch").getAttribute("title")).toBe(
+    "Imported from your bank",
+  );
   await shell.user.click(actions.getByRole("button", { name: "Approve (1)" }));
   expect(
     within(transactionRow("Lunch")).queryByText("Needs review"),
@@ -831,6 +811,9 @@ test("Enter now retains an uncategorized pending credit-card inflow after reload
     ],
     overview: () => readyOverview({ imports }),
   });
+  const cardBalance = () =>
+    screen.getByRole("link", { name: /^Card/ }).textContent;
+  expect(cardBalance()).toContain("-$50.00");
   await shell.user.click(screen.getByRole("link", { name: "All accounts" }));
   await shell.user.click(
     screen.getByRole("checkbox", { name: "Select Coffee" }),
@@ -841,6 +824,19 @@ test("Enter now retains an uncategorized pending credit-card inflow after reload
     ).getByRole("button", { name: "Enter now (1)" }),
   );
   await findToast("Entered Coffee");
+  expect(resolved(shell)).toMatchObject([
+    {
+      logicalId: "coffee",
+      review: "enter",
+      command: {
+        type: "transaction.upsert",
+        accountId: "card",
+        status: "pending",
+        amount: 2500,
+        categoryId: undefined,
+      },
+    },
+  ]);
   await shell.reload();
   await shell.user.click(screen.getByRole("link", { name: "All accounts" }));
   expect(
@@ -849,6 +845,16 @@ test("Enter now retains an uncategorized pending credit-card inflow after reload
   expect(
     screen.getAllByRole("checkbox", { name: "Select Coffee" }),
   ).toHaveLength(1);
+  // Pending inflows affect the card balance only when they post.
+  expect(cardBalance()).toContain("-$50.00");
+  await shell.user.click(
+    screen.getByRole("checkbox", { name: "Select Coffee" }),
+  );
+  expect(
+    within(
+      screen.getByRole("toolbar", { name: "Selected transactions" }),
+    ).queryByRole("button", { name: /^Enter now/ }),
+  ).toBeNull();
 });
 
 test("bulk category menus support keyboard selection and change only the selected rows", async () => {

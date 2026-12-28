@@ -1,11 +1,7 @@
 "use client";
 
-import { useClerk } from "@clerk/nextjs";
 import {
   ArchiveIcon,
-  ArrowLeftRightIcon,
-  ChartNoAxesCombinedIcon,
-  ChartPieIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   CircleMinusIcon,
@@ -16,7 +12,6 @@ import {
   SettingsIcon,
   UserPlusIcon,
   UsersIcon,
-  WalletCardsIcon,
   type LucideIcon,
 } from "lucide-react";
 import { MotionConfig, motion } from "motion/react";
@@ -29,7 +24,8 @@ import {
 } from "react";
 import { newId } from "~/components/budget/format";
 import { personRole } from "~/domain/person-role";
-import { deleteStoredBudgets } from "~/components/sync/indexed-db";
+import { useTransactionEntry } from "./transaction-entry";
+import { useBudgetSignOut } from "~/components/sync/use-budget-sign-out";
 import { Button } from "~/components/ui/button";
 import { IconButton } from "~/components/ui/icon-button";
 import {
@@ -43,12 +39,16 @@ import { AccountEntry } from "./account-entry";
 import { statusLabel, useAccountStatus } from "./account-status";
 import { useAddCategory } from "./add-category";
 import { BanksPopover } from "./banks";
-import { isCounterparty, money, type Account } from "./model";
-import { isLinked, isSettled } from "./people";
+import { budgetLinks } from "./budget-links";
+import { isCounterparty, isLinkedPerson } from "~/domain/engine";
+import { money, type Account } from "./model";
+import { isSettled } from "./people";
 import { type Screen, type SettingsPage } from "~/components/workspace/routes";
+import { reorderDirection, reorderVisible } from "./reorder";
 import { EASE, SETTLE_MS, useReorderDrag } from "./reorder-drag";
 import { useShellData } from "./shell-data";
 import { UserAvatar } from "./user-avatar";
+import { useFolds } from "./use-folds";
 import styles from "./shell.module.css";
 
 // The sections whose accounts can be archived or excluded from their menu.
@@ -73,7 +73,7 @@ export function Sidebar({
   sectionOrder: string[];
   onReorderSections: (order: string[]) => void;
 }) {
-  const { accounts, categories, loans, transactions } = useShellData();
+  const { accounts, categories, loans, reviewCount } = useShellData();
   // Settled people stay out of the way until asked for, unless one is open.
   // The partner, on Caishen, always shows.
   const [showSettled, setShowSettled] = useState(false);
@@ -83,11 +83,10 @@ export function Sidebar({
   const people = accounts.filter((account) => isCounterparty(account));
   const settled = people.filter(
     (account) =>
-      !isLinked(account) &&
+      !isLinkedPerson(account) &&
       isSettled(account, floatOf(account.id)) &&
       !(screen.type === "register" && screen.accountId === account.id),
   );
-  const reviewCount = transactions.filter((item) => item.needsReview).length;
   // Archived and excluded accounts leave their sections, and the sections'
   // totals, for a folded group of their own under them.
   const inactive = accounts.filter((account) => account.inactive);
@@ -103,56 +102,38 @@ export function Sidebar({
   }
   const ownAccounts = (kind: Account["kind"]) =>
     accounts.filter((account) => account.kind === kind && !account.inactive);
-  const [closed, setClosed] = useState<string[]>([]);
-  const toggle = (id: string) =>
-    setClosed((values) =>
-      values.includes(id)
-        ? values.filter((value) => value !== id)
-        : [...values, id],
-    );
+  const { closed, toggle } = useFolds();
+
+  const accountItem = (account: Account): Item => ({
+    id: account.id,
+    label: account.name,
+    value: account.balance,
+    toReview: account.toReview,
+    warning:
+      (account.kind === "cash" || account.kind === "credit") &&
+      Boolean(account.connection?.needsAttention),
+    current: current(account),
+    href: hrefFor({ type: "register", accountId: account.id }),
+  });
 
   const sections = [
     {
       id: "cash",
       label: "Cash",
       empty: "No cash accounts yet",
-      items: ownAccounts("cash").map((account) => ({
-        id: account.id,
-        label: account.name,
-        value: account.balance,
-        toReview: account.toReview,
-        warning: Boolean(account.connection?.needsAttention),
-        current: screen.type === "register" && screen.accountId === account.id,
-        href: hrefFor({ type: "register", accountId: account.id }),
-      })),
+      items: ownAccounts("cash").map(accountItem),
     },
     {
       id: "credit",
       label: "Credit",
       empty: "No credit cards yet",
-      items: ownAccounts("credit").map((account) => ({
-        id: account.id,
-        label: account.name,
-        value: account.balance,
-        toReview: account.toReview,
-        warning: Boolean(account.connection?.needsAttention),
-        current: screen.type === "register" && screen.accountId === account.id,
-        href: hrefFor({ type: "register", accountId: account.id }),
-      })),
+      items: ownAccounts("credit").map(accountItem),
     },
     {
       id: "tracking",
       label: "Tracking",
       empty: undefined,
-      items: ownAccounts("tracking").map((account) => ({
-        id: account.id,
-        label: account.name,
-        value: account.balance,
-        toReview: account.toReview,
-        warning: false,
-        current: screen.type === "register" && screen.accountId === account.id,
-        href: hrefFor({ type: "register", accountId: account.id }),
-      })),
+      items: ownAccounts("tracking").map(accountItem),
     },
     {
       // Everyone who owes you or whom you owe: the partner first, then the
@@ -178,16 +159,7 @@ export function Sidebar({
         ...people.filter((account) => personRole(account) === "former-partner"),
       ]
         .filter((account) => showSettled || !settled.includes(account))
-        .map((account) => ({
-          id: account.id,
-          label: account.name,
-          value: account.balance,
-          toReview: account.toReview,
-          warning: false,
-          current:
-            screen.type === "register" && screen.accountId === account.id,
-          href: hrefFor({ type: "register", accountId: account.id }),
-        })),
+        .map(accountItem),
     },
     {
       id: "loans",
@@ -221,13 +193,7 @@ export function Sidebar({
     ids: visible.map((section) => section.id),
     enabled: visible.length > 1,
     onDrop: (order, id, done) => {
-      const showing = new Set(order);
-      let next = 0;
-      onReorderSections(
-        ordered.map((section) =>
-          showing.has(section.id) ? order[next++]! : section.id,
-        ),
-      );
+      onReorderSections(reorderVisible(ordered, order));
       done();
       requestAnimationFrame(() => focusSection(id));
     },
@@ -240,11 +206,8 @@ export function Sidebar({
       ?.querySelector<HTMLButtonElement>(`[data-section="${CSS.escape(id)}"]`)
       ?.focus();
   const moveSection = (event: KeyboardEvent<HTMLButtonElement>, id: string) => {
-    if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown"))
-      return;
-    event.preventDefault();
-    reorder.nudge(id, event.key === "ArrowUp" ? -1 : 1);
-    requestAnimationFrame(() => focusSection(id));
+    const direction = reorderDirection(event);
+    if (direction) reorder.nudge(id, direction);
   };
 
   return (
@@ -258,35 +221,17 @@ export function Sidebar({
 
       <div className={styles.sidebarScroll}>
         <ul className={styles.navList}>
-          <NavItem
-            icon={WalletCardsIcon}
-            label="Plan"
-            current={screen.type === "plan"}
-            href={hrefFor({ type: "plan" })}
-            onNavigate={onNavigate}
-          />
-          <NavItem
-            icon={ChartPieIcon}
-            label="Reflect"
-            current={screen.type === "reflect"}
-            href={hrefFor({ type: "reflect" })}
-            onNavigate={onNavigate}
-          />
-          <NavItem
-            icon={ArrowLeftRightIcon}
-            label="All accounts"
-            toReview={reviewCount > 0}
-            current={screen.type === "register" && !screen.accountId}
-            href={hrefFor({ type: "register", accountId: null })}
-            onNavigate={onNavigate}
-          />
-          <NavItem
-            icon={ChartNoAxesCombinedIcon}
-            label="Loans"
-            current={screen.type === "loans" && !screen.loanId}
-            href={hrefFor({ type: "loans", loanId: null })}
-            onNavigate={onNavigate}
-          />
+          {budgetLinks(screen).map(({ icon, label, current, to }) => (
+            <NavItem
+              key={to.type}
+              icon={icon}
+              label={label}
+              current={current}
+              toReview={to.type === "register" && reviewCount() > 0}
+              href={hrefFor(to)}
+              onNavigate={onNavigate}
+            />
+          ))}
         </ul>
 
         <MotionConfig reducedMotion="user">
@@ -441,7 +386,6 @@ export function Sidebar({
   );
 }
 
-// Settings take over the sidebar, like Linear's, until Back to app.
 export function SettingsNav({
   toggleLabel,
   onToggle,
@@ -502,8 +446,6 @@ export function SettingsNav({
   );
 }
 
-// Linear's workspace menu: the budget's name opens settings, the partner
-// invitation, and sign out.
 function ProfileMenu({
   hrefFor,
   onNavigate,
@@ -512,7 +454,7 @@ function ProfileMenu({
   onNavigate: (href: string) => void;
 }) {
   const { budgetName, partner } = useShellData();
-  const { signOut } = useClerk();
+  const signOut = useBudgetSignOut(useTransactionEntry().alert);
   return (
     <Menu
       label={budgetName}
@@ -541,19 +483,12 @@ function ProfileMenu({
       <MenuItem
         icon={<LogOutIcon size={14} aria-hidden />}
         title="Log out"
-        onSelect={() =>
-          // The budget this browser kept goes before the session does.
-          void deleteStoredBudgets().finally(
-            () => void signOut({ redirectUrl: "/" }),
-          )
-        }
+        onSelect={signOut}
       />
     </Menu>
   );
 }
 
-// Linear's section caret: a small filled triangle that turns to point right
-// when the section closes.
 export function Caret() {
   return (
     <svg
@@ -617,14 +552,10 @@ function AccountList({
       document.activeElement instanceof HTMLElement
         ? document.activeElement.dataset.account
         : undefined;
-    if (
-      !event.altKey ||
-      !id ||
-      (event.key !== "ArrowUp" && event.key !== "ArrowDown")
-    )
-      return;
-    event.preventDefault();
-    drag.nudge(id, event.key === "ArrowUp" ? -1 : 1);
+    if (!id) return;
+    const direction = reorderDirection(event);
+    if (!direction) return;
+    drag.nudge(id, direction);
     requestAnimationFrame(() => focusAccount(id));
   };
   const dragged = drag.drag && byId.get(drag.drag.id);

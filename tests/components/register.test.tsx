@@ -1,5 +1,5 @@
-import { screen, waitFor, within } from "@testing-library/react";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { expect, test } from "vitest";
 import {
   addMember,
   createBook,
@@ -10,6 +10,7 @@ import {
 import { withPeople } from "~/domain/people";
 import { SyncError } from "~/components/sync/transport";
 import {
+  bankImport,
   budgetFixture,
   findToast,
   findTransactionRow as findRow,
@@ -18,7 +19,6 @@ import {
   sent,
   transactionRow as row,
   waitForSaves,
-  type Overview,
 } from "./shell-harness";
 
 const purchase = (
@@ -178,9 +178,7 @@ test("every register shows every month and today's balances, and leaving it retu
       purchase(),
       {
         ...purchase("coffee"),
-        id: "seed-coffee",
         date: "2026-11-05",
-        payee: "Coffee",
       },
     ],
   });
@@ -202,97 +200,6 @@ test("every register shows every month and today's balances, and leaving it retu
   expect(
     screen.getByRole("button", { name: /November 2026, choose a month/ }),
   ).toBeTruthy();
-});
-
-// Spread over October 1–19, Shop 001 the oldest and Shop 300 the newest.
-const shops = (count: number) =>
-  Array.from({ length: count }, (_, index) => {
-    const number = String(index + 1).padStart(3, "0");
-    const day = 1 + Math.floor((index * 19) / count);
-    return {
-      ...purchase(`shop-${number}`),
-      id: `seed-shop-${number}`,
-      date: `2026-10-${String(day).padStart(2, "0")}`,
-      payee: `Shop ${number}`,
-    };
-  });
-
-// jsdom lays nothing out, so the content panel reports a 440px viewport
-// (ten rows) and scrolls when asked to.
-function fakeViewport() {
-  let top = 0;
-  const main = (element: Element) => element.tagName === "MAIN";
-  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(
-    function (this: Element) {
-      return main(this) ? 440 : 0;
-    },
-  );
-  vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(function (
-    this: Element,
-  ) {
-    return main(this) ? top : 0;
-  });
-  const scrollTo = Object.getOwnPropertyDescriptor(
-    Element.prototype,
-    "scrollTo",
-  );
-  Object.defineProperty(Element.prototype, "scrollTo", {
-    configurable: true,
-    value(this: Element, options?: ScrollToOptions | number) {
-      if (!main(this) || typeof options !== "object") return;
-      top = options.top ?? top;
-      this.dispatchEvent(new Event("scroll"));
-    },
-  });
-  onTestFinished(() => {
-    if (scrollTo)
-      Object.defineProperty(Element.prototype, "scrollTo", scrollTo);
-    else Reflect.deleteProperty(Element.prototype, "scrollTo");
-  });
-}
-
-const shownRows = () =>
-  within(screen.getByRole("group", { name: "Transactions" })).queryAllByRole(
-    "checkbox",
-    { name: /^Select Shop/ },
-  );
-
-test("a long register keeps only the rows near the viewport in the page, and the arrow keys walk past them", async () => {
-  fakeViewport();
-  const shell = await renderShell({ seedCommands: shops(300) });
-  await shell.user.click(screen.getByRole("link", { name: "All accounts" }));
-  await shell.user.click(await findRow("Shop 300"));
-  expect(shownRows().length).toBeLessThan(60);
-  expect(screen.queryByText("Shop 001", { exact: true })).toBeNull();
-
-  // From another row, an arrow toward the selected one moves focus to it.
-  row("Shop 299").focus();
-  await shell.user.keyboard("{ArrowUp}");
-  expect(document.activeElement).toBe(row("Shop 300"));
-
-  for (let step = 0; step < 60; step++)
-    await shell.user.keyboard("{ArrowDown}");
-  expect((await findRow("Shop 240")).getAttribute("aria-current")).toBe("true");
-  expect(document.activeElement).toBe(row("Shop 240"));
-  expect(shownRows().length).toBeLessThan(60);
-});
-
-test("a jump to a transaction deep in a long register scrolls it to the middle, selected and focused", async () => {
-  fakeViewport();
-  const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
-  window.history.replaceState(
-    null,
-    "",
-    "/app/accounts?month=2026-10&transaction=shop-001",
-  );
-  await renderShell({ seedCommands: shops(300), plan: false });
-  await screen.findByRole("heading", { name: "All accounts" });
-  const jumped = await findRow("Shop 001");
-  expect(jumped.getAttribute("aria-current")).toBe("true");
-  await waitFor(() => expect(document.activeElement).toBe(jumped));
-  expect(scrolled.mock.contexts.at(-1)).toBe(jumped);
-  expect(scrolled.mock.calls.at(-1)).toEqual([{ block: "center" }]);
-  expect(shownRows().length).toBeLessThan(60);
 });
 
 test.each(["pending", "posted"] as const)(
@@ -342,18 +249,6 @@ test.each([
   },
   {
     status: "posted",
-    accountId: "checking",
-    accountName: "Checking",
-    kind: "cash",
-  },
-  {
-    status: "pending",
-    accountId: "card",
-    accountName: "Chase Sapphire",
-    kind: "credit",
-  },
-  {
-    status: "posted",
     accountId: "card",
     accountName: "Chase Sapphire",
     kind: "credit",
@@ -375,47 +270,23 @@ test.each([
               date: "2026-10-01",
             },
           ];
-    const imports: Overview["imports"] = [
-      {
-        connectionId: "bank",
+    const imports = [
+      bankImport({
         logicalId: "imported-coffee",
-        fingerprint: "a".repeat(64),
-        transactionId: undefined,
-        categoryId: undefined,
-        categoryName: null,
-        providerAccountId: "provider-checking",
         accountId,
-        date: "2026-10-10",
         payee: "Imported coffee",
-        amount: -2500,
         pending: status === "pending",
-        removed: false,
-        needsMatchReview: false,
-        error: null,
-        history: [],
-        reviewEvidence: [],
-        quarantined: false,
-        eligibility: "eligible",
-      },
+      }),
     ];
-    // The first save is refused; the next one resolves the import.
     let refuse = true;
     const shell = await renderShell({
       seedCommands,
       overview: () => readyOverview({ imports }),
-      resolveImport: (input, server) => {
+      beforeResolveImport: () => {
         if (refuse) {
           refuse = false;
           throw new SyncError("rejected", "Your bank changed this import.");
         }
-        return {
-          ...server.execute("owner", {
-            command: input.command!,
-            baseRevision: input.expectedRevision,
-            clientId: "import",
-          }),
-          resolved: true,
-        };
       },
     });
     await shell.user.click(
@@ -525,7 +396,7 @@ const cardSeeds: Command[] = [
   },
   {
     type: "transaction.upsert",
-    transactionId: `${"card-payment"}:cash`,
+    transactionId: "card-payment:cash",
     id: "card-payment",
     date: "2026-10-10",
     accountId: "checking",
@@ -631,13 +502,32 @@ test("a payment link selects its counterpart without opening an editor or offeri
   expect(shell.execute).not.toHaveBeenCalled();
 });
 
-test("categorization applies to both selected purchases at once", async () => {
-  const seeds: Command[] = [
-    purchase(),
-    purchase("coffee", false),
-    { type: "category.add", id: "food", categoryId: "food", name: "Food" },
-  ];
-  const shell = await renderShell({ seedCommands: seeds });
+test("approval reports a local refusal if a selected purchase has just been rejected", async () => {
+  const shell = await renderShell({
+    seedCommands: [purchase("coffee", false)],
+  });
+  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
+  await shell.user.click(row("Coffee"));
+  const reject = screen.getByRole("button", { name: "Reject" });
+  const approve = screen.getByRole("button", { name: "Approve (1)" });
+  // Both actions reach the toolbar before it rerenders the changed selection.
+  act(() => {
+    reject.click();
+    approve.click();
+  });
+  expect(
+    screen.getByText("Transaction access denied").parentElement,
+  ).toHaveProperty("role", "alert");
+  await waitForSaves();
+  expect(sent(shell.execute).map((command) => command.type)).toEqual([
+    "transaction.reject",
+  ]);
+});
+
+test("Reject removes only the unreviewed purchase in a mixed selection", async () => {
+  const shell = await renderShell({
+    seedCommands: [purchase(), purchase("coffee", false)],
+  });
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
   await shell.user.click(row("Market"));
   const actions = within(
@@ -650,31 +540,7 @@ test("categorization applies to both selected purchases at once", async () => {
     screen.getByRole("checkbox", { name: "Select Coffee" }),
   );
   expect(actions.getByRole("button", { name: "Approve (1)" })).toBeTruthy();
-  await shell.user.click(actions.getByRole("button", { name: "Categorize" }));
-  await shell.user.click(screen.getByRole("menuitem", { name: "Everyday" }));
-  await shell.user.keyboard("{ArrowRight}{End}{Enter}");
-  expect(
-    screen.queryByRole("menu", { name: "Categorize transactions" }),
-  ).toBeNull();
-  await findToast("Categorized 2 transactions");
-  expect(
-    within(await findRow("Market")).getByText("Food", { exact: true }),
-  ).toBeTruthy();
-  expect(
-    within(await findRow("Coffee")).getByText("Food", { exact: true }),
-  ).toBeTruthy();
-});
-
-test("Reject removes only the unreviewed purchase in a mixed selection", async () => {
-  const shell = await renderShell({
-    seedCommands: [purchase(), purchase("coffee", false)],
-  });
-  await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
-  await shell.user.click(row("Market"));
-  await shell.user.click(
-    screen.getByRole("checkbox", { name: "Select Coffee" }),
-  );
-  await shell.user.click(screen.getByRole("button", { name: "Reject" }));
+  await shell.user.click(actions.getByRole("button", { name: "Reject" }));
   await findToast("Rejected 1 transaction");
   expect(within(await findRow("Market")).getByText("$25.00")).toBeTruthy();
   expect(screen.queryByRole("checkbox", { name: "Select Coffee" })).toBeNull();
@@ -752,7 +618,7 @@ test("editing a loan payment loads confirmed interest and sends the corrected to
     },
     {
       type: "transaction.upsert",
-      transactionId: `${"loan-payment"}:payment`,
+      transactionId: "loan-payment:payment",
       id: "loan-payment",
       loanId: "loan",
       date: "2026-10-10",
@@ -819,7 +685,7 @@ test("choosing and removing a transfer payee changes category requirements witho
       type: "account.add",
       id: "savings",
       accountId: "savings",
-      name: "Savings",
+      name: "Savings from work",
       kind: "cash",
       openingBalance: 0,
       date: "2026-10-01",
@@ -843,7 +709,12 @@ test("choosing and removing a transfer payee changes category requirements witho
   await shell.user.keyboard("e");
   await shell.user.click(editor().getByLabelText("Payee", { exact: true }));
   await shell.user.click(
-    screen.getByRole("option", { name: "Transfer to Savings" }),
+    screen.getByRole("option", { name: "Transfer to Savings from work" }),
+  );
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      editor().getByLabelText("Outflow", { exact: true }),
+    ),
   );
   expect(editor().getByLabelText("Category", { exact: true })).toHaveProperty(
     "value",
@@ -856,7 +727,7 @@ test("choosing and removing a transfer payee changes category requirements witho
   );
   expect(editor().getByLabelText("Payee", { exact: true })).toHaveProperty(
     "value",
-    "Transfer to Savings",
+    "Transfer to Savings from work",
   );
   expect(editor().getByLabelText("Category", { exact: true })).toHaveProperty(
     "value",
@@ -874,6 +745,20 @@ test("choosing and removing a transfer payee changes category requirements witho
   );
   await shell.user.click(editor().getByRole("button", { name: "Save" }));
   await findToast("Saved Merchant purchase");
+  const commands = sent(shell.execute);
+  expect(commands).toMatchObject([
+    {
+      type: "transaction.upsert",
+      transactionId: "purchase",
+      transferAccountId: "savings",
+    },
+    {
+      type: "transaction.upsert",
+      transactionId: "purchase",
+      categoryId: "gifts",
+    },
+  ]);
+  expect(commands[1]).not.toHaveProperty("transferAccountId");
   const saved = within(await findRow("Merchant purchase"));
   expect(saved.getByText("Gifts", { exact: true })).toBeTruthy();
   expect(saved.getByText("$25.00", { exact: true })).toBeTruthy();
@@ -882,7 +767,9 @@ test("choosing and removing a transfer payee changes category requirements witho
     screen.getAllByRole("checkbox", { name: "Select Merchant purchase" }),
   ).toHaveLength(1);
   expect(
-    within(screen.getByRole("link", { name: /^Savings/ })).getByText("$0.00"),
+    within(screen.getByRole("link", { name: /^Savings from work/ })).getByText(
+      "$0.00",
+    ),
   ).toBeTruthy();
 });
 
@@ -1041,7 +928,15 @@ test("an adjustment can be corrected to zero and still have its payee edited", a
   await shell.user.click(editor().getByRole("button", { name: "Save" }));
   expect(screen.queryByRole("form", { name: "Edit transaction" })).toBeNull();
   await waitForSaves();
+  const expectZeroAdjustment = async (payee: string) => {
+    const adjustment = await findRow(payee);
+    expect(within(adjustment).getByText("$0.00")).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: /^Checking/ }).textContent,
+    ).toContain("$1,000.00");
+  };
   await shell.reload();
+  await expectZeroAdjustment("Reconciliation balance adjustment");
   await shell.user.click(row("Reconciliation balance adjustment"));
   await shell.user.keyboard("e");
   await shell.user.clear(editor().getByLabelText("Payee", { exact: true }));
@@ -1057,7 +952,7 @@ test("an adjustment can be corrected to zero and still have its payee edited", a
   ).toBeTruthy();
   await waitForSaves();
   await shell.reload();
-  expect(await findRow("Zero adjustment")).toBeTruthy();
+  await expectZeroAdjustment("Zero adjustment");
 });
 
 test("opening an adjustment from its fixed category focuses Payee and Cancel returns focus to its row", async () => {

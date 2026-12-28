@@ -6,6 +6,7 @@ import Link from "next/link";
 import { CircleAlertIcon, CircleCheckIcon, LogInIcon } from "lucide-react";
 import { Button } from "~/components/ui/button";
 import { currentMonth } from "~/components/budget/format";
+import { isBankConnectionDisconnected } from "~/lib/bank-connection-lifecycle";
 import { api } from "~/trpc/react";
 import {
   BankConnectionsProvider,
@@ -14,9 +15,9 @@ import {
 } from "~/components/app-shell/banks";
 import { EmptyAppFrame } from "~/components/entry/empty-app-frame";
 import { SHELL_PATH } from "~/components/workspace/routes";
+import { onboardingKeys } from "~/components/onboarding/storage";
+import { directBankOptions } from "./bank-account-setup";
 import shell from "~/components/app-shell/shell.module.css";
-
-const holdOpen = () => () => undefined;
 
 export function PlaidOAuthReturn() {
   const { isLoaded, userId } = useAuth();
@@ -34,24 +35,14 @@ export function PlaidOAuthReturn() {
   }, [timezone]);
   useEffect(() => setReturnUrl(window.location.href), []);
   const banks = useBankConnections({
-    state: budget.data ?? {
-      connections: [],
-      view: null,
-      services: [],
-    },
+    ...directBankOptions(utils, month, budget.data),
     notify: setNotice,
-    holdOpen,
     resumeReturn: true,
-    runOnServer: async (_id, send) => {
-      const current = await utils.client.budget.state.query({ month });
-      await send(current.revision);
-      await utils.budget.state.invalidate();
-    },
   });
   const back =
     userId &&
     typeof window !== "undefined" &&
-    window.sessionStorage.getItem(`caishen:onboarding:${userId}`)
+    window.sessionStorage.getItem(onboardingKeys(userId).stage)
       ? "/welcome"
       : SHELL_PATH;
   const Icon = !userId
@@ -99,13 +90,19 @@ export function PlaidOAuthReturn() {
                         </Button>
                       </>
                     )}
-                    {banks.connections.map((connection) => (
-                      <div key={connection.id}>
-                        <Button onClick={() => banks.setUp(connection.id)}>
-                          Set up {connection.institutionName ?? "bank"} accounts
-                        </Button>
-                      </div>
-                    ))}
+                    {banks.connections
+                      .filter(
+                        (connection) =>
+                          !isBankConnectionDisconnected(connection),
+                      )
+                      .map((connection) => (
+                        <div key={connection.id}>
+                          <Button onClick={() => banks.setUp(connection.id)}>
+                            Set up {connection.institutionName ?? "bank"}{" "}
+                            accounts
+                          </Button>
+                        </div>
+                      ))}
                     {(banks.error || banks.saved) && (
                       <Button asChild>
                         <Link href={back}>Back to your budget</Link>

@@ -184,17 +184,19 @@ export function readBankAccountRows(connection: {
         availableBalance: row.availableBalance,
       }),
     );
+  const mappingFor = (
+    link: z.infer<typeof bankAccountLinkRowSchema>,
+    accountId = link.accountId,
+  ): BankMapping => ({
+    accountId,
+    startDate: link.startDate,
+    ...(link.openingSnapshot ? { openingSnapshot: link.openingSnapshot } : {}),
+  });
   const mappings: Record<string, BankMapping> = {};
   for (const row of rows) {
     const link = row.link;
-    if (!link || link.unlinkedAt) continue;
-    mappings[row.providerAccountId] = {
-      accountId: link.accountId,
-      startDate: link.startDate,
-      ...(link.openingSnapshot
-        ? { openingSnapshot: link.openingSnapshot }
-        : {}),
-    };
+    if (link && !link.unlinkedAt)
+      mappings[row.providerAccountId] = mappingFor(link);
   }
   const importMappings = { ...mappings };
   const unreadableSuccessor = (accountId: string): never => {
@@ -248,26 +250,11 @@ export function readBankAccountRows(connection: {
       successor = next;
     }
     const link = successor.link;
-    const mapping =
-      link && !link.unlinkedAt
-        ? {
-            accountId: link.accountId,
-            startDate: link.startDate,
-            ...(link.openingSnapshot
-              ? { openingSnapshot: link.openingSnapshot }
-              : {}),
-          }
-        : undefined;
-    if (mapping)
-      importMappings[row.providerAccountId] = row.link
-        ? {
-            accountId: mapping.accountId,
-            startDate: row.link.startDate,
-            ...(row.link.openingSnapshot
-              ? { openingSnapshot: row.link.openingSnapshot }
-              : {}),
-          }
-        : mapping;
+    if (link && !link.unlinkedAt)
+      importMappings[row.providerAccountId] = mappingFor(
+        row.link ?? link,
+        link.accountId,
+      );
   }
   return {
     accounts,

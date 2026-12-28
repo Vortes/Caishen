@@ -1,3 +1,4 @@
+import type { CommandInput } from "../domain/fixtures/command";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -20,7 +21,7 @@ import {
 } from "../../src/domain/rows";
 import { PrismaClient } from "../../src/generated/prisma";
 import { assertDevelopmentDatabase } from "../../src/server/dev/development-database";
-import { operationHash } from "../../src/server/services/safety";
+import { json, operation, sorted } from "./fixtures";
 import {
   HouseholdCache,
   householdLedger,
@@ -46,21 +47,12 @@ const alex = `test-households-alex-${run}`;
 const jordan = `test-households-jordan-${run}`;
 const workspaceIds: string[] = [];
 
-const key = (row: Pick<WireRow, "table" | "id">) => `${row.table} ${row.id}`;
-const sorted = (rows: WireRow[]) =>
-  [...rows].sort((a, b) => key(a).localeCompare(key(b)));
-const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-
-type WithoutId<T> = T extends unknown ? Omit<T, "id"> : never;
-
-// Alex and Jordan's household: accounts, categories, a shared category,
-// and some spending on it.
 function startingBook(): Book {
   let book = withPeople(
     addMember(createBook(alex, "Alex", "2026-09"), jordan, "Jordan", "2026-09"),
   );
   let sequence = 0;
-  const run = (actorId: string, command: WithoutId<Command>) => {
+  const run = (actorId: string, command: CommandInput) => {
     book = execute(book, actorId, { ...command, id: `setup-${++sequence}` });
   };
   for (const actorId of [alex, jordan]) {
@@ -92,7 +84,8 @@ function startingBook(): Book {
 }
 
 // A household of Alex and Jordan holding the starting book's rows.
-async function household(revision = 3) {
+async function household() {
+  const revision = 3;
   const id = `test-households-${randomUUID()}`;
   workspaceIds.push(id);
   await db.workspace.create({ data: { id, revision } });
@@ -105,14 +98,6 @@ async function household(revision = 3) {
   });
   return id;
 }
-
-const operation = (actorId: string, command: Command) => ({
-  actorId,
-  source: "user" as const,
-  type: command.type,
-  inputHash: operationHash(command),
-  command,
-});
 
 const change = (rows: Iterable<WireRow>, actorId: string, command: Command) =>
   executeWithChanges(rowsToBook(rows), actorId, command).changeSet;
@@ -201,7 +186,7 @@ void test("two server instances write the same household: the one holding an old
     one.load(db, alex),
     other.load(db, jordan),
   ]);
-  const rent = (id: string, actorId: string, amount: number): Command => ({
+  const rent = (id: string, amount: number): Command => ({
     type: "assign",
     id,
     categoryId: "rent",
@@ -224,15 +209,15 @@ void test("two server instances write the same household: the one holding an old
       cache,
     );
 
-  const written = await write(one, atOne!, alex, rent("one", alex, 100));
+  const written = await write(one, atOne!, alex, rent("one", 100));
   assert.equal(written.revision, 4);
   await assert.rejects(
-    write(other, atOther!, jordan, rent("other", jordan, 200)),
+    write(other, atOther!, jordan, rent("other", 200)),
     (error) => error instanceof RevisionConflictError && error.revision === 4,
   );
   const reloaded = (await other.load(db, jordan))!;
   assert.equal(reloaded.revision, 4);
-  await write(other, reloaded, jordan, rent("other", jordan, 200));
+  await write(other, reloaded, jordan, rent("other", 200));
 
   const stored = json(rowsToBook(await loadRows(db, workspaceId)));
   const [alexView, jordanView] = [
@@ -274,8 +259,8 @@ void test("a budget that doesn't read puts only its owner's plan under maintenan
   const ready = (await cache.load(db, alex))!;
   for (const viewer of [alex, jordan]) {
     const ledger = householdLedger(ready, viewer);
-    assert.equal(ledger.status, "ready");
-    assert.equal(ledger.status === "ready" && ledger.personal, false);
+    assert.ok(ledger.status === "ready");
+    assert.equal(ledger.personal, false);
   }
 
   // A newer release saved a transaction kind this code doesn't know.
@@ -324,9 +309,8 @@ void test("a budget that doesn't read puts only its owner's plan under maintenan
   );
   // Jordan's plan works from the rows Jordan's browser holds.
   const partner = householdLedger(after, jordan);
-  assert.equal(partner.status, "ready");
   assert.ok(partner.status === "ready" && partner.personal);
-  assert.equal(partner.status === "ready" && partner.budget.userId, jordan);
+  assert.equal(partner.budget.userId, jordan);
 });
 
 void test("a pull pages through one revision in table and key order, and rows changed later come with the next pull", async () => {
@@ -361,9 +345,17 @@ void test("a pull pages through one revision in table and key order, and rows ch
     return { rows, pages };
   };
   for (const viewer of [alex, jordan]) {
-    const { rows, pages } = await page(viewer, null, 3, 7);
+    const { rows, pages } = await page(viewer, null, 3, 2);
     const visible = await loadRows(db, workspaceId, { viewerId: viewer });
-    assert.equal(pages, Math.ceil(visible.length / 7));
+    assert.equal(pages, Math.ceil(visible.length / 2));
+    assert.deepEqual(
+      rows.slice(0, 3).map(({ table, id }) => [table, id]),
+      [
+        ["member", rowKey(alex)],
+        ["member", rowKey(jordan)],
+        ["budgetSettings", rowKey(viewer)],
+      ],
+    );
     // A page that ends on the last row is the last page: no empty one
     // follows it.
     assert.equal((await page(viewer, null, 3, visible.length)).pages, 1);
@@ -371,7 +363,7 @@ void test("a pull pages through one revision in table and key order, and rows ch
     assert.ok(rows.every((row) => rowVisibleTo(row, viewer)));
   }
 
-  // Alex changes something while Jordan's browser is between pages: pages
+  // Alex changes something while his browser is between pages: pages
   // at revision 3 leave the changed row out; the pull from 3 brings it.
   const first = await pullRows(db, {
     workspaceId,

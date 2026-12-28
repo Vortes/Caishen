@@ -3,6 +3,7 @@ import { TRPCError, initTRPC } from "@trpc/server";
 import superjson from "superjson";
 
 import { formatTRPCError } from "~/server/api/error-formatter";
+import { outputTransformer } from "~/server/api/pull-output";
 import { ObservedRevision } from "~/server/api/revision-header";
 import { db } from "~/server/db";
 import { readHouseholdRevision } from "~/server/storage/rows";
@@ -10,12 +11,14 @@ import { ensureLocalUser } from "~/server/users";
 import {
   CLIENT_FORMAT_HEADER,
   MINIMUM_CLIENT_FORMAT,
+  VIEWER_HEADER,
 } from "~/domain/client-format";
 import { refusal } from "~/server/services/sync-refusal";
 import type { InvitationOutbox } from "~/server/services/partner-invites";
 
 export const createTRPCContext = async (opts: {
   headers: Headers;
+  needsRevisionHeader?: boolean;
   // Stands in for Clerk and Resend when an invitation is sent; tests only.
   outbox?: Partial<InvitationOutbox>;
 }) => {
@@ -27,7 +30,7 @@ export const createTRPCContext = async (opts: {
 export { ObservedRevision };
 
 const t = initTRPC.context<typeof createTRPCContext>().create({
-  transformer: superjson,
+  transformer: { input: superjson, output: outputTransformer },
   errorFormatter: formatTRPCError,
 });
 
@@ -36,6 +39,12 @@ export const createTRPCRouter = t.router;
 export const publicProcedure = t.procedure;
 export const protectedProcedure = t.procedure.use(async ({ ctx, next }) => {
   if (!ctx.userId) throw new TRPCError({ code: "UNAUTHORIZED" });
+
+  // The session cookie may have changed since the document was issued.
+  // A viewer hint can only reject a request, never authorize it.
+  const viewer = ctx.headers.get(VIEWER_HEADER);
+  if (viewer !== null && viewer !== ctx.userId)
+    throw new TRPCError({ code: "UNAUTHORIZED" });
 
   const header = ctx.headers.get(CLIENT_FORMAT_HEADER);
   const format =
@@ -49,12 +58,17 @@ export const protectedProcedure = t.procedure.use(async ({ ctx, next }) => {
       code: "FORBIDDEN",
       message: "This Caishen account is inactive.",
     });
-  const result = await next({ ctx: { ...ctx, userId: ctx.userId, localUser } });
-  // Every response carries the household's revision, even when the
-  // procedure didn't read the household.
-  if (ctx.revision.value === undefined) {
+  const result = await next({ ctx: { userId: ctx.userId } });
+  // Fill in the response header even on errors, unless this caller
+  // cannot send it or a procedure already observed the revision.
+  if (ctx.needsRevisionHeader !== false && ctx.revision.value === undefined) {
     const household = await readHouseholdRevision(ctx.db, ctx.userId).catch(
-      () => null,
+      () => {
+        console.error(
+          "Could not read the household revision for the response header.",
+        );
+        return null;
+      },
     );
     if (household) ctx.revision.observe(household.revision);
   }

@@ -1,7 +1,7 @@
 type Row = Record<string, unknown>;
 
-const TOP = -Math.PI / 2;
-const TAU = Math.PI * 2;
+export const TOP = -Math.PI / 2;
+export const TAU = Math.PI * 2;
 
 export type PieSlice = {
   name: string;
@@ -34,89 +34,14 @@ export function pieSlices(
   });
 }
 
-/** Which slice a pointer angle falls in (or -1). */
+// Measure clockwise from the top, in the same range as pieSlices.
+export function pieAngle(dx: number, dy: number) {
+  let angle = Math.atan2(dy, dx);
+  if (angle < TOP) angle += TAU;
+  if (angle >= TOP + TAU) angle -= TAU;
+  return angle;
+}
+
 export function sliceAtAngle(slices: PieSlice[], angle: number): number {
-  // Normalize so comparisons against [start, end) (which begin at TOP) work.
-  let a = angle;
-  while (a < TOP) a += TAU;
-  while (a >= TOP + TAU) a -= TAU;
-  return slices.findIndex((s) => a >= s.start && a < s.end);
-}
-
-export type RadarAxis = { label: string; angle: number };
-
-/** Evenly-spaced spokes, one per data row, labelled by `nameKey`. */
-export function radarAxes(data: Row[], nameKey: string): RadarAxis[] {
-  const n = Math.max(data.length, 1);
-  return data.map((r, i) => ({
-    label: String((r[nameKey] as string | number | undefined) ?? i),
-    angle: TOP + (i / n) * TAU,
-  }));
-}
-
-/** Nearest radar spoke to a pointer angle. */
-export function axisAtAngle(axes: RadarAxis[], angle: number): number {
-  let best = 0;
-  let bestD = Infinity;
-  axes.forEach((ax, i) => {
-    let d = Math.abs(((angle - ax.angle + Math.PI * 3) % TAU) - Math.PI);
-    d = Math.abs(d);
-    if (d < bestD) {
-      bestD = d;
-      best = i;
-    }
-  });
-  return best;
-}
-
-export const polarX = (cx: number, r: number, angle: number) =>
-  cx + Math.cos(angle) * r;
-export const polarY = (cy: number, r: number, angle: number) =>
-  cy + Math.sin(angle) * r;
-
-/** Even-odd point-in-polygon test (polygon as flat [x0,y0,x1,y1,…]). */
-export function pointInPolygon(
-  px: number,
-  py: number,
-  poly: number[],
-): boolean {
-  let inside = false;
-  const n = poly.length / 2;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const xi = poly[i * 2]!;
-    const yi = poly[i * 2 + 1]!;
-    const xj = poly[j * 2]!;
-    const yj = poly[j * 2 + 1]!;
-    if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
-      inside = !inside;
-    }
-  }
-  return inside;
-}
-
-/** Distance from a point to the nearest edge of a polygon — drives the radial
- * dither density (dense near the edge, thinning to the centre). */
-export function distToPolygonEdge(
-  px: number,
-  py: number,
-  poly: number[],
-): number {
-  let best = Infinity;
-  const n = poly.length / 2;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const xi = poly[i * 2]!;
-    const yi = poly[i * 2 + 1]!;
-    const xj = poly[j * 2]!;
-    const yj = poly[j * 2 + 1]!;
-    const dx = xj - xi;
-    const dy = yj - yi;
-    const len2 = dx * dx + dy * dy || 1;
-    let t = ((px - xi) * dx + (py - yi) * dy) / len2;
-    t = Math.max(0, Math.min(1, t));
-    const ex = xi + t * dx - px;
-    const ey = yi + t * dy - py;
-    const d = Math.hypot(ex, ey);
-    if (d < best) best = d;
-  }
-  return best;
+  return slices.findIndex((s) => angle >= s.start && angle < s.end);
 }

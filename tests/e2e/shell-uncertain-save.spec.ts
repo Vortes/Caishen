@@ -16,12 +16,16 @@ test("retrying a purchase whose committed response was lost has exactly one fina
 }) => {
   await openRegister(page, budget.account);
   const form = await fillPurchase(page, budget, "Uncertain market", "12.50");
-  let attempts = 0;
+  const commandIds: string[] = [];
   let droppedCommittedResponse = false;
   await page.route(/\/api\/trpc\/budget\.execute(?:\?|$)/, async (route) => {
     if (route.request().method() !== "POST") return route.continue();
-    attempts++;
-    if (attempts !== 1) return route.continue();
+    const input = route.request().postDataJSON() as {
+      json: { command: { id: string } };
+    };
+    expect(input.json.command.id).toEqual(expect.any(String));
+    commandIds.push(input.json.command.id);
+    if (commandIds.length !== 1) return route.continue();
 
     // Let the server commit, then lose its answer. No synthetic budget
     // response is ever delivered; the retry and all reads reach the real
@@ -48,6 +52,8 @@ test("retrying a purchase whose committed response was lost has exactly one fina
   );
   await saved(page);
   expect(droppedCommittedResponse).toBe(true);
+  expect(commandIds.length).toBeGreaterThan(1);
+  expect(new Set(commandIds).size).toBe(1);
 
   await reloadBudget(page, budget);
   await expect(available(page, budget.category)).toHaveText("$187.50");

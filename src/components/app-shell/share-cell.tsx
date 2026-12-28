@@ -8,57 +8,33 @@ import type { View } from "~/components/budget/types";
 import { lineField } from "~/components/transactions/transaction-draft";
 import { halfOf } from "~/domain/counterparty";
 import type { CounterpartyShare, TransactionLine } from "~/domain/engine";
-import { money, type Transaction } from "./model";
-import {
-  ShareLabel,
-  ShareMenu,
-  keepShare,
-  useShareParties,
-} from "./share-field";
+import { money, type Account, type Transaction } from "./model";
+import { ShareLabel, ShareMenu } from "./share-field";
 import { useTransactionEntry } from "./transaction-entry";
 import styles from "./share.module.css";
 
 type BudgetTransaction = View["budget"]["transactions"][number];
-type Who = (share: CounterpartyShare) => string;
+type NameOf = (accountId: string) => string;
 
-// The lines a share can sit on: a split's lines, or the transaction itself
-// as one line, even before it has a category.
-function shareLines(transaction: BudgetTransaction): TransactionLine[] {
-  return (
-    transaction.lines ?? [
-      {
-        id: transaction.id,
-        categoryId: transaction.categoryId ?? "",
-        amount: transaction.amount,
-        counterpartyShare: transaction.counterpartyShare,
-      },
-    ]
-  );
-}
-
-// The shares on a transaction's lines, added up by who owes them.
-function shareTotal(who: Who, transaction: BudgetTransaction) {
-  const shares = shareLines(transaction)
-    .map((line) => line.counterpartyShare)
-    .filter((share): share is CounterpartyShare => Boolean(share?.amount));
-  if (!shares.length) return null;
-  return {
-    share: {
-      ...shares[0]!,
-      amount: shares.reduce((sum, share) => sum + share.amount, 0),
-    },
-    name: [...new Set(shares.map((share) => who(share)))].join(", "),
-  };
+function shareTotal(nameOf: NameOf, lines: TransactionLine[]) {
+  const names = new Set<string>();
+  let amount = 0;
+  for (const { counterpartyShare: share } of lines) {
+    if (!share?.amount) continue;
+    names.add(nameOf(share.accountId));
+    amount += share.amount;
+  }
+  return amount ? { amount, name: [...names].join(", ") } : null;
 }
 
 function shareNotice(
-  who: Who,
+  nameOf: NameOf,
   payee: string,
   before: CounterpartyShare | null | undefined,
   share: CounterpartyShare | null,
 ) {
   if (share?.amount)
-    return `${who(share)}’s share of ${payee} is ${money(share.amount)}.`;
+    return `${nameOf(share.accountId)}’s share of ${payee} is ${money(share.amount)}.`;
   return before?.amount && share
     ? `Wrote off the share of ${payee}.`
     : `${payee} is all yours now.`;
@@ -72,13 +48,18 @@ function shareNotice(
 // line has its own.
 export function ShareCell({
   row,
+  transaction,
+  usual,
+  nameOf,
   accountColumn,
 }: {
   row: Transaction;
+  transaction?: BudgetTransaction;
+  usual?: Account;
+  nameOf: NameOf;
   accountColumn: boolean;
 }) {
   const entry = useTransactionEntry();
-  const { view, who, people, partner } = useShareParties();
   const cell = useRef<HTMLButtonElement>(null);
   // The split button is gone once it has split; focus follows to the share
   // that took its place.
@@ -88,18 +69,11 @@ export function ShareCell({
     refocus.current = false;
     cell.current?.focus();
   });
-  if (!row.actions.share) return null;
-  const transactionId = row.id;
-  const transaction =
-    row.source === "budget"
-      ? view.budget.transactions.find((item) => item.id === transactionId)
-      : undefined;
   if (row.source === "budget" && !transaction) return null;
-  const lines = transaction
-    ? shareLines(transaction)
-    : [{ id: row.id, categoryId: row.categoryId ?? "", amount: row.amount }];
-  const total = transaction ? shareTotal(who, transaction) : null;
-  const label = total && <ShareLabel share={total.share} name={total.name} />;
+  const transactionId = row.id;
+  const lines: TransactionLine[] = transaction?.lines ?? [transaction ?? row];
+  const total = shareTotal(nameOf, lines);
+  const label = total && <ShareLabel {...total} />;
   const payee = row.payee;
   const slot = (content: ReactNode) => (
     <div
@@ -120,7 +94,7 @@ export function ShareCell({
       data-empty={!label || undefined}
       aria-label={
         total
-          ? `${total.name}’s share of ${payee}: ${money(total.share.amount)}. Change`
+          ? `${total.name}’s share of ${payee}: ${money(total.amount)}. Change`
           : `Share ${payee}`
       }
       onClick={
@@ -158,11 +132,10 @@ export function ShareCell({
       transactionId,
       line.id,
       share,
-      shareNotice(who, payee, saved, share),
+      shareNotice(nameOf, payee, saved, share),
     );
   };
   const half = halfOf(line.amount);
-  const usual = partner ?? people[0];
   const split = !label && usual && half > 0 ? usual : null;
   return slot(
     <>
@@ -174,13 +147,7 @@ export function ShareCell({
           data-split
           aria-label={`Share half of ${payee} with ${split.name}: ${money(half)}`}
           onClick={() => {
-            const failure = change(
-              keepShare(
-                saved,
-                { accountId: split.id, amount: half },
-                partner?.id,
-              ),
-            );
+            const failure = change({ accountId: split.id, amount: half });
             if (failure) entry.alert(failure);
             else refocus.current = true;
           }}

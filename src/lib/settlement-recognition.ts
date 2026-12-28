@@ -59,16 +59,19 @@ export type SettlementCandidate = {
   text: string;
 };
 
-export type SettlementMatch = {
-  paid: SettlementCandidate;
-  received: SettlementCandidate;
+type SettlementMatch<T> = {
+  paid: T;
+  received: T;
   method: string;
 };
 
 // How far apart the two banks can date one payment.
-export const SETTLEMENT_MATCH_DAYS = 4;
+const SETTLEMENT_MATCH_DAYS = 4;
 
-const day = (date: string) => Date.parse(`${date}T00:00:00Z`) / 86_400_000;
+export function withinSettlementWindow(left: string, right: string) {
+  const day = (date: string) => Date.parse(`${date}T00:00:00Z`) / 86_400_000;
+  return Math.abs(day(left) - day(right)) <= SETTLEMENT_MATCH_DAYS;
+}
 
 /**
  * Pairs one partner's payment out with the other's payment in: the same
@@ -85,39 +88,33 @@ const day = (date: string) => Date.parse(`${date}T00:00:00Z`) / 86_400_000;
  *   partner's own accounts explain (`ownCardPayment`: the payer's own card
  *   took the same amount, or the recipient's own cash account paid it).
  */
-export function matchSettlements(
-  candidates: SettlementCandidate[],
+export function matchSettlements<T extends SettlementCandidate>(
+  candidates: T[],
   partnerName: (userId: string) => string,
   ownCardPayment: (candidate: SettlementCandidate) => boolean,
-): SettlementMatch[] {
+): SettlementMatch<T>[] {
   const names = (candidate: SettlementCandidate, otherId: string) =>
     namesPerson(candidate.text, partnerName(otherId));
   const service = (candidate: SettlementCandidate) =>
     transferMethod(candidate.text) !== undefined;
+  const namesPartner = (item: T) =>
+    candidates.some(
+      (other) => other.userId !== item.userId && names(item, other.userId),
+    );
   const outs = candidates.filter((item) =>
-    maySettleOut(
-      item,
-      candidates.some(
-        (other) => other.userId !== item.userId && names(item, other.userId),
-      ),
-    ),
+    maySettleOut(item, namesPartner(item)),
   );
   const ins = candidates.filter(
     (item) =>
       item.amount > 0 &&
-      (item.accountKind === "credit" ||
-        service(item) ||
-        candidates.some(
-          (other) => other.userId !== item.userId && names(item, other.userId),
-        )),
+      (item.accountKind === "credit" || service(item) || namesPartner(item)),
   );
-  const pairs = (paid: SettlementCandidate) =>
+  const pairs = (paid: T) =>
     ins.filter(
       (received) =>
         received.userId !== paid.userId &&
         received.amount === -paid.amount &&
-        Math.abs(day(received.date) - day(paid.date)) <=
-          SETTLEMENT_MATCH_DAYS &&
+        withinSettlementWindow(received.date, paid.date) &&
         (names(paid, received.userId) ||
           names(received, paid.userId) ||
           (service(paid) && service(received)) ||
@@ -126,21 +123,23 @@ export function matchSettlements(
             !ownCardPayment(paid) &&
             !ownCardPayment(received))),
     );
-  return outs.flatMap((paid): SettlementMatch[] => {
+  const payerCounts = new Map<T, number>();
+  const unique: SettlementMatch<T>[] = [];
+  for (const paid of outs) {
     const found = pairs(paid);
-    if (found.length !== 1) return [];
+    // Even an ambiguous payment rules out a unique match for its recipients.
+    for (const received of found)
+      payerCounts.set(received, (payerCounts.get(received) ?? 0) + 1);
+    if (found.length !== 1) continue;
     const received = found[0]!;
-    if (outs.filter((other) => pairs(other).includes(received)).length !== 1)
-      return [];
-    return [
-      {
-        paid,
-        received,
-        method:
-          transferMethod(paid.text) ??
-          transferMethod(received.text) ??
-          (received.accountKind === "credit" ? "Card payment" : "Transfer"),
-      },
-    ];
-  });
+    unique.push({
+      paid,
+      received,
+      method:
+        transferMethod(paid.text) ??
+        transferMethod(received.text) ??
+        (received.accountKind === "credit" ? "Card payment" : "Transfer"),
+    });
+  }
+  return unique.filter(({ received }) => payerCounts.get(received) === 1);
 }

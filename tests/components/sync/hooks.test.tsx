@@ -5,7 +5,7 @@ import {
   BudgetClientProvider,
   useBudgetMonth,
   useBudgetSelector,
-  useCommand,
+  useBudgetClient,
 } from "~/components/sync/hooks";
 import type { BudgetSnapshot } from "~/components/sync/budget-store";
 import { clientBuild } from "~/components/sync/trpc-transport";
@@ -24,15 +24,17 @@ test("components re-render once per change and share one projection per month", 
   await client.ready;
   const renders: string[] = [];
   const projections = new Set<unknown>();
-  function Food({ month }: { month: string }) {
+  function Food({ name }: { name: string }) {
+    const month = "2026-10";
     const view = useBudgetMonth(month);
     const pending = useBudgetSelector(pendingCount);
-    const { run } = useCommand();
+    const { run } = useBudgetClient();
     projections.add(view);
     const food = view?.categories.find((item) => item.id === "food");
-    renders.push(month);
+    renders.push(name);
     return (
       <button
+        aria-label={name}
         onClick={() => {
           run(
             {
@@ -63,25 +65,29 @@ test("components re-render once per change and share one projection per month", 
   connection.holding = true;
   render(
     <BudgetClientProvider client={client}>
-      <Food month="2026-10" />
-      <Food month="2026-10" />
+      <Food name="Plan" />
+      <Food name="Inspector" />
     </BudgetClientProvider>,
   );
   expect(projections.size).toBe(1);
   renders.length = 0;
   projections.clear();
 
-  await act(async () => screen.getAllByRole("button")[0]!.click());
+  const plan = screen.getByRole("button", { name: "Plan" });
+  const inspector = screen.getByRole("button", { name: "Inspector" });
+  await act(async () => plan.click());
   // Two commands, one publish, one render each, one projection between them.
-  expect(renders).toEqual(["2026-10", "2026-10"]);
+  expect(renders.sort()).toEqual(["Inspector", "Plan"]);
   expect(projections.size).toBe(1);
-  expect(screen.getAllByRole("button")[0]!.textContent).toBe("4300 2");
+  expect(plan.textContent).toBe("4300 2");
+  expect(inspector.textContent).toBe("4300 2");
 
   connection.holding = false;
   await act(async () => {
     connection.releaseAll();
     await client.idle();
   });
-  expect(screen.getAllByRole("button")[0]!.textContent).toBe("4300 0");
+  expect(plan.textContent).toBe("4300 0");
+  expect(inspector.textContent).toBe("4300 0");
   client.dispose();
 });

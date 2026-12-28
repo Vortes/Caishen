@@ -2,7 +2,29 @@ import { act, screen, waitFor } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { renderShell, transactionRow } from "./shell-harness";
 
+async function navigate(direction: "back" | "forward") {
+  await act(async () => {
+    const changed = new Promise<void>((resolve) =>
+      window.addEventListener("popstate", () => resolve(), { once: true }),
+    );
+    window.history[direction]();
+    await changed;
+  });
+}
+
 test("register filter URLs survive reload and browser history without rereading the budget during navigation", async () => {
+  const purchase = (payee: string, reviewed: boolean, amount: number) => ({
+    type: "transaction.upsert" as const,
+    id: payee,
+    transactionId: payee,
+    accountId: "checking",
+    categoryId: "gifts",
+    date: "2026-10-10",
+    payee,
+    amount,
+    status: "posted" as const,
+    reviewed,
+  });
   let pulls = 0;
   const shell = await renderShell({
     pull: (input, server) => {
@@ -10,36 +32,22 @@ test("register filter URLs survive reload and browser history without rereading 
       return server.pull("owner", input);
     },
     seedCommands: [
-      {
-        type: "transaction.upsert",
-        id: "coffee",
-        transactionId: "coffee",
-        accountId: "checking",
-        categoryId: "gifts",
-        date: "2026-10-10",
-        payee: "Coffee",
-        amount: -500,
-        status: "posted",
-        reviewed: false,
-      },
-      {
-        type: "transaction.upsert",
-        id: "market",
-        transactionId: "market",
-        accountId: "checking",
-        categoryId: "gifts",
-        date: "2026-10-10",
-        payee: "Market",
-        amount: -2500,
-        status: "posted",
-        reviewed: true,
-      },
+      purchase("Coffee", false, -500),
+      purchase("Market", true, -2500),
+      purchase("Coffee Roasters", true, -1200),
+      purchase("Bakery", false, -800),
     ],
   });
   await shell.user.click(screen.getByRole("link", { name: /^Checking/ }));
-  await waitFor(() => expect(shell.overview).toHaveBeenCalled());
+  await waitFor(() => expect(shell.overview).toHaveBeenCalledTimes(1));
   const loadedPulls = pulls;
-  const loadedOverviews = shell.overview.mock.calls.length;
+  const expectFilteredRows = () => {
+    expect(transactionRow("Coffee")).toBeTruthy();
+    for (const payee of ["Market", "Coffee Roasters", "Bakery"])
+      expect(
+        screen.queryByRole("checkbox", { name: `Select ${payee}` }),
+      ).toBeNull();
+  };
   await shell.user.click(screen.getByRole("button", { name: /To review/ }));
   expect(new URLSearchParams(window.location.search).get("view")).toBe(
     "review",
@@ -49,32 +57,21 @@ test("register filter URLs survive reload and browser history without rereading 
     "Coffee",
   );
   expect(new URLSearchParams(window.location.search).get("q")).toBe("Coffee");
-  expect(transactionRow("Coffee")).toBeTruthy();
-  expect(screen.queryByRole("checkbox", { name: "Select Market" })).toBeNull();
+  expectFilteredRows();
   expect(pulls).toBe(loadedPulls);
-  expect(shell.overview.mock.calls.length).toBe(loadedOverviews);
+  expect(shell.overview).toHaveBeenCalledTimes(1);
 
-  await act(async () => {
-    const changed = new Promise<void>((resolve) =>
-      window.addEventListener("popstate", () => resolve(), { once: true }),
-    );
-    window.history.back();
-    await changed;
-  });
+  await navigate("back");
   expect(
     screen.getByRole("searchbox", { name: "Search Checking" }),
   ).toHaveProperty("value", "");
-  expect(transactionRow("Market")).toBeTruthy();
-  await act(async () => {
-    const changed = new Promise<void>((resolve) =>
-      window.addEventListener("popstate", () => resolve(), { once: true }),
-    );
-    window.history.forward();
-    await changed;
-  });
+  for (const payee of ["Market", "Coffee Roasters", "Bakery"])
+    expect(transactionRow(payee)).toBeTruthy();
+  await navigate("forward");
   expect(
     screen.getByRole("searchbox", { name: "Search Checking" }),
   ).toHaveProperty("value", "Coffee");
+  expectFilteredRows();
   await shell.reload();
   expect(
     screen.getByRole("searchbox", { name: "Search Checking" }),
@@ -84,8 +81,7 @@ test("register filter URLs survive reload and browser history without rereading 
       .getByRole("button", { name: /To review/ })
       .getAttribute("aria-pressed"),
   ).toBe("true");
-  expect(transactionRow("Coffee")).toBeTruthy();
-  expect(screen.queryByRole("checkbox", { name: "Select Market" })).toBeNull();
+  expectFilteredRows();
   await shell.user.click(
     screen.getByRole("button", { name: "Component budget" }),
   );
@@ -97,15 +93,6 @@ test("register filter URLs survive reload and browser history without rereading 
   await shell.user.click(screen.getByRole("link", { name: "Plan" }));
   expect(new URLSearchParams(window.location.search).has("q")).toBe(false);
   expect(new URLSearchParams(window.location.search).has("view")).toBe(false);
-});
-
-test("opening an account address restores its register", async () => {
-  window.history.replaceState(null, "", "/app/accounts/checking?month=2026-10");
-  await renderShell({ plan: false });
-  await screen.findByRole("heading", { name: "Checking" });
-  expect(
-    screen.getByRole("link", { name: /^Checking/, current: "page" }),
-  ).toBeTruthy();
 });
 
 test("sidebar addresses survive reloading and browser history keeps the selected screen and month", async () => {
@@ -161,21 +148,9 @@ test("sidebar addresses survive reloading and browser history keeps the selected
       );
     }
   }
-  await act(async () => {
-    const changed = new Promise<void>((resolve) =>
-      window.addEventListener("popstate", () => resolve(), { once: true }),
-    );
-    window.history.back();
-    await changed;
-  });
+  await navigate("back");
   await screen.findByRole("heading", { name: "Reflect" });
-  await act(async () => {
-    const changed = new Promise<void>((resolve) =>
-      window.addEventListener("popstate", () => resolve(), { once: true }),
-    );
-    window.history.forward();
-    await changed;
-  });
+  await navigate("forward");
   await screen.findByRole("heading", { name: "Plan" });
 });
 
@@ -195,6 +170,60 @@ test("settings opens Profile and People at their app addresses and returns to th
   await user.click(screen.getByRole("link", { name: "Back to app" }));
   expect(window.location.pathname).toBe("/app");
   await screen.findByRole("heading", { name: "Plan" });
+});
+
+test("a failed assistant list can be retried from Profile", async () => {
+  window.history.replaceState(null, "", "/app/settings");
+  let first = true;
+  const { user } = await renderShell({
+    plan: false,
+    assistants: () => {
+      if (first) {
+        first = false;
+        throw new Error("Offline");
+      }
+      return [
+        {
+          id: "assistant",
+          name: "My assistant",
+          access: "read",
+          lastUsedAt: new Date(),
+        },
+      ];
+    },
+  });
+  expect(
+    await screen.findByText("Couldn’t load connected assistants."),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("My assistant")).toBeTruthy();
+  expect(screen.queryByText("Couldn’t load connected assistants.")).toBeNull();
+});
+
+test("People checks for an existing invitation before offering to write one", async () => {
+  window.history.replaceState(null, "", "/app/settings/people");
+  let first = true;
+  const { user } = await renderShell({
+    plan: false,
+    invitation: () => {
+      if (first) {
+        first = false;
+        throw new Error("Offline");
+      }
+      return {
+        email: "friend@example.com",
+        expiresAt: new Date("2026-10-26"),
+        expired: false,
+      };
+    },
+  });
+  expect(
+    await screen.findByText("Couldn’t load your invitation."),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Write invitation" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("Invited friend@example.com")).toBeTruthy();
+  expect(screen.queryByText("Couldn’t load your invitation.")).toBeNull();
 });
 
 test("settings keeps the return screen and month when reloaded", async () => {

@@ -26,6 +26,7 @@ export function RecordRepayment({ account }: { account: Account }) {
     (item) => item.kind === "cash" && !item.inactive,
   );
   const timezone = view.budget.settings.timezone;
+  const todayKey = today(timezone);
   const owed = account.balance;
   const [open, setOpen] = useState(false);
   const [amount, setAmount] = useState("");
@@ -54,7 +55,7 @@ export function RecordRepayment({ account }: { account: Account }) {
       onOpenChange={(next) => {
         setOpen(next);
         if (!next) return;
-        setAmount(owed > 0 ? (owed / 100).toFixed(2) : "");
+        setAmount((owed / 100).toFixed(2));
         setCashAccountId(cash.length === 1 ? cash[0]!.id : "");
         setDate(today(timezone));
         setError(null);
@@ -130,8 +131,8 @@ export function RecordRepayment({ account }: { account: Account }) {
               <DateField
                 value={date}
                 // A repayment is recorded once it arrived.
-                max={today(timezone)}
-                today={today(timezone)}
+                max={todayKey}
+                today={todayKey}
                 onChange={setDate}
               />
             </Field>

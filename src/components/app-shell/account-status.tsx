@@ -749,7 +749,7 @@ function RestoreForm({
       <p className={styles.alert}>
         <CircleAlertIcon size={14} aria-hidden />
         {connection
-          ? connection.needsAttention
+          ? !connection.live || connection.needsAttention
             ? `Check whether ${connection.institution} still shares this account. Add missing transactions by hand, then reconcile the balance.`
             : `Imports from ${connection.institution} resume. Some transactions may be missing, so reconcile the balance after restoring.`
           : `Add anything you spent or received while it was ${word}, then reconcile it.`}

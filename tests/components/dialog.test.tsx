@@ -2,30 +2,49 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, test } from "vitest";
-import { ConfirmDialog, Dialog } from "~/components/ui/dialog";
+import { ConfirmDialog, Dialog, DialogHeader } from "~/components/ui/dialog";
 import { SurfaceProvider } from "~/components/ui/surface";
 import surface from "~/components/ui/surface.module.css";
+import { themedRoot } from "./themed-root";
 
-// The themed root the shell passes to the provider.
-function themedRoot() {
-  const root = document.createElement("div");
-  document.body.append(root);
-  return root;
+// A dialog the pointer opens, as after Plaid's window or a menu item.
+function Opener() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOpen(true)}>Open</button>
+      <Dialog
+        label="Connecting your bank"
+        open={open}
+        onOpenChange={setOpen}
+        continued
+      >
+        <p>Progress</p>
+      </Dialog>
+    </>
+  );
 }
 
-test("a dialog renders its scrim and content in the provider's container", () => {
+test("a continued dialog uses the existing scrim and returns focus on close", async () => {
+  const user = userEvent.setup();
   const root = themedRoot();
   render(
     <SurfaceProvider container={root}>
-      <Dialog label="Crop your photo" open onOpenChange={() => undefined}>
-        <p>Photo</p>
-      </Dialog>
+      <Opener />
     </SurfaceProvider>,
   );
 
-  const dialog = screen.getByRole("dialog", { name: "Crop your photo" });
+  const opener = screen.getByRole("button", { name: "Open" });
+  await user.click(opener);
+  const dialog = screen.getByRole("dialog", { name: "Connecting your bank" });
   expect(root.contains(dialog)).toBe(true);
-  expect(root.querySelector(`.${surface.scrim}`)).not.toBeNull();
+  const scrim = root.querySelector<HTMLElement>(`.${surface.scrim}`)!;
+  expect(scrim.dataset.motion).toBe("occasional");
+  expect(scrim.hasAttribute("data-instant")).toBe(true);
+
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(opener));
 });
 
 // A disconnect while the server is still working on it.
@@ -68,7 +87,6 @@ test("a pending confirm dialog disables both buttons and refuses to close", asyn
   );
 
   await user.keyboard("{Escape}");
-  expect(dialog.isConnected).toBe(true);
   expect(
     screen.getByRole("alertdialog", { name: "Disconnect from Sam?" }),
   ).toBe(dialog);
@@ -96,46 +114,6 @@ test("a confirm dialog shows its error as an alert", () => {
     "Your bank couldn’t be disconnected. Try again.",
   );
 });
-
-// A dialog the pointer opens, as after Plaid's window or a menu item.
-function Opener({ continued }: { continued?: boolean }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <button onClick={() => setOpen(true)}>Open</button>
-      <Dialog
-        label="Connecting your bank"
-        open={open}
-        onOpenChange={setOpen}
-        continued={continued}
-      >
-        <p>Progress</p>
-      </Dialog>
-    </>
-  );
-}
-
-test.each([
-  [false, false],
-  [true, true],
-])(
-  "a continued dialog (%s) lands on the scrim without fading it in",
-  async (continued, instant) => {
-    const user = userEvent.setup();
-    const root = themedRoot();
-    render(
-      <SurfaceProvider container={root}>
-        <Opener continued={continued} />
-      </SurfaceProvider>,
-    );
-
-    await user.click(screen.getByRole("button", { name: "Open" }));
-
-    const scrim = root.querySelector<HTMLElement>(`.${surface.scrim}`)!;
-    expect(scrim.dataset.motion).toBe("occasional");
-    expect(scrim.hasAttribute("data-instant")).toBe(instant);
-  },
-);
 
 test("a dialog without auto-focus focuses itself rather than its first control", () => {
   render(
@@ -194,29 +172,6 @@ test("a confirm dialog without a trigger returns focus to what opened it", async
   await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(opener));
 });
-
-test("a dialog returns focus to what opened it", async () => {
-  const user = userEvent.setup();
-  render(
-    <SurfaceProvider container={themedRoot()}>
-      <Opener />
-    </SurfaceProvider>,
-  );
-
-  const opener = screen.getByRole("button", { name: "Open" });
-  await user.click(opener);
-  expect(
-    screen.getByRole("dialog", { name: "Connecting your bank" }),
-  ).toBeDefined();
-
-  await user.keyboard("{Escape}");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await waitFor(() => expect(document.activeElement).toBe(opener));
-});
-
-// The heading a free-form dialog draws for itself, in the confirm dialog's
-// style.
-import { DialogHeader } from "~/components/ui/dialog";
 
 test("a dialog header shows its title as the dialog's heading and its description", () => {
   render(

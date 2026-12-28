@@ -1,7 +1,13 @@
-import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from "idb";
+import { deleteDB, type IDBPDatabase } from "idb";
+import {
+  openRows,
+  readRows,
+  DATABASE_PREFIX,
+  STORE_SCHEMA_VERSION,
+  type BudgetDatabase,
+} from "./stored-budget";
 import { rowsIn } from "~/domain/change-sets";
 import { CLIENT_FORMAT } from "~/domain/client-format";
-import type { WireRow } from "~/domain/rows";
 import type { Commit } from "./budget-store";
 import {
   MemoryPersistence,
@@ -14,9 +20,6 @@ import {
 // transaction and is skipped when storage already holds its revision or a
 // newer one, so tabs never move it backward and need no leader.
 
-/** Raised when stored rows can no longer be read as they are: they are dropped. */
-export const STORE_SCHEMA_VERSION = 1;
-const DATABASE_PREFIX = "caishen:";
 const knownDatabases = new Set<string>();
 
 function userDatabaseNames(userId: string) {
@@ -29,56 +32,23 @@ function userDatabaseNames(userId: string) {
   ];
 }
 
-type Meta = { revision: number; storeSchemaVersion: number; build: string };
-
-interface BudgetDatabase extends DBSchema {
-  rows: { key: [string, string]; value: WireRow };
-  meta: { key: "meta"; value: Meta };
-}
-
-export const budgetDatabaseName = (userId: string) =>
-  `${DATABASE_PREFIX}${CLIENT_FORMAT}:${userId}`;
-
 export class IndexedDbPersistence implements Persistence {
   private closed = false;
 
-  private constructor(
-    private readonly db: IDBPDatabase<BudgetDatabase>,
-    private readonly build: string,
-  ) {
+  private constructor(private readonly db: IDBPDatabase<BudgetDatabase>) {
     // Another tab is deleting this database (sign-out): let it.
     db.addEventListener("versionchange", () => this.close());
   }
 
-  static async open(
-    userId: string,
-    build: string,
-  ): Promise<IndexedDbPersistence> {
+  static async open(userId: string): Promise<IndexedDbPersistence> {
     for (const name of userDatabaseNames(userId)) knownDatabases.add(name);
-    const db = await openDB<BudgetDatabase>(budgetDatabaseName(userId), 1, {
-      upgrade(database) {
-        database.createObjectStore("rows", { keyPath: ["table", "id"] });
-        database.createObjectStore("meta");
-      },
-    });
-    return new IndexedDbPersistence(db, build);
+    const db = await openRows(userId);
+    return new IndexedDbPersistence(db);
   }
 
   async load(): Promise<StoredBudget | null> {
     if (this.closed) return null;
-    const tx = this.db.transaction(["rows", "meta"], "readwrite");
-    const meta = await tx.objectStore("meta").get("meta");
-    if (meta?.storeSchemaVersion !== STORE_SCHEMA_VERSION) {
-      await Promise.all([
-        tx.objectStore("rows").clear(),
-        tx.objectStore("meta").clear(),
-        tx.done,
-      ]);
-      return null;
-    }
-    const rows = await tx.objectStore("rows").getAll();
-    await tx.done;
-    return { revision: meta.revision, rows };
+    return readRows(this.db);
   }
 
   async write(commit: Commit): Promise<void> {
@@ -106,7 +76,6 @@ export class IndexedDbPersistence implements Persistence {
           {
             revision: commit.revision,
             storeSchemaVersion: STORE_SCHEMA_VERSION,
-            build: this.build,
           },
           "meta",
         ),
@@ -137,14 +106,11 @@ export class IndexedDbPersistence implements Persistence {
  * keeps one person's budget at a time. Falls back to memory where
  * IndexedDB is missing or refuses to open (some private windows).
  */
-export async function openPersistence(
-  userId: string,
-  build: string,
-): Promise<Persistence> {
+export async function openPersistence(userId: string): Promise<Persistence> {
   if (typeof indexedDB === "undefined") return new MemoryPersistence();
   try {
     await deleteStoredBudgets({ except: userId });
-    return await IndexedDbPersistence.open(userId, build);
+    return await IndexedDbPersistence.open(userId);
   } catch (error) {
     console.error(
       "Budget storage is unavailable; keeping rows in memory",

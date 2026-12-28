@@ -17,7 +17,7 @@ import {
   type ReactNode,
 } from "react";
 import { useMediaQuery } from "~/components/shared/use-media-query";
-import { AccountSummary, SearchField } from "./account";
+import { AccountSummary, isTyping, SearchField } from "./account";
 import {
   AccountStatusDialog,
   AccountStatusProvider,
@@ -38,7 +38,9 @@ import { ProfileSettings } from "~/components/settings/profile";
 import { Inspector } from "./inspector";
 import { MonthNav } from "./month-picker";
 import { findPalette, paletteVars } from "./palettes";
-import { isCounterparty, type Category, type ShellData } from "./model";
+import { isCounterparty } from "~/domain/engine";
+import { isPartnerLedger } from "~/domain/partner-ledger";
+import type { Category, ShellData } from "./model";
 import { MoveMoneyProvider, type MoveMoney } from "./move-money";
 import { TargetEditingProvider, type TargetEditing } from "./target-editor";
 import { PlanViews } from "./plan-views";
@@ -59,11 +61,10 @@ import { usePanelLimits } from "./panel-widths";
 import { usePanel, type PanelState } from "./use-panel";
 import { LoansView, PlanView, RegisterView } from "./views";
 import type { Way } from "~/components/ui/action-bar";
-import { owesBothWays } from "./people";
 import {
   PersonFilters,
   PersonRegister,
-  type PersonSide,
+  type LedgerFilters,
 } from "./person-register";
 import type { Highlight } from "./reflect/chart-utils";
 import { SpendingList, SpendingListSkeleton } from "./reflect/spending-list";
@@ -106,6 +107,20 @@ export const settingsTitles: Record<SettingsPage, string> = {
   people: "People",
 };
 
+export function SettingsHeading({ page }: { page: SettingsPage }) {
+  return (
+    <div className={styles.titleGroup}>
+      <span className={styles.crumb}>Settings</span>
+      <ChevronRightIcon
+        size={12}
+        className={styles.crumbSeparator}
+        aria-hidden
+      />
+      <h1 className={styles.headerTitle}>{settingsTitles[page]}</h1>
+    </div>
+  );
+}
+
 // A panel nobody has resized fills the window's cap; a resized one keeps its
 // width up to the cap. Resetting a panel saves the default width, which reads
 // as never resized.
@@ -125,14 +140,6 @@ function keepSavedWidth(
     width: next.width === shown ? saved.width : next.width,
     collapsed: next.collapsed,
   };
-}
-
-function isTyping(target: EventTarget | null) {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable ||
-      ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
-  );
 }
 
 export function AppShell({
@@ -156,19 +163,14 @@ export function AppShell({
   targetEditing: TargetEditing;
   // Returns why the rename can't run yet, or null once it's sent.
   renameBudget: (name: string) => string | null;
-  updatePreferences?: UpdatePreferences;
+  updatePreferences: UpdatePreferences;
   reconciling: Reconciling;
   accountStatus: AccountStatusActions;
   // Dialogs and the ToastRegion, rendered inside the themed root.
   overlays: ReactNode;
 }) {
-  const { accounts, transactions } = data;
-  const rootRef = useRef<HTMLDivElement | null>(null);
+  const { accounts } = data;
   const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null);
-  const attachRoot = useCallback((element: HTMLDivElement | null) => {
-    rootRef.current = element;
-    setRootElement(element);
-  }, []);
   // The shell mounts on the client once the budget arrives, so it starts
   // from the saved layout the loading skeleton already showed.
   const [settings, setSettings] = useState<Settings>(readSettings);
@@ -245,19 +247,20 @@ export function AppShell({
   const [selectedId, setSelectedId] = useState<string | null>(() => {
     const id = routeSelection;
     if (screen.type === "loans") return id;
-    return transactions.some((item) => item.id === id) ? id : null;
+    return id && data.transactions.some((item) => item.id === id) ? id : null;
   });
   const [checked, setChecked] = useState<string[]>(() =>
     screen.type === "register" && selectedId ? [selectedId] : [],
   );
   // Unchecking the selected row deselects it, as clicking it again does.
   const check = (ids: string[], value: boolean) => {
-    if (!value && selectedId && ids.includes(selectedId)) setSelectedId(null);
-    setChecked((current) =>
-      value
-        ? [...new Set([...current, ...ids])]
-        : current.filter((id) => !ids.includes(id)),
-    );
+    if (value) {
+      setChecked((current) => [...new Set([...current, ...ids])]);
+      return;
+    }
+    const removed = new Set(ids);
+    if (selectedId && removed.has(selectedId)) setSelectedId(null);
+    setChecked((current) => current.filter((id) => !removed.has(id)));
   };
   const reviewOnly =
     !account?.inactive && budgetAddress.searchParams.get("view") === "review";
@@ -267,16 +270,14 @@ export function AppShell({
   const deferredQuery = useDeferredValue(query);
   const registerPath = budgetAddress.pathname;
   useEffect(() => setQuery(routeQuery), [registerPath, routeQuery]);
-  // Which way a person's register is narrowed, owed to you or by you, kept
-  // with the person it was chosen for.
+  // Keep the ledger filters with the person they were chosen for.
   const [narrowed, setNarrowed] = useState<{
     accountId: string;
-    side: PersonSide;
+    filters: LedgerFilters;
   } | null>(null);
-  const personSide =
-    account && owesBothWays(account) && narrowed?.accountId === account.id
-      ? narrowed.side
-      : null;
+  const partnerLedger = account && isPartnerLedger(account);
+  const ledgerFilters =
+    partnerLedger && narrowed?.accountId === account.id ? narrowed.filters : {};
   // Transient selections and filters belong to the address they were opened on.
   const selectionSearch = new URLSearchParams(budgetAddress.searchParams);
   selectionSearch.delete("month");
@@ -361,10 +362,16 @@ export function AppShell({
     const show = (list: HTMLElement, hideAfter: number | null) => {
       list.dataset.scrolling = "";
       window.clearTimeout(timers.get(list));
-      if (hideAfter === null) return;
+      if (hideAfter === null) {
+        timers.delete(list);
+        return;
+      }
       timers.set(
         list,
-        window.setTimeout(() => delete list.dataset.scrolling, hideAfter),
+        window.setTimeout(() => {
+          timers.delete(list);
+          delete list.dataset.scrolling;
+        }, hideAfter),
       );
     };
     const onScroll = (event: Event) => {
@@ -396,7 +403,12 @@ export function AppShell({
   }, [rootElement]);
 
   useEffect(() => {
-    if (ready) localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    if (!ready) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // With storage blocked, layout changes still apply to this tab.
+    }
   }, [settings, ready]);
 
   // The window width caps the panels. A saved width above the cap shows at
@@ -529,7 +541,6 @@ export function AppShell({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    sidebar,
     toggleSidebar,
     dismissPeek,
     inspector,
@@ -541,13 +552,12 @@ export function AppShell({
     recordable,
     path,
     entry,
-    selectedId,
     settingsOpen,
     closeSettings,
   ]);
 
   const navigateTo = (href: string) => {
-    if (entry.holdForDraft()) return;
+    if (entry.holdForDraft()) return false;
     setCameFrom(null);
     if (`${window.location.pathname}${window.location.search}` !== href)
       window.history.pushState(null, "", href);
@@ -558,6 +568,7 @@ export function AppShell({
         inspector: next?.type === "loans" && Boolean(next.loanId),
       });
     dismissPeek();
+    return true;
   };
 
   const hrefFor = (next: Screen) => {
@@ -569,7 +580,7 @@ export function AppShell({
     const address = new URL(hrefFor(next), window.location.origin);
     if (id) address.searchParams.set("transaction", id);
     if (month) address.searchParams.set("month", month);
-    navigateTo(`${address.pathname}${address.search}`);
+    return navigateTo(`${address.pathname}${address.search}`);
   };
 
   const setRegisterFilter = (
@@ -593,14 +604,13 @@ export function AppShell({
     transaction: { id: string; accountId: string; date: string },
     from?: Category,
   ) => {
-    if (entry.holdForDraft()) return;
     const plan = `${window.location.pathname}${window.location.search}`;
-    navigate(
+    const opened = navigate(
       { type: "register", accountId: transaction.accountId },
       transaction.id,
       transaction.date.slice(0, 7),
     );
-    if (from)
+    if (opened && from)
       setCameFrom({
         href: plan,
         accountId: transaction.accountId,
@@ -619,8 +629,7 @@ export function AppShell({
           name: cameFrom.name,
           label: `Back to ${cameFrom.name} in the plan`,
           onGo: () => {
-            if (entry.holdForDraft()) return;
-            navigateTo(cameFrom.href);
+            if (!navigateTo(cameFrom.href)) return;
             setRevealed({ type: "category", id: cameFrom.categoryId });
             returnTo.current = cameFrom.categoryId;
           },
@@ -668,7 +677,11 @@ export function AppShell({
 
   // Run from settings, so they stay open over the restored shell.
   const reset = () => {
-    localStorage.removeItem(STORAGE_KEY);
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Reset this tab even when the saved settings are inaccessible.
+    }
     switchColors(defaults);
     setSelectedId(null);
     setChecked([]);
@@ -682,12 +695,11 @@ export function AppShell({
   // Flip colors in one frame instead of letting each control run its own
   // color transition.
   const switchColors = (change: Partial<Settings>) => {
-    const root = rootRef.current;
-    if (root) root.dataset.switching = "";
+    if (rootElement) rootElement.dataset.switching = "";
     setSettings((value) => ({ ...value, ...change }));
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
-        if (root) delete root.dataset.switching;
+        if (rootElement) delete rootElement.dataset.switching;
       }),
     );
   };
@@ -724,9 +736,6 @@ export function AppShell({
       />
     );
 
-  const reviewCount = transactions.filter(
-    (item) => item.needsReview && (!account || item.accountId === account.id),
-  ).length;
   // An account's register is the whole screen: its balances, actions, and
   // review notice replace the details panel.
   const register = screen.type === "register";
@@ -741,14 +750,13 @@ export function AppShell({
         targetEditing={targetEditing}
       >
         <div
-          ref={attachRoot}
+          ref={setRootElement}
           className={styles.root}
           data-theme={settings.theme}
           data-palette={palette?.name}
           style={palette ? paletteVars(palette) : undefined}
           data-ready={ready || undefined}
           data-narrow={narrow || undefined}
-          data-has-selection={(register && checked.length > 0) || undefined}
           data-dragging={sidebar.dragging || inspector.dragging || undefined}
           data-peekable={peekable || undefined}
         >
@@ -807,7 +815,6 @@ export function AppShell({
               <div
                 className={styles.scrim}
                 data-scrim
-                data-testid="drawer-backdrop"
                 aria-hidden
                 onClick={() => setDrawer({ sidebar: false, inspector: false })}
               />
@@ -850,17 +857,7 @@ export function AppShell({
                     </div>
                   </div>
                   {settingsOpen ? (
-                    <div className={styles.titleGroup}>
-                      <span className={styles.crumb}>Settings</span>
-                      <ChevronRightIcon
-                        size={12}
-                        className={styles.crumbSeparator}
-                        aria-hidden
-                      />
-                      <h1 className={styles.headerTitle}>
-                        {settingsTitles[settingsPage]}
-                      </h1>
-                    </div>
+                    <SettingsHeading page={settingsPage} />
                   ) : (
                     <HeaderTitle screen={screen} accountName={account?.name} />
                   )}
@@ -907,6 +904,7 @@ export function AppShell({
                           key={account?.id ?? "all"}
                           accounts={account ? [account] : activeAccounts}
                           account={account}
+                          ledgerMonth={ledgerFilters.month}
                           reconciling={reconciling}
                         />
                       ))}
@@ -932,15 +930,22 @@ export function AppShell({
                           }}
                         />
                       )}
-                      {account && owesBothWays(account) && (
+                      {partnerLedger && (
                         <PersonFilters
-                          value={personSide}
+                          account={account}
+                          value={ledgerFilters}
                           onChange={(next) => {
-                            setNarrowed(
-                              next && { accountId: account.id, side: next },
-                            );
-                            setSelectedId(null);
-                            setChecked([]);
+                            setNarrowed({
+                              accountId: account.id,
+                              filters: next,
+                            });
+                            if (
+                              next.month !== ledgerFilters.month ||
+                              next.side !== ledgerFilters.side
+                            ) {
+                              setSelectedId(null);
+                              setChecked([]);
+                            }
                           }}
                         />
                       )}
@@ -959,7 +964,9 @@ export function AppShell({
                         >
                           <span className={styles.reviewDot} data-on />
                           To review
-                          <span className={styles.numeric}>{reviewCount}</span>
+                          <span className={styles.numeric}>
+                            {data.reviewCount(account?.id)}
+                          </span>
                         </Button>
                       )}
                       {recordable && (
@@ -980,7 +987,10 @@ export function AppShell({
                           </Button>
                         </AddTransactionTooltip>
                       )}
-                      <div className={styles.toolbarActions}>
+                      <div
+                        className={styles.toolbarActions}
+                        data-partner={partnerLedger ? true : undefined}
+                      >
                         {screen.type === "register" && (
                           <SearchField
                             value={query}
@@ -990,7 +1000,11 @@ export function AppShell({
                               setSelectedId(null);
                               setChecked([]);
                             }}
-                            placeholder={`Search ${account?.name ?? "all accounts"}`}
+                            placeholder={
+                              phone && partnerLedger
+                                ? "Search"
+                                : `Search ${account?.name ?? "all accounts"}`
+                            }
                           />
                         )}
                         {!register && (
@@ -1041,7 +1055,7 @@ export function AppShell({
                                 key={account.id}
                                 account={account}
                                 query={deferredQuery}
-                                side={personSide}
+                                filters={ledgerFilters}
                                 onJump={jump}
                                 selectedId={selectedId}
                                 onSelect={selectOnly}
@@ -1197,8 +1211,6 @@ function AddTransactionTooltip({
 // What the shell needs to add a category; it shows the category itself.
 export type CategoryAdder = Omit<AddCategory, "reveal">;
 
-// The shell's real actions: moving money, adding category groups and
-// categories, entering transactions, and editing targets.
 function ActionProviders({
   accountStatus,
   moveMoney,

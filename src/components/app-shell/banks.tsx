@@ -1,6 +1,10 @@
 "use client";
 
 import { isBankAccountLive } from "~/lib/bank-account-identity";
+import {
+  isBankConnectionDisconnected,
+  isBankConnectionTerminal,
+} from "~/lib/bank-connection-lifecycle";
 
 import {
   CheckIcon,
@@ -56,6 +60,7 @@ import { TextInput } from "~/components/ui/text-input";
 import { Menu, MenuItem, MenuSeparator } from "~/components/ui/menu";
 import { syncedLabel } from "./model";
 import { statusLabel } from "./account-status";
+import { useHoldOpen } from "./use-hold-open";
 import { api } from "~/trpc/react";
 import styles from "./banks.module.css";
 
@@ -63,14 +68,20 @@ type Connection = State["connections"][number];
 type BankAccount = Connection["accounts"][number];
 type Notify = (message: string, tone?: "neutral" | "attention") => void;
 
-// Accounts the setup form supports, including loans with lender-entered terms.
-function addableAccounts(connection: Connection) {
-  const mappings = bankAccountMappings(connection.accountMappings);
+function unmappedAccounts(
+  connection: Connection,
+  mappings = bankAccountMappings(connection.accountMappings),
+) {
   return connection.accounts.filter(
-    (account) =>
-      !mappings.has(account.accountId) && accountSetupType(account).kind,
+    (account) => !mappings.has(account.accountId),
   );
 }
+
+const isAddable = (account: BankAccount) =>
+  Boolean(accountSetupType(account).kind);
+
+// Preload before a click. The connection flow handles any actual load error.
+const preloadPlaid = () => void loadPlaid().catch(() => undefined);
 
 // Plaid reports balances in dollars, and a card's balance as the amount owed.
 // The sidebar shows card debt as negative, so the popover does too.
@@ -94,12 +105,14 @@ function bankBalance(account: BankAccount) {
 // updating, and adding the bank's accounts to the budget.
 export function useBankConnections({
   state,
+  readConnections,
   notify,
   holdOpen,
   runOnServer,
   resumeReturn = false,
 }: {
   state: BankSetupState & Pick<State, "services">;
+  readConnections: () => State["connections"] | undefined;
   notify: Notify;
   holdOpen: () => () => void;
   runOnServer: ServerRunner;
@@ -126,30 +139,28 @@ export function useBankConnections({
 
   // Whether the running flow signs an existing connection back in.
   const reconnect = useRef(false);
-  // Reacts once to each step the flow lands on: a failure, or a connection
-  // whose first update went through.
-  const landed = useRef(restingStep(flow.step));
-  const latest = useRef({ state, notify, link });
-  latest.current = { state, notify, link };
+  // Distinct Link attempts can reach the same step before React renders.
+  const landed = useRef(flow);
   useEffect(() => {
-    const previous = landed.current;
-    landed.current = restingStep(flow.step);
-    if (previous === landed.current) return;
-    const {
-      state,
-      notify,
-      link: { flow: landing },
-    } = latest.current;
-    switch (landing.step) {
+    if (landed.current === flow) return;
+    landed.current = flow;
+    switch (flow.step) {
       case "failed":
-        notify(landing.error, "attention");
+        notify(flow.error, "attention");
         return;
       case "connected": {
-        const connection = state.connections.find(
-          (item) => item.id === landing.connectionId,
+        // Invalidation updates the query cache before its subscribers render.
+        const connection = readConnections()?.find(
+          (item) => item.id === flow.connectionId,
         );
         if (connection?.error) notify(connection.error, "attention");
-        else if (connection && addableAccounts(connection).length) {
+        else if (connection && isBankConnectionTerminal(connection))
+          notify(
+            connectionAttention(connection)?.detail ??
+              `${bankName(connection)} is disconnected.`,
+            "attention",
+          );
+        else if (connection && unmappedAccounts(connection).some(isAddable)) {
           setDismissed(false);
           setSetupRequest({ connectionId: connection.id, updated: true });
         } else
@@ -158,7 +169,7 @@ export function useBankConnections({
           );
       }
     }
-  }, [flow.step]);
+  }, [flow, notify, readConnections]);
 
   useEffect(() => {
     if (dismissed || flow.step !== "syncFailed") return;
@@ -167,7 +178,9 @@ export function useBankConnections({
   }, [dismissed, flow.step, retrySync]);
 
   const setup = state.connections.find(
-    (item) => item.id === setupRequest?.connectionId,
+    (item) =>
+      item.id === setupRequest?.connectionId &&
+      !isBankConnectionDisconnected(item),
   );
   const disconnect = state.connections.find((item) => item.id === disconnectId);
   const view: DialogView | null = disconnect
@@ -182,9 +195,7 @@ export function useBankConnections({
         ? null
         : flowView(flow);
 
-  // Undo and redo wait while the dialog is up.
-  const showing = view !== null;
-  useEffect(() => (showing ? holdOpen() : undefined), [showing, holdOpen]);
+  useHoldOpen(view !== null, holdOpen);
 
   return {
     // What the Plaid return page says once no dialog is up.
@@ -195,7 +206,7 @@ export function useBankConnections({
       flow.step === "syncFailed",
     connections: state.connections.filter(
       (item) =>
-        !item.disconnectedAt ||
+        !isBankConnectionDisconnected(item) ||
         bankAccountMappings(item.accountMappings).size > 0,
     ),
     available,
@@ -231,15 +242,6 @@ export function useBankConnections({
 
 type PlaidFlow = ReturnType<typeof usePlaidLink>["flow"];
 
-// Where a flow comes to rest, whatever it ended with. The flow reacts on
-// arriving there, not when one ending replaces another with no step between.
-const restingStep = (step: PlaidFlow["step"]) =>
-  step === "failed" || step === "elsewhere"
-    ? "idle"
-    : step === "syncFailed"
-      ? "connected"
-      : step;
-
 // The dialog each step of the flow shows, if any.
 function flowView(flow: PlaidFlow): DialogView | null {
   switch (flow.step) {
@@ -269,10 +271,7 @@ type DialogView =
   | { type: "elsewhere"; origin: string }
   | { type: "setup"; connection: Connection; updated: boolean };
 
-export type BankConnections = Omit<
-  ReturnType<typeof useBankConnections>,
-  "error" | "saved"
-> & { error?: string; saved?: boolean };
+type BankConnections = ReturnType<typeof useBankConnections>;
 
 const BankConnectionsContext = createContext<BankConnections | null>(null);
 
@@ -290,6 +289,7 @@ function useBanks() {
 export function BanksPopover() {
   const banks = useBanks();
   const [open, setOpen] = useState(false);
+  const warningId = useId();
   const attention = banks.connections.some(needsAttention);
   return (
     <Popover
@@ -299,6 +299,7 @@ export function BanksPopover() {
           type="button"
           className={styles.trigger}
           aria-busy={banks.opening || undefined}
+          aria-describedby={attention ? warningId : undefined}
         >
           {/* Plaid opens from inside the popover, which closes first, so the
               trigger carries the wait. */}
@@ -317,11 +318,12 @@ export function BanksPopover() {
           )}
           Banks
           {attention && (
-            <span
-              className={styles.warningDot}
-              role="img"
-              aria-label="A bank needs attention"
-            />
+            <>
+              <span className={styles.warningDot} aria-hidden />
+              <span id={warningId} hidden>
+                A bank needs attention
+              </span>
+            </>
           )}
         </button>
       }
@@ -357,9 +359,7 @@ export function BanksPopover() {
               type="button"
               className={styles.action}
               disabled={banks.busy}
-              // Plaid's script is large; fetch it while the pointer is on
-              // the way.
-              onPointerEnter={() => void loadPlaid().catch(() => undefined)}
+              onPointerEnter={preloadPlaid}
               onClick={() => {
                 setOpen(false);
                 banks.start();
@@ -375,7 +375,22 @@ export function BanksPopover() {
   );
 }
 
-export function BankItem({
+function AccountName({
+  name,
+  mask,
+}: {
+  name: string;
+  mask?: BankAccount["mask"];
+}) {
+  return (
+    <span className={styles.accountName}>
+      {name}
+      {mask && <span className={styles.mask}> ••{mask}</span>}
+    </span>
+  );
+}
+
+function BankItem({
   connection,
   onAction,
 }: {
@@ -403,29 +418,25 @@ export function BankItem({
   const notShared = inBudget.filter(
     ({ shared, inactive }) => !shared && !inactive,
   ).length;
-  const outside = connection.accounts.filter(
-    (account) => !mappings.has(account.accountId),
-  ).length;
-  const addable = addableAccounts(connection).length > 0;
+  const unmapped = unmappedAccounts(connection, mappings);
+  const outside = unmapped.length;
+  const addable = unmapped.some(isAddable);
   const reconnecting = banks.reconnecting === connection.id;
   const institution = bankName(connection);
   const attention = connectionAttention(connection);
-  // A revoked or disconnected connection can only be linked afresh; new
-  // accounts are chosen on the existing one.
-  const action = connection.disconnectedAt
+  const disconnected = isBankConnectionDisconnected(connection);
+  const action = disconnected
     ? "link-again"
     : connection.error
       ? "reconnect"
       : (attention?.action ??
         (connection.revokedAccountIds?.length ? "choose" : undefined));
-  // Plaid's script is large; fetch it while the pointer is on the way.
-  const preload = () => void loadPlaid().catch(() => undefined);
   return (
     <li className={styles.bank}>
       <div className={styles.bankHeader}>
         <div className={styles.bankTitle}>
           <strong className={styles.bankName}>{institution}</strong>
-          {connection.disconnectedAt ? (
+          {disconnected ? (
             <span className={styles.note}>Disconnected</span>
           ) : (
             <>
@@ -434,7 +445,11 @@ export function BankItem({
                   <Tag tone="attention">{attention.label}</Tag>
                 </span>
               )}
-              <BankStatus connection={connection} />
+              <BankStatus
+                connection={connection}
+                institution={institution}
+                attention={attention}
+              />
             </>
           )}
         </div>
@@ -444,13 +459,13 @@ export function BankItem({
             // Repairing the sole connection needing attention is the
             // popover's main action.
             variant={
-              !connection.disconnectedAt &&
+              !disconnected &&
               banks.connections.filter(needsAttention).length === 1
                 ? "quiet-primary"
                 : "quiet"
             }
             disabled={!banks.available || banks.busy}
-            onPointerEnter={preload}
+            onPointerEnter={preloadPlaid}
             onClick={() => {
               onAction();
               banks.start(action === "link-again" ? undefined : connection.id);
@@ -465,7 +480,7 @@ export function BankItem({
                   : "Reconnect"}
           </Button>
         )}
-        {!connection.disconnectedAt && (
+        {!disconnected && (
           <Menu
             label={`${institution} options`}
             motion="occasional"
@@ -478,7 +493,7 @@ export function BankItem({
             // Choosing shared accounts opens Plaid; fetch it as the menu
             // offers that.
             onOpenChange={(open) => {
-              if (open && !connection.error) preload();
+              if (open && !connection.error) preloadPlaid();
             }}
           >
             {outside > 0 && (
@@ -534,18 +549,13 @@ export function BankItem({
         >
           {inBudget.map(({ providerId, account, name, shared, inactive }) => (
             <li key={providerId} className={styles.account}>
-              <span className={styles.accountName}>
-                {name}
-                {account?.mask && (
-                  <span className={styles.mask}> ••{account.mask}</span>
-                )}
-              </span>
+              <AccountName name={name} mask={account?.mask} />
               <span className={styles.balance}>
                 {inactive
                   ? statusLabel[inactive]
                   : account && shared
                     ? (bankBalance(account) ?? "Balance unavailable")
-                    : connection.disconnectedAt
+                    : disconnected
                       ? "Disconnected"
                       : connection.revokedAccountIds?.includes(providerId)
                         ? "Access revoked at the bank"
@@ -555,7 +565,7 @@ export function BankItem({
           ))}
         </ul>
       )}
-      {!connection.disconnectedAt && outside > 0 && (
+      {!disconnected && outside > 0 && (
         <p className={styles.meta}>
           {inBudget.length
             ? `${outside} more not added`
@@ -570,7 +580,15 @@ export function BankItem({
 // since a touch screen can't hover and the reason a bank needs reconnecting
 // must be reachable there too. The visible signal (the alert icon and the
 // Reconnect button) never depends on opening it.
-export function BankStatus({ connection }: { connection: Connection }) {
+function BankStatus({
+  connection,
+  institution,
+  attention,
+}: {
+  connection: Connection;
+  institution: string;
+  attention: ReturnType<typeof connectionAttention>;
+}) {
   const [open, setOpen] = useState(false);
   const pinned = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -579,10 +597,12 @@ export function BankStatus({ connection }: { connection: Connection }) {
     timer.current = setTimeout(() => setOpen(next), delay);
   };
   useEffect(() => () => clearTimeout(timer.current), []);
-  const attention = connectionAttention(connection);
   const alert = Boolean(connection.error) || attention !== null;
+  const label = alert
+    ? `Why ${institution} needs attention`
+    : `When ${institution} last updated`;
   const updated = connection.lastSyncedAt
-    ? `${alert ? "Last updated" : "Updated"} ${syncedLabel(connection.lastSyncedAt, null)}`
+    ? `${alert ? "Last updated" : "Updated"} ${syncedLabel(connection.lastSyncedAt)}`
     : "Not updated yet";
   const Icon = alert ? CircleAlertIcon : InfoIcon;
   // Hover only previews; leaving closes it unless a click pinned it.
@@ -596,21 +616,13 @@ export function BankStatus({ connection }: { connection: Connection }) {
   };
   return (
     <Popover
-      label={
-        alert
-          ? `Why ${bankName(connection)} needs attention`
-          : `When ${bankName(connection)} last updated`
-      }
+      label={label}
       trigger={
         <button
           type="button"
           className={styles.status}
           data-attention={alert ? true : undefined}
-          aria-label={
-            alert
-              ? `Why ${bankName(connection)} needs attention`
-              : `When ${bankName(connection)} last updated`
-          }
+          aria-label={label}
           {...hover}
           onClick={(event) => {
             // Radix would toggle on its own; this keeps hover and pin apart.
@@ -999,12 +1011,7 @@ function SetupForm({
                         }
                       />
                     )}
-                    <span className={styles.accountName}>
-                      {account.name}
-                      {account.mask && (
-                        <span className={styles.mask}> ••{account.mask}</span>
-                      )}
-                    </span>
+                    <AccountName name={account.name} mask={account.mask} />
                     <span className={styles.balance}>
                       {synchronized ? bankBalance(account) : null}
                     </span>
@@ -1135,12 +1142,7 @@ function SetupForm({
               <ul className={styles.unsupportedList}>
                 {unsupported.map(({ account, type }) => (
                   <li key={account.accountId}>
-                    <span className={styles.accountName}>
-                      {account.name}
-                      {account.mask && (
-                        <span className={styles.mask}> ••{account.mask}</span>
-                      )}
-                    </span>
+                    <AccountName name={account.name} mask={account.mask} />
                     <span>{type.reason}</span>
                   </li>
                 ))}

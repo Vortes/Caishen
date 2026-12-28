@@ -82,26 +82,17 @@ function Example({
         checkable={(row) => !blocked || row.id !== "b"}
       />
       <output aria-label="Opened">{opened}</output>
+      <output aria-label="Checked">{checked.join(",")}</output>
     </>
   );
 }
-
-test("click selects the row", async () => {
-  render(<Example />);
-  await userEvent.click(screen.getByRole("button", { name: "Beta" }));
-  expect(
-    screen.getByRole("button", { name: "Beta", current: true }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("button", { name: "Alpha" }).getAttribute("aria-current"),
-  ).toBeNull();
-});
 
 test("a second pointer click opens the selected row", async () => {
   const user = userEvent.setup();
   render(<Example />);
   const row = screen.getByRole("button", { name: "Beta" });
   await user.click(row);
+  expect(row.getAttribute("aria-current")).toBe("true");
   expect(screen.getByLabelText("Opened").textContent).toBe("");
   await user.click(row);
   expect(screen.getByLabelText("Opened").textContent).toBe("Beta: name");
@@ -201,6 +192,7 @@ test("Select all checks every row and clears a partial selection", async () => {
 test("uncheckable rows remain selectable but cannot be checked by x, a range, or Select all", async () => {
   const user = userEvent.setup();
   render(<Example blocked />);
+  const checked = screen.getByLabelText("Checked");
   expect(screen.queryByRole("checkbox", { name: "Select Beta" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Beta" }));
   await user.keyboard("x");
@@ -208,14 +200,18 @@ test("uncheckable rows remain selectable but cannot be checked by x, a range, or
     screen.getByRole("button", { name: "Beta", current: true }),
   ).toBeTruthy();
   expect(screen.queryAllByRole("checkbox", { checked: true })).toHaveLength(0);
+  expect(checked.textContent).toBe("");
   await user.click(screen.getByRole("button", { name: "Alpha" }));
   await user.keyboard("{Shift>}");
   await user.click(screen.getByRole("button", { name: "Gamma" }));
   await user.keyboard("{/Shift}");
   expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(3);
+  expect(checked.textContent).toBe("a,c");
   await user.click(screen.getByRole("checkbox", { name: "Select all" }));
+  expect(checked.textContent).toBe("");
   await user.click(screen.getByRole("checkbox", { name: "Select all" }));
   expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(3);
+  expect(checked.textContent).toBe("a,c");
 });
 
 test("focus returns to the row after its editor closes", async () => {
@@ -267,18 +263,27 @@ test("noMatch renders the caller's filtered message", () => {
 test("collapsed section rows are excluded from ranges and Select all", async () => {
   const user = userEvent.setup();
   render(<Example grouped />);
+  const expectVisibleChecked = (checked: boolean) => {
+    for (const name of ["Alpha", "Gamma"])
+      expect(
+        screen.getByRole("checkbox", { name: `Select ${name}`, checked }),
+      ).toBeTruthy();
+  };
   await user.click(screen.getByRole("button", { name: /Pending/ }));
   await user.click(screen.getByRole("button", { name: "Alpha" }));
   await user.keyboard("{Shift>}");
   await user.click(screen.getByRole("button", { name: "Gamma" }));
   await user.keyboard("{/Shift}");
+  expectVisibleChecked(true);
   await user.click(screen.getByRole("button", { name: /Pending/ }));
   expect(
     screen.getByRole("checkbox", { name: "Select Beta", checked: false }),
   ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: /Pending/ }));
   await user.click(screen.getByRole("checkbox", { name: "Select all" }));
+  expectVisibleChecked(false);
   await user.click(screen.getByRole("checkbox", { name: "Select all" }));
+  expectVisibleChecked(true);
   await user.click(screen.getByRole("button", { name: /Pending/ }));
   expect(
     screen.getByRole("checkbox", { name: "Select Beta", checked: false }),

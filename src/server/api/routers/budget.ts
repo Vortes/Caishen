@@ -19,16 +19,24 @@ import { plaidLinkMetadataSchema } from "~/lib/plaid-link-metadata";
 import {
   commandSchema,
   ledgerCommandSchema,
+  monthSchema as month,
   projectBook,
 } from "~/domain/engine";
+import { ledgerMembers } from "~/domain/shared-ledger";
 import { personalSpendingEntries } from "~/domain/spending";
-import { budgetDay } from "~/domain/user-command";
+import { budgetDay } from "~/domain/calendar-date";
 import {
   createTRPCRouter,
   publicProcedure,
   protectedProcedure,
   submittedInputProcedure,
 } from "~/server/api/trpc";
+import {
+  budgetName,
+  budgetTimezone,
+  starterCategory,
+  starterCategoryLimit,
+} from "~/server/api/budget-input";
 import { integrationStatus } from "~/server/integrations/status";
 import { domainError } from "~/server/services/safety";
 import { cancelScheduledDailyReviews } from "~/server/services/daily-delivery";
@@ -43,6 +51,7 @@ import {
   executeCommand,
   openHousehold,
   type Database,
+  type RevisionObserver,
 } from "~/server/services/household";
 import { budgetMaintenance } from "~/server/services/stored-data";
 import { readImportStates } from "~/server/services/bank-import-rows";
@@ -63,9 +72,11 @@ import {
   bankLinkExitSchema,
   recordBankLinkExit,
 } from "~/server/services/banks";
-import { setupBankAccountsSchema } from "~/server/services/bank-account-setup";
+import {
+  type BankMapping,
+  setupBankAccountsSchema,
+} from "~/server/services/bank-account-setup";
 
-const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const revision = z.number().int().nonnegative();
 // The command as the client sent it, which identifies a retried operation.
 const submittedCommand = z.object({ command: z.unknown() });
@@ -74,9 +85,7 @@ function currentMonth(zone: string) {
 }
 // A user's bank connections as the app reads them with their imports.
 const savedBankConnections = async (db: Database, userId: string) => {
-  await migrateBankAccounts(db, userId, { reportUnreadable: false });
-  return withBankAccountSuccessors(
-    db,
+  const read = () =>
     db.bankConnection.findMany({
       where: { clerkUserId: userId },
       select: {
@@ -96,8 +105,14 @@ const savedBankConnections = async (db: Database, userId: string) => {
         imports: true,
         bankAccounts: bankAccountRowsSelection,
       },
-    }),
-  );
+    });
+  let connections = await read();
+  // Only connections without provider rows can still need the legacy copy.
+  if (connections.some((connection) => !connection.bankAccounts.length)) {
+    await migrateBankAccounts(db, userId, { reportUnreadable: false });
+    connections = await read();
+  }
+  return withBankAccountSuccessors(db, Promise.resolve(connections));
 };
 
 // The partner's first name from their profile, which names the partner
@@ -107,16 +122,80 @@ async function partnerProfile(
   workspaceId: string,
   userId: string,
 ) {
-  const partner = await db.workspaceMember.findFirst({
-    where: { workspaceId, clerkUserId: { not: userId } },
-    select: { user: { select: { firstName: true, imageUrl: true } } },
+  const partner = await db.user.findFirst({
+    where: {
+      clerkUserId: { not: userId },
+      memberships: { some: { workspaceId } },
+    },
+    select: { firstName: true, imageUrl: true },
   });
-  const name = partner?.user.firstName?.trim();
+  const name = partner?.firstName?.trim();
   return {
-    // A blank name counts as none.
-    firstName: name === "" ? null : (name ?? null),
-    imageUrl: partner?.user.imageUrl ?? null,
+    partnerFirstName: name === "" ? null : (name ?? null),
+    partnerImageUrl: partner?.imageUrl ?? null,
   };
+}
+
+// Partner details only depend on the household. Fetch them while the
+// independent bank read is still in progress.
+async function openOverview(
+  db: Database,
+  userId: string,
+  observe: RevisionObserver,
+) {
+  const opening = openHousehold(db, userId, observe);
+  const [opened, connections, partner] = await Promise.all([
+    opening,
+    savedBankConnections(db, userId),
+    opening.then((budget) => {
+      if (budget?.ledger.status !== "ready") return null;
+      const members = ledgerMembers(budget.ledger.state);
+      if (members.length === 1 && members[0]?.userId === userId)
+        return { partnerFirstName: null, partnerImageUrl: null };
+      return partnerProfile(db, budget.household.workspaceId, userId);
+    }),
+  ]);
+  const services = integrationStatus(process.env);
+  const revision = opened?.household.revision ?? 0;
+  if (!partner || opened?.ledger.status !== "ready")
+    return {
+      revision,
+      ledger: null,
+      overview: {
+        status: opened ? ("maintenance" as const) : ("new" as const),
+        services,
+        connections: [],
+        imports: [],
+      },
+    };
+  const imports = readImportStates(opened.household.rows, userId);
+  const banks = connections.map((connection) =>
+    readBankConnection(connection, imports),
+  );
+  return {
+    revision,
+    ledger: opened.ledger,
+    overview: {
+      status: "ready" as const,
+      services,
+      connections: banks.map(bankConnectionView),
+      imports: bankInboxItems(banks, opened.ledger.budget),
+      ...partner,
+    },
+  };
+}
+
+// The inbox needs the full snapshots to identify activity already covered
+// by the Starting Balance. Only trim the response after openOverview.
+function withoutOpeningSnapshots(
+  mappings: Record<string, BankMapping>,
+): Record<string, BankMapping> {
+  return Object.fromEntries(
+    Object.entries(mappings).map(([id, { openingSnapshot: _, ...mapping }]) => [
+      id,
+      mapping,
+    ]),
+  );
 }
 
 export const budgetRouter = createTRPCRouter({
@@ -130,85 +209,48 @@ export const budgetRouter = createTRPCRouter({
     ),
   // What the app shell shows beside the rows it syncs (ADR 0006): whether
   // the budget can be read, and the bank connections with their inbox.
-  overview: protectedProcedure.query(async ({ ctx }) => {
-    const [opened, savedConnections] = await Promise.all([
-      openHousehold(ctx.db, ctx.userId, ctx.revision.observe),
-      savedBankConnections(ctx.db, ctx.userId),
-    ]);
-    const services = integrationStatus(process.env);
-    if (opened?.ledger.status !== "ready")
-      return {
-        // A budget that can't be read shows a maintenance message in place
-        // of the plan, never partial numbers.
-        status: opened ? ("maintenance" as const) : ("new" as const),
-        services,
-        connections: [],
-        imports: [],
-      };
-    const imports = readImportStates(opened.household.rows, ctx.userId);
-    const banks = savedConnections.map((connection) =>
-      readBankConnection(connection, imports),
-    );
-    const partner = await partnerProfile(
-      ctx.db,
-      opened.household.workspaceId,
-      ctx.userId,
-    );
-    return {
-      status: "ready" as const,
-      services,
-      connections: banks.map(bankConnectionView),
-      imports: bankInboxItems(banks, opened.ledger.budget),
-      partnerFirstName: partner.firstName,
-      partnerImageUrl: partner.imageUrl,
-    };
-  }),
+  overview: protectedProcedure
+    .input(z.object({ omitOpeningSnapshots: z.boolean() }).optional())
+    .query(async ({ ctx, input }) => {
+      const { overview } = await openOverview(
+        ctx.db,
+        ctx.userId,
+        ctx.revision.observe,
+      );
+      if (input?.omitOpeningSnapshots) {
+        for (const connection of overview.connections)
+          connection.accountMappings = withoutOpeningSnapshots(
+            connection.accountMappings,
+          );
+      }
+      return overview;
+    }),
 
   state: protectedProcedure
     .input(z.object({ month }))
     .query(async ({ ctx, input }) => {
-      const [opened, savedConnections] = await Promise.all([
-        openHousehold(ctx.db, ctx.userId, ctx.revision.observe),
-        savedBankConnections(ctx.db, ctx.userId),
-      ]);
-      const services = integrationStatus(process.env);
-      if (opened?.ledger.status !== "ready")
-        return {
-          // A budget that can't be read shows a maintenance message in place
-          // of the plan, never partial numbers.
-          status: opened ? ("maintenance" as const) : ("new" as const),
-          view: null,
-          revision: opened?.household.revision ?? 0,
-          services,
-          connections: [],
-          imports: [],
-        };
-      const { household, ledger } = opened;
-      const imports = readImportStates(household.rows, ctx.userId);
-      const banks = savedConnections.map((connection) =>
-        readBankConnection(connection, imports),
+      const budget = await openOverview(
+        ctx.db,
+        ctx.userId,
+        ctx.revision.observe,
       );
-      const connections = banks.map(bankConnectionView);
-      try {
-        const partner = await partnerProfile(
-          ctx.db,
-          household.workspaceId,
-          ctx.userId,
-        );
+      if (budget.ledger === null)
         return {
-          status: "ready" as const,
+          ...budget.overview,
+          revision: budget.revision,
+          view: null,
+        };
+      const { overview, ledger, revision } = budget;
+      try {
+        return {
+          ...overview,
+          revision,
           view: projectBook(
             ledger.state,
             ctx.userId,
             input.month,
             currentMonth(ledger.budget.settings.timezone),
           ),
-          revision: household.revision,
-          services,
-          connections,
-          imports: bankInboxItems(banks, ledger.budget),
-          partnerFirstName: partner.firstName,
-          partnerImageUrl: partner.imageUrl,
         };
       } catch (error) {
         domainError(error);
@@ -234,12 +276,12 @@ export const budgetRouter = createTRPCRouter({
     }
   }),
 
-  onboard: submittedInputProcedure
+  onboard: protectedProcedure
     .input(
       z.object({
-        name: z.string().trim().min(1).max(120),
+        name: budgetName,
         month,
-        timezone: z.string().max(100),
+        timezone: budgetTimezone,
         emailEnabled: z.boolean().optional(),
         // The invitation a newcomer signed: their budget joins its sender's.
         invitation: z.string().min(1).max(100).optional(),
@@ -266,11 +308,10 @@ export const budgetRouter = createTRPCRouter({
           .array(
             z.object({
               categoryId: z.string().startsWith("setup:").max(200),
-              name: z.string().trim().min(1).max(120),
-              group: z.string().max(120),
+              ...starterCategory.shape,
             }),
           )
-          .max(500),
+          .max(starterCategoryLimit),
       }),
     )
     .mutation(({ ctx, input }) =>
@@ -342,9 +383,14 @@ export const budgetRouter = createTRPCRouter({
   ),
   openInvitation: publicProcedure
     .input(z.object({ token: z.string().min(1).max(200) }))
-    .query(({ ctx, input }) =>
-      openPartnerInvitation(ctx.db, ctx.userId, input.token),
-    ),
+    .query(async ({ ctx, input }) => {
+      const { invitation } = await openPartnerInvitation(
+        ctx.db,
+        ctx.userId,
+        input.token,
+      );
+      return invitation;
+    }),
   joinInvitation: protectedProcedure
     .input(z.object({ id: z.string().min(1).max(100) }))
     .mutation(({ ctx, input }) =>

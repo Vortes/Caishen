@@ -4,9 +4,9 @@
   "date": "2026-01-20",
   "payee": "Market",
   "memo": "Sam’s farewell dinner",
-  "status": "posted",
+  "status": "pending",
   "amount": -4000,
-  "share": 1500,
+  "share": 4000,
   "history": [
     {
       "actorId": "alex",
@@ -26,13 +26,20 @@
           "next": "Sam’s farewell dinner"
         }
       ]
+    },
+    {
+      "actorId": "alex",
+      "operationId": "entry-2",
+      "at": "2026-10-21T14:00:00Z",
+      "reason": "removed"
     }
   ],
   "source": {
     "transactionId": "market-import",
-    "lineId": "market-import",
-    "hasPurposeCategory": true,
-    "onSplitPurchase": false
+    "lineId": "dinner",
+    "hasPurposeCategory": false,
+    "onSplitPurchase": true
   },
-  "sort": 0
+  "sort": 0,
+  "removed": true
 }

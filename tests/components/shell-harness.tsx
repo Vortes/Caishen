@@ -11,18 +11,22 @@ import type {
 import { createBook, execute, type Book, type Command } from "~/domain/engine";
 import { api, type RouterInputs, type RouterOutputs } from "~/trpc/react";
 import { appLinks } from "~/trpc/links";
-import { componentFetch } from "./component-server";
+import { withPerson } from "../domain/fixtures/people";
+import { componentFetch, type Handlers } from "./component-server";
 import { FakeServer } from "./sync/fake-server";
+import { readyOverview, type Overview } from "./ready-overview";
 
-export function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: Error) => void;
-  const promise = new Promise<T>((yes, no) => {
-    resolve = yes;
-    reject = no;
+export { readyOverview, type Overview };
+
+export function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
   });
-  return { promise, resolve, reject };
+  return { promise, resolve };
 }
+
+export const withMom = () => withPerson(budgetFixture(), "owner", "Mom");
 
 /** The owner's budget: a checking account and Gifts with money assigned. */
 export function budgetFixture({
@@ -59,24 +63,37 @@ export function budgetFixture({
   return book;
 }
 
-export type Overview = RouterOutputs["budget"]["overview"];
 type ImportInput = RouterInputs["budget"]["resolveImport"];
 type SetupInput = RouterInputs["budget"]["setupBankAccounts"];
 type Answer<T> = T | Promise<T>;
 type Executed = ReturnType<FakeServer["execute"]>;
 
-type ReadyOverview = Extract<Overview, { status: "ready" }>;
-export const readyOverview = (
-  overview: Partial<ReadyOverview> = {},
-): ReadyOverview => ({
-  status: "ready",
-  services: [],
-  connections: [],
-  imports: [],
-  partnerFirstName: null,
-  partnerImageUrl: null,
-  ...overview,
-});
+export function bankImport(
+  extra: Partial<Overview["imports"][number]> = {},
+): Overview["imports"][number] {
+  return {
+    connectionId: "bank",
+    logicalId: "coffee",
+    fingerprint: "a".repeat(64),
+    transactionId: undefined,
+    categoryId: undefined,
+    categoryName: null,
+    providerAccountId: "provider-checking",
+    accountId: "checking",
+    date: "2026-10-10",
+    payee: "Coffee",
+    amount: -2500,
+    pending: false,
+    removed: false,
+    needsMatchReview: false,
+    error: null,
+    history: [],
+    reviewEvidence: [],
+    quarantined: false,
+    eligibility: "eligible",
+    ...extra,
+  };
+}
 
 const clients = new Set<QueryClient>();
 afterEach(() => {
@@ -100,10 +117,9 @@ export async function renderShell(
     // Answers sync.pull; the fake server's answer unless a test fails it.
     pull?: (input: PullInput, server: FakeServer) => Answer<PullResult>;
     overview?: (server: FakeServer) => Answer<Overview>;
-    resolveImport?: (
-      input: ImportInput,
-      server: FakeServer,
-    ) => Answer<Executed & { resolved: true }>;
+    assistants?: Handlers["assistants.list"];
+    invitation?: Handlers["budget.invitation"];
+    beforeResolveImport?: (input: ImportInput) => Answer<void>;
     setupBankAccounts?: (
       input: SetupInput,
       server: FakeServer,
@@ -129,6 +145,7 @@ export async function renderShell(
     };
     // Wait for the budget navigation; off for screens shown in its place.
     plan?: boolean;
+    signedInAtLaunch?: boolean;
   } = {},
 ) {
   const server =
@@ -140,30 +157,29 @@ export async function renderShell(
     options.execute ??
       ((input: ExecuteInput) => server.execute("owner", input)),
   );
-  const overview = vi.fn(options.overview ?? (() => readyOverview()));
-  const initialOverview = await overview(server);
+  const readOverview = options.overview ?? (() => readyOverview());
+  const initialOverview = await readOverview(server);
+  const overview = vi.fn(readOverview);
   if (initialOverview.status === "ready")
     server.seedImports("owner", initialOverview.imports);
   // An import saves the command it carries, as the server does.
   const resolveImport = vi.fn(async (input: ImportInput) => {
-    const result = options.resolveImport
-      ? await options.resolveImport(input, server)
-      : input.ignore
-        ? { ...server.rejectImport("owner", input), resolved: true as const }
-        : {
-            ...server.execute("owner", {
-              command: input.command!,
-              baseRevision: input.expectedRevision,
-              clientId: "import",
-            }),
-            resolved: true as const,
-          };
-    return input.ignore && !result.changeSet
-      ? { ...server.rejectImport("owner", input), resolved: true as const }
-      : {
-          ...server.resolveImportRow("owner", input, result),
-          resolved: true as const,
-        };
+    await options.beforeResolveImport?.(input);
+    if (input.ignore)
+      return {
+        ...server.rejectImport("owner", input),
+        resolved: true as const,
+      };
+    if (!input.command) throw new Error("Missing import command");
+    const saved = server.execute("owner", {
+      command: input.command,
+      baseRevision: input.expectedRevision,
+      clientId: "import",
+    });
+    return {
+      ...server.resolveImportRow("owner", input, saved),
+      resolved: true as const,
+    };
   });
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -176,13 +192,14 @@ export async function renderShell(
     links: appLinks({
       url: "http://component.invalid/api/trpc",
       fetch: componentFetch(server, "owner", {
-        "budget.execute": (input) => execute(input as ExecuteInput, server),
+        "assistants.list": options.assistants,
+        "budget.execute": (input) => execute(input, server),
         "budget.overview": () => overview(server),
         "sync.pull": (input) =>
           options.pull
-            ? options.pull(input as PullInput, server)
-            : server.pull("owner", input as PullInput),
-        "budget.resolveImport": (input) => resolveImport(input as ImportInput),
+            ? options.pull(input, server)
+            : server.pull("owner", input),
+        "budget.resolveImport": (input) => resolveImport(input),
         "budget.sync": () =>
           options.sync
             ? options.sync(server)
@@ -195,41 +212,30 @@ export async function renderShell(
               },
         "budget.plaidLinkToken": (input) => {
           if (!options.bankLink) throw new Error("Unexpected bank Link");
-          return options.bankLink.token(
-            input as RouterInputs["budget"]["plaidLinkToken"],
-          );
+          return options.bankLink.token(input);
         },
         "budget.plaidLinkReview": (input) => {
           if (!options.bankLink) throw new Error("Unexpected bank review");
-          return options.bankLink.review(
-            input as RouterInputs["budget"]["plaidLinkReview"],
-          );
+          return options.bankLink.review(input);
         },
         "budget.plaidExchange": (input) => {
           if (!options.bankLink) throw new Error("Unexpected bank exchange");
-          return options.bankLink.exchange(
-            input as RouterInputs["budget"]["plaidExchange"],
-          );
+          return options.bankLink.exchange(input);
         },
         "budget.plaidReconnect": (input) => {
           if (!options.bankLink?.reconnect)
             throw new Error("Unexpected bank reconnect");
-          return options.bankLink.reconnect(
-            input as RouterInputs["budget"]["plaidReconnect"],
-          );
+          return options.bankLink.reconnect(input);
         },
-        // No invitation was sent before.
-        "budget.invitation": () => null,
+        "budget.invitation": options.invitation ?? (() => null),
         "budget.plaidLinkExit": (input) => {
           if (!options.bankLink) throw new Error("Unexpected bank exit");
-          return options.bankLink.exit?.(
-            input as RouterInputs["budget"]["plaidLinkExit"],
-          );
+          return options.bankLink.exit?.(input);
         },
         "budget.setupBankAccounts": (input) => {
           if (!options.setupBankAccounts)
             throw new Error("Unexpected bank setup");
-          return options.setupBankAccounts(input as SetupInput, server);
+          return options.setupBankAccounts(input, server);
         },
       }),
     }),
@@ -238,7 +244,10 @@ export async function renderShell(
   const shell = () => (
     <QueryClientProvider client={queryClient}>
       <api.Provider client={client} queryClient={queryClient}>
-        <LiveAppShell key={generation} />
+        <LiveAppShell
+          key={generation}
+          signedInAtLaunch={options.signedInAtLaunch}
+        />
       </api.Provider>
     </QueryClientProvider>
   );
@@ -251,7 +260,6 @@ export async function renderShell(
     execute,
     overview,
     resolveImport,
-    queryClient,
     reload: async (): Promise<void> => {
       generation++;
       queryClient.clear();
@@ -316,11 +324,17 @@ export async function refocus() {
   });
 }
 
-export async function openPurchase(user: ReturnType<typeof userEvent.setup>) {
+export async function openTransaction(
+  user: ReturnType<typeof userEvent.setup>,
+) {
   await user.click(screen.getByRole("link", { name: /^Checking/ }));
   await user.click(screen.getByRole("button", { name: "Add transaction" }));
   await user.keyboard("{Escape}");
-  const form = screen.getByRole("form", { name: "New transaction" });
+  return screen.getByRole("form", { name: "New transaction" });
+}
+
+export async function openPurchase(user: ReturnType<typeof userEvent.setup>) {
+  const form = await openTransaction(user);
   await user.type(
     within(form).getByLabelText("Payee", { exact: true }),
     "Market",
