@@ -720,7 +720,12 @@ export class BudgetStore {
           after: result.rows,
           before: [],
         });
+    // A partner's private edit can advance the revision without changing
+    // our rows. Keep the cached months when there's no queue to replay.
+    const revisionOnly =
+      !replace && result.rows.length === 0 && this.pending.length === 0;
     this.advance(rows, result.revision, {
+      ledger: revisionOnly ? (this.confirmedLedger ?? undefined) : undefined,
       commit: {
         since: replace ? null : base,
         revision: result.revision,
