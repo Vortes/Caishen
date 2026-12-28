@@ -6,17 +6,36 @@ export function currentMonth(timezone?: string) {
 export function today(timezone = "America/Los_Angeles") {
   return budgetDay(timezone);
 }
-export function monthName(month: string) {
-  return new Date(`${month}-15T12:00:00`).toLocaleDateString("en-US", {
-    month: "long",
-    year: "numeric",
+
+// A formatter captures the system timezone at construction. Copy the local
+// noon calendar date into UTC so labels follow later timezone changes.
+function localDateFormatter(options: Intl.DateTimeFormatOptions) {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    ...options,
+    timeZone: "UTC",
   });
+  return (value: string) => {
+    const date = new Date(`${value}T12:00:00`);
+    const day = new Date(0);
+    day.setUTCFullYear(date.getFullYear(), date.getMonth(), date.getDate());
+    // toLocaleDateString handles invalid dates without throwing.
+    return Number.isNaN(day.getTime())
+      ? date.toLocaleDateString("en-US", options)
+      : formatter.format(day);
+  };
+}
+
+export const shortDay = localDateFormatter({ month: "short", day: "numeric" });
+const monthLabel = localDateFormatter({ month: "long", year: "numeric" });
+const shortMonthLabel = localDateFormatter({ month: "short", year: "numeric" });
+const monthOnly = localDateFormatter({ month: "short" });
+
+export function monthName(month: string) {
+  return monthLabel(`${month}-15`);
 }
 export function shortMonth(month: string, includeYear = true) {
-  return new Date(`${month}-15T12:00:00`).toLocaleDateString("en-US", {
-    month: "short",
-    year: includeYear ? "numeric" : undefined,
-  });
+  const format = includeYear ? shortMonthLabel : monthOnly;
+  return format(`${month}-15`);
 }
 export function moveMonth(month: string, delta: number) {
   const date = new Date(`${month}-15T12:00:00`);
