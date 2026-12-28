@@ -1,4 +1,4 @@
-import { deleteDB, type IDBPDatabase } from "idb";
+import { deleteDB, unwrap, wrap, type IDBPDatabase } from "idb";
 import {
   openRows,
   readRows,
@@ -20,6 +20,7 @@ import {
 // transaction and is skipped when storage already holds its revision or a
 // newer one, so tabs never move it backward and need no leader.
 
+const ROWS_PER_BATCH = 500;
 const knownDatabases = new Set<string>();
 
 function userDatabaseNames(userId: string) {
@@ -54,34 +55,45 @@ export class IndexedDbPersistence implements Persistence {
   async write(commit: Commit): Promise<void> {
     if (this.closed) return;
     const tx = this.db.transaction(["rows", "meta"], "readwrite");
-    const rows = tx.objectStore("rows");
     const meta = tx.objectStore("meta");
-    const held = await meta.get("meta");
-    const writes: Promise<unknown>[] = [];
-    if (
-      held?.storeSchemaVersion !== STORE_SCHEMA_VERSION ||
-      commit.revision > held.revision
-    ) {
+    const write = meta.get("meta").then(async (held) => {
+      const current = held?.storeSchemaVersion === STORE_SCHEMA_VERSION;
+      if (current && commit.revision <= held.revision) return;
+
       // Rows changed since the stored revision may be missing from a commit
       // that applies on top of a newer one, so storage behind it takes all.
       const whole =
-        commit.since === null ||
-        held?.storeSchemaVersion !== STORE_SCHEMA_VERSION ||
-        held.revision < commit.since;
-      if (whole) writes.push(rows.clear());
-      for (const row of whole ? rowsIn(commit.snapshot) : commit.rows)
-        writes.push(rows.put(row));
-      writes.push(
-        meta.put(
+        !current || commit.since === null || held.revision < commit.since;
+
+      const changes = whole ? rowsIn(commit.snapshot) : commit.rows;
+      // Native request failures abort the transaction, so tx.done covers
+      // every row without allocating a promise and listeners for each put.
+      const rows = unwrap(tx.objectStore("rows"));
+      try {
+        if (whole) rows.clear();
+        for (let start = 0; start < changes.length; start += ROWS_PER_BATCH) {
+          const end = Math.min(start + ROWS_PER_BATCH, changes.length);
+          const first = rows.put(changes[start]!);
+          for (let i = start + 1; i < end; i++) rows.put(changes[i]!);
+
+          // Yield to the browser while the rest of this batch is in flight.
+          // An IDB request resumes us inside the same active transaction.
+          if (end < changes.length) await wrap(first);
+        }
+        return meta.put(
           {
             revision: commit.revision,
             storeSchemaVersion: STORE_SCHEMA_VERSION,
           },
           "meta",
-        ),
-      );
-    }
-    await Promise.all([...writes, tx.done]);
+        );
+      } catch (error) {
+        // A synchronous failure (e.g. cloning a row) leaves earlier puts queued.
+        if (!tx.error) tx.abort();
+        throw error;
+      }
+    });
+    await Promise.all([write, tx.done]);
   }
 
   async clear(): Promise<void> {
